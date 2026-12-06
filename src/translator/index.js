@@ -15,6 +15,7 @@
 const { createConfig } = require('./config');
 const { createRuntime } = require('./runtime');
 const { createEngines } = require('./engines');
+const { createLocalTts, LOCAL_TTS_WORKER_SCRIPT } = require('./tts_local');
 const { createTts } = require('./tts');
 const { createPdf, PDF2ZH_WRAPPER_SCRIPT } = require('./pdf');
 const { createInstaller } = require('./installer');
@@ -34,14 +35,16 @@ runtime = createRuntime({
 });
 
 const engines = createEngines({ configStore });
-const tts = createTts({ configStore, runtime });
+const localTts = createLocalTts({ runtime });
+const tts = createTts({ configStore, runtime, localTts });
 pdf = createPdf({ configStore, runtime, detectLanguage: engines.detectLanguage });
-const installer = createInstaller({ configStore, runtime, tts });
+const installer = createInstaller({ configStore, runtime, tts, localTts });
 
 function killAllChildren() {
   installer.abortActiveInstallJob();
   pdf.abortActivePdfJob();
   tts.resetTtsWorker();
+  localTts.resetWorker();
   runtime.killTrackedChildren();
 }
 
@@ -51,6 +54,7 @@ module.exports = {
   APP_DIR: configStore.APP_DIR,
   PDF_CACHE_DIR: configStore.PDF_CACHE_DIR,
   TTS_CACHE_DIR: configStore.TTS_CACHE_DIR,
+  LOCAL_TTS_DIR: configStore.LOCAL_TTS_DIR,
   publicConfig: configStore.publicConfig,
   updateConfig: configStore.updateConfig,
   configureSecretStore: configStore.configureSecretStore,
@@ -80,9 +84,12 @@ module.exports = {
   findPdf2zhPython: runtime.findPdf2zhPython,
   findEdgeTts: runtime.findEdgeTts,
   findEdgeTtsPython: runtime.findEdgeTtsPython,
+  findLocalTtsPython: runtime.findLocalTtsPython,
+  findLocalTtsModelDir: runtime.findLocalTtsModelDir,
   invalidateToolCache: runtime.invalidateToolCache,
   validatePdfLanguages: pdf.validatePdfLanguages,
   parseGoogleBody: engines.parseGoogleBody,
   resolveDataBaseDir: configStore.resolveDataBaseDir,
   PDF2ZH_WRAPPER_SCRIPT,
+  LOCAL_TTS_WORKER_SCRIPT,
 };

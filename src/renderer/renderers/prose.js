@@ -9,9 +9,13 @@ import { state, actions } from '../core/state.js';
 import { assetUrl } from '../core/api.js';
 import { lib, grabLib } from '../core/libs.js';
 
-export const DOM_NON_PROSE_BASE =
+export const DOM_UI_CHROME_SELECTOR =
   '.trans-block, .bi-zh, .doc-meta, .doc-fallback-notice, .err-card, .card, .welcome, ' +
-  'pre, .code-block, .video-embed, .sheet-tabs, .sheet-body, .img-error';
+  '.img-error, .media-error';
+
+export const DOM_NON_PROSE_BASE =
+  DOM_UI_CHROME_SELECTOR +
+  ', pre, .code-block, .video-embed, .audio-embed, .sheet-tabs, .sheet-body';
 
 export const DOM_NON_PROSE_SELECTOR = DOM_NON_PROSE_BASE + ', .pdf-wrap';
 

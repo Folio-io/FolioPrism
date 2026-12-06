@@ -31,8 +31,12 @@ const DEFAULT_CONFIG = {
     model: 'deepseek-chat',
   },
   pdf: {
-    // 留空则跟随 service；可选 google / openai
+    // 留空则跟随 service；可选 bing / google / openai
     service: '',
+    // Bing 网页翻译失败时是否自动回退 Google 免费翻译
+    fallbackToGoogle: true,
+    // Google 回退阶段首进度连接超时（秒），避免国内无法直连时长时间卡住
+    fallbackTimeoutSec: 15,
     pdf2zhPath: '',
     extraArgs: '',
   },
@@ -43,10 +47,13 @@ const DEFAULT_CONFIG = {
   },
   hfEndpoint: 'https://hf-mirror.com',
   tts: {
+    engine: 'auto', // auto（优先 Edge，断网自动回退本地） | edge | local
     voiceEn: 'en-US-AriaNeural',
     voiceZh: 'zh-CN-XiaoxiaoNeural',
     rate: 0, // -50 ~ 100，百分比
     edgeTtsPath: '',
+    localPythonPath: '',
+    localModelDir: '',
   },
 };
 
@@ -137,6 +144,7 @@ const API_KEY_ENCODING_V1 = 'safeStorage-v1';
  */
 const SERVICE_VALUES = new Set(['bing', 'google', 'openai']);
 const PDF_SERVICE_VALUES = new Set(['', 'bing', 'google', 'openai']);
+const TTS_ENGINE_VALUES = new Set(['auto', 'edge', 'local']);
 const VOICE_RE = /^[a-z]{2}-[A-Z]{2}-[A-Za-z]+Neural$/;
 
 function sanitizePatch(patch) {
@@ -166,6 +174,7 @@ function sanitizePatch(patch) {
   const tts = patch.tts;
   if (tts && typeof tts === 'object') {
     const t = {};
+    if (TTS_ENGINE_VALUES.has(tts.engine)) t.engine = tts.engine;
     if (VOICE_RE.test(String(tts.voiceEn || ''))) t.voiceEn = tts.voiceEn;
     if (VOICE_RE.test(String(tts.voiceZh || ''))) t.voiceZh = tts.voiceZh;
     const rate = Number(tts.rate);
@@ -174,8 +183,19 @@ function sanitizePatch(patch) {
   }
 
   const pdf = patch.pdf;
-  if (pdf && typeof pdf === 'object' && PDF_SERVICE_VALUES.has(pdf.service)) {
-    out.pdf = { service: pdf.service };
+  if (pdf && typeof pdf === 'object') {
+    const p = {};
+    if (PDF_SERVICE_VALUES.has(pdf.service)) p.service = pdf.service;
+    if (typeof pdf.fallbackToGoogle === 'boolean') p.fallbackToGoogle = pdf.fallbackToGoogle;
+    if (
+      pdf.fallbackTimeoutSec !== undefined &&
+      pdf.fallbackTimeoutSec !== null &&
+      pdf.fallbackTimeoutSec !== ''
+    ) {
+      const sec = Number(pdf.fallbackTimeoutSec);
+      if (Number.isFinite(sec)) p.fallbackTimeoutSec = Math.max(5, Math.min(120, Math.round(sec)));
+    }
+    if (Object.keys(p).length) out.pdf = p;
   }
 
   const install = patch.install;
@@ -211,6 +231,9 @@ function createConfig(opts) {
   const CACHE_DIR = path.join(APP_DIR, 'cache');
   const PDF_CACHE_DIR = path.join(CACHE_DIR, 'pdf');
   const TTS_CACHE_DIR = path.join(CACHE_DIR, 'tts');
+  const LOCAL_TTS_DIR = path.join(APP_DIR, 'local-tts');
+  const LOCAL_TTS_VENV_DIR = path.join(LOCAL_TTS_DIR, 'venv');
+  const LOCAL_TTS_MODEL_DIR = path.join(LOCAL_TTS_DIR, 'models', 'matcha-icefall-zh-en');
   const TEXT_CACHE_FILE = path.join(APP_DIR, 'text-cache.json');
 
   let secretStore = null;
@@ -423,8 +446,15 @@ function createConfig(opts) {
         keyStorage: keyMeta.storage,
         encryptionAvailable: canEncryptSecret(),
       },
-      pdf: { service: config.pdf.service },
+      pdf: {
+        service: config.pdf.service,
+        fallbackToGoogle: config.pdf.fallbackToGoogle !== false,
+        fallbackTimeoutSec: Number.isFinite(Number(config.pdf.fallbackTimeoutSec))
+          ? Math.max(5, Math.min(120, Math.round(Number(config.pdf.fallbackTimeoutSec))))
+          : 15,
+      },
       tts: {
+        engine: TTS_ENGINE_VALUES.has(config.tts.engine) ? config.tts.engine : 'auto',
         voiceEn: config.tts.voiceEn,
         voiceZh: config.tts.voiceZh,
         rate: config.tts.rate,
@@ -439,6 +469,9 @@ function createConfig(opts) {
     CACHE_DIR,
     PDF_CACHE_DIR,
     TTS_CACHE_DIR,
+    LOCAL_TTS_DIR,
+    LOCAL_TTS_VENV_DIR,
+    LOCAL_TTS_MODEL_DIR,
     TEXT_CACHE_FILE,
     DEFAULT_CONFIG,
     LANGS,

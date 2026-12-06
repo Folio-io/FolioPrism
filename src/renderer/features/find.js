@@ -4,6 +4,12 @@
    ========================================================================== */
 
 import { $, toast } from '../core/dom.js';
+import { DOM_UI_CHROME_SELECTOR } from '../renderers/prose.js';
+
+const FIND_EXCLUDE_SELECTOR =
+  DOM_UI_CHROME_SELECTOR +
+  ', .tts-block-btn, .code-copy, .pdf-bar, .pdf-flow-bar, .pdf-flow-page-head, ' +
+  '.pdf-flow-loading, .pdf-progress, .pdf-log, .pdf-block-trans-btn';
 
 const findState = { ranges: [], index: -1, query: '' };
 let findTimer = null;
@@ -39,7 +45,7 @@ export function collectFindRanges(query) {
   let node = walker.nextNode();
   while (node && ranges.length < 2000) {
     const pe = node.parentElement;
-    if (pe && pe.closest('.bi-zh, .trans-block, .doc-meta, .doc-fallback-notice, .err-card, .card, .welcome, .img-error, .media-error, .tts-block-btn, .code-copy, .pdf-bar, .pdf-flow-bar, .pdf-flow-page-head, .pdf-flow-loading, .pdf-progress, .pdf-log, .pdf-block-trans-btn')) {
+    if (pe && pe.closest(FIND_EXCLUDE_SELECTOR)) {
       node = walker.nextNode();
       continue;
     }

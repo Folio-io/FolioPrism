@@ -3,7 +3,7 @@
    ========================================================================== */
 
 import { $, $$, escapeHtml, escapeAttr, baseName, toast } from '../core/dom.js';
-import { state, actions } from '../core/state.js';
+import { state, actions, getOpenSeq } from '../core/state.js';
 import { api, apiPost, rawUrl } from '../core/api.js';
 import { clearToc } from './prose.js';
 import { attachPdfFlowController } from './pdf-flow.js';
@@ -168,17 +168,34 @@ export function renderPdf(filePath) {
   });
 
   function paintJob(job) {
-    const pct = job.status === 'done' ? 100 : job.progress || 0;
+    const j = job || {};
+    const meta = j.meta || {};
+    const pct = j.status === 'done' ? 100 : j.progress || 0;
     fill.style.width = pct + '%';
-    if (job.status === 'done') ptext.textContent = '翻译完成';
-    else if (job.status === 'error') ptext.textContent = '翻译失败';
-    else if (pct > 0) ptext.textContent = '翻译中 ' + pct + '%';
-    else ptext.textContent = '解析 PDF…（首次会下载字体，请稍候）';
-    log.textContent = (job.log || []).join('\n');
+    if (j.status === 'done') {
+      ptext.textContent = meta.fallbackService === 'google' ? '翻译完成（Google 回退通道）' : '翻译完成';
+    } else if (j.status === 'error') {
+      if (meta.fallbackTimedOut) ptext.textContent = 'Google 回退超时已中止';
+      else if (meta.fallbackSkipped) ptext.textContent = 'Bing 翻译失败（未回退 Google）';
+      else ptext.textContent = '翻译失败';
+    } else if (meta.phase === 'google-fallback') {
+      ptext.textContent = pct > 0
+        ? 'Bing 失败，Google 回退翻译中 ' + pct + '%'
+        : 'Bing 失败，正尝试 Google 回退通道…';
+    } else if (meta.phase === 'bing-native' && meta.wrapperFallback) {
+      ptext.textContent = pct > 0
+        ? '已回退原生引擎翻译中 ' + pct + '%'
+        : 'Bing 包装不兼容，已回退原生 pdf2zh…';
+    } else if (pct > 0) {
+      ptext.textContent = '翻译中 ' + pct + '%';
+    } else {
+      ptext.textContent = '解析 PDF…（首次会下载字体，请稍候）';
+    }
+    log.textContent = (j.log || []).join('\n');
     log.scrollTop = log.scrollHeight;
   }
 
-  function finish(output, forced) {
+  function finish(output, forced, job) {
     progress.hidden = true;
     cancelBtn.hidden = true;
     btn.disabled = false;
@@ -192,7 +209,12 @@ export function renderPdf(filePath) {
     if (current.dual || current.mono) {
       modes.hidden = false;
       setMode(current.dual ? 'dual' : 'mono');
-      toast('双语 PDF 已生成，可在上方切换 原文 / 双语 / 译文');
+      const usedFallback = job && job.meta && job.meta.fallbackService === 'google';
+      toast(
+        usedFallback
+          ? '双语 PDF 已通过 Google 回退通道生成，可在上方切换 原文 / 双语 / 译文'
+          : '双语 PDF 已生成，可在上方切换 原文 / 双语 / 译文'
+      );
     } else {
       toast('没有拿到译文文件', 'err');
     }
@@ -216,7 +238,7 @@ export function renderPdf(filePath) {
           return;
         }
         if (r.job.status === 'done') {
-          finish(r.output, forced);
+          finish(r.output, forced, r.job);
           return;
         }
         btn.disabled = false;
@@ -264,7 +286,7 @@ export function renderPdf(filePath) {
       }
       if (r.cached && !force) {
         paintJob(r.job);
-        finish(r.output, false);
+        finish(r.output, false, r.job);
         return;
       }
       poll(r.job.id, force);
@@ -394,7 +416,7 @@ export function renderPdf(filePath) {
   refreshPdfState();
 }
 
-export function renderLocalPdfBlob(fileName, blobUrl) {
+export function renderLocalPdfBlob(fileName, blobUrl, localSource, openSeq) {
   document.body.classList.add('pdf-view');
   const c = $('#content');
   const initZoom = effectivePdfZoom();
@@ -409,25 +431,53 @@ export function renderLocalPdfBlob(fileName, blobUrl) {
     '<span class="pdf-zoom-val" id="pdf-zoom-val">' + initZoom + '%</span>' +
     '<button type="button" class="btn btn-mini" id="pdf-zoom-inc" aria-label="放大 PDF">A+</button>' +
     '</span>' +
-    '<span class="muted">本地预览模式（如需服务端双语翻译，请使用桌面版打开该文件）</span>' +
+    '<button class="btn btn-mini" id="pdf-read">🔊 朗读</button>' +
+    '<button class="btn btn-mini" id="pdf-flow-toggle" title="切换为可逐页翻译、逐段翻译与逐段朗读的流式阅读视图">流式阅读</button>' +
+    '<span class="muted">本地预览（整份原版双语 PDF 需桌面版）</span>' +
     '</div></div>' +
     '<div class="pdf-frames" id="pdf-frames">' +
     '<iframe class="pdf-frame active" data-frame="src" data-zoom="' + initZoom + '" src="' + escapeAttr(buildPdfFrameUrl(blobUrl, initZoom)) + '"></iframe>' +
-    '</div>';
+    '</div>' +
+    '<div class="pdf-flow" id="pdf-flow" hidden></div>';
   c.innerHTML = '';
   c.appendChild(wrap);
   clearToc();
 
   const frames = $('#pdf-frames');
+  const flowRoot = $('#pdf-flow');
+  const flowToggleBtn = $('#pdf-flow-toggle');
+  const readBtn = $('#pdf-read');
+  if (flowRoot && flowRoot.style && typeof flowRoot.style.setProperty === 'function') {
+    flowRoot.style.setProperty('--pdf-flow-scale', String(initZoom / 100));
+  }
+  if (readBtn) readBtn.addEventListener('click', () => actions.startArticle && actions.startArticle());
   const zoomDecBtn = $('#pdf-zoom-dec');
   const zoomIncBtn = $('#pdf-zoom-inc');
   const zoomValEl = $('#pdf-zoom-val');
   if (zoomDecBtn) zoomDecBtn.addEventListener('click', () => actions.stepPdfZoom && actions.stepPdfZoom(-1));
   if (zoomIncBtn) zoomIncBtn.addEventListener('click', () => actions.stepPdfZoom && actions.stepPdfZoom(1));
 
+  const alive = () => (openSeq != null ? getOpenSeq() === openSeq : state.currentFile === fileName);
+  const { clearFlowTranslations } = attachPdfFlowController({
+    filePath: fileName,
+    frames,
+    flowRoot,
+    flowToggleBtn,
+    alive,
+    localSource: localSource || null,
+    isLocal: true
+  });
+
+  state.onPdfConfigChanged = () => {
+    if (alive()) clearFlowTranslations();
+  };
+
   state.onPdfZoomChanged = (z) => {
-    if (state.currentFile !== fileName) return;
+    if (!alive()) return;
     if (zoomValEl) zoomValEl.textContent = z + '%';
+    if (flowRoot && flowRoot.style && typeof flowRoot.style.setProperty === 'function') {
+      flowRoot.style.setProperty('--pdf-flow-scale', String(z / 100));
+    }
     const nf = document.createElement('iframe');
     nf.className = 'pdf-frame active';
     nf.dataset.frame = 'src';

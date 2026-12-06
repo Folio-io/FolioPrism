@@ -21,6 +21,103 @@ const CACHE_LIMITS = {
 const EXIT_HOOK_SYM = Symbol.for('folioprism.translator.exitHook');
 const EXIT_REG_SYM = Symbol.for('folioprism.translator.exitRegistered');
 
+/** 跨平台查找 PATH 中的可执行文件（Windows 用 where.exe，macOS / Linux 用 which） */
+function whichBinary(name, opts) {
+  const o = opts || {};
+  const platform = o.platform || process.platform;
+  const execFileSyncFn = o.execFileSync || cp.execFileSync;
+  const existsSyncFn = o.existsSync || fs.existsSync;
+  const cmd = platform === 'win32' ? 'where.exe' : 'which';
+  try {
+    const out = execFileSyncFn(cmd, [name], {
+      encoding: 'utf8',
+      windowsHide: true,
+      timeout: 5000,
+    });
+    const first = String(out).split(/\r?\n/).map((s) => s.trim()).filter(Boolean)[0];
+    if (first && existsSyncFn(first)) return first;
+  } catch (_) {
+    /* 不在 PATH 里 */
+  }
+  return '';
+}
+
+/** 跨平台计算 uv tools 安装目录候选列表（遵循 UV_TOOL_DIR / APPDATA / XDG_DATA_HOME） */
+function uvToolDirs(opts) {
+  const o = opts || {};
+  const platform = o.platform || process.platform;
+  const env = o.env || process.env;
+  const home = o.home || os.homedir();
+  const pathMod = platform === 'win32' ? path.win32 : path.posix;
+  const dirs = [];
+  const push = (d) => {
+    if (d && !dirs.includes(d)) dirs.push(d);
+  };
+  if (env.UV_TOOL_DIR) push(env.UV_TOOL_DIR);
+  if (platform === 'win32') {
+    const appData = env.APPDATA || pathMod.join(home, 'AppData', 'Roaming');
+    push(pathMod.join(appData, 'uv', 'tools'));
+  } else {
+    if (env.XDG_DATA_HOME) push(pathMod.join(env.XDG_DATA_HOME, 'uv', 'tools'));
+    push(pathMod.join(home, '.local', 'share', 'uv', 'tools'));
+    if (platform === 'darwin') {
+      push(pathMod.join(home, 'Library', 'Application Support', 'uv', 'tools'));
+    }
+  }
+  return dirs;
+}
+
+/** 跨平台构建 uv 工具目录内可执行文件候选路径 */
+function uvToolBinCandidates(toolName, binNames, opts) {
+  const o = opts || {};
+  const platform = o.platform || process.platform;
+  const pathMod = platform === 'win32' ? path.win32 : path.posix;
+  const subDir = platform === 'win32' ? 'Scripts' : 'bin';
+  const out = [];
+  for (const base of uvToolDirs(o)) {
+    for (const bin of binNames) {
+      out.push(pathMod.join(base, toolName, subDir, bin));
+    }
+  }
+  return out;
+}
+
+/** 跨平台终止子进程树：Windows 用 taskkill /T /F，POSIX 优先向进程组发 SIGTERM */
+function killProcessTree(child, opts) {
+  if (!child || child.exitCode !== null) return;
+  const o = opts || {};
+  const platform = o.platform || process.platform;
+  const spawnFn = o.spawn || cp.spawn;
+  const killFn = o.kill || process.kill;
+
+  try {
+    if (platform === 'win32' && child.pid) {
+      const tk = spawnFn('taskkill', ['/pid', String(child.pid), '/T', '/F'], {
+        windowsHide: true,
+        stdio: 'ignore',
+        detached: false,
+      });
+      if (tk && tk.unref) tk.unref();
+      return;
+    }
+    if (platform !== 'win32' && child.pid) {
+      try {
+        killFn(-child.pid, 'SIGTERM');
+        return;
+      } catch (_) {
+        /* 非进程组首进程时会抛 ESRCH，回退到直接杀子进程 */
+      }
+    }
+  } catch (_) {
+    /* 落到 child.kill */
+  }
+  try {
+    child.kill('SIGTERM');
+  } catch (_) {
+    /* ignore */
+  }
+}
+
 function createRuntime({ configStore, getActivePdfJob }) {
   /* ------------------------------------------------------------------ */
   /* 可执行文件探测                                                        */
@@ -31,6 +128,8 @@ function createRuntime({ configStore, getActivePdfJob }) {
     pdf2zh: null,
     edgeTts: null,
     edgeTtsPython: null,
+    localTtsPython: null,
+    localTtsModelDir: null,
   };
 
   function invalidateToolCache() {
@@ -38,6 +137,8 @@ function createRuntime({ configStore, getActivePdfJob }) {
     toolCache.pdf2zh = null;
     toolCache.edgeTts = null;
     toolCache.edgeTtsPython = null;
+    toolCache.localTtsPython = null;
+    toolCache.localTtsModelDir = null;
   }
 
   function getCachedTool(key, probeFn) {
@@ -55,18 +156,7 @@ function createRuntime({ configStore, getActivePdfJob }) {
   }
 
   function which(name) {
-    try {
-      const out = cp.execFileSync('where.exe', [name], {
-        encoding: 'utf8',
-        windowsHide: true,
-        timeout: 5000,
-      });
-      const first = String(out).split(/\r?\n/).map((s) => s.trim()).filter(Boolean)[0];
-      if (first && fs.existsSync(first)) return first;
-    } catch (_) {
-      /* 不在 PATH 里 */
-    }
-    return '';
+    return whichBinary(name);
   }
 
   function firstExisting(list) {
@@ -82,12 +172,21 @@ function createRuntime({ configStore, getActivePdfJob }) {
     if (cfg.install.uvPath && fs.existsSync(cfg.install.uvPath)) return cfg.install.uvPath;
     return getCachedTool('uv', () => {
       const home = os.homedir();
-      return firstExisting([
-        path.join(home, '.local', 'bin', 'uv.exe'),
-        path.join(home, '.cargo', 'bin', 'uv.exe'),
-        path.join(process.env.LOCALAPPDATA || '', 'Programs', 'uv', 'uv.exe'),
-        () => which('uv'),
-      ]);
+      const candidates =
+        process.platform === 'win32'
+          ? [
+              path.join(home, '.local', 'bin', 'uv.exe'),
+              path.join(home, '.cargo', 'bin', 'uv.exe'),
+              path.join(process.env.LOCALAPPDATA || '', 'Programs', 'uv', 'uv.exe'),
+            ]
+          : [
+              path.join(home, '.local', 'bin', 'uv'),
+              path.join(home, '.cargo', 'bin', 'uv'),
+              '/opt/homebrew/bin/uv',
+              '/usr/local/bin/uv',
+            ];
+      candidates.push(() => which('uv'));
+      return firstExisting(candidates);
     });
   }
 
@@ -95,14 +194,16 @@ function createRuntime({ configStore, getActivePdfJob }) {
     const cfg = configStore.getConfig();
     if (cfg.pdf.pdf2zhPath && fs.existsSync(cfg.pdf.pdf2zhPath)) return cfg.pdf.pdf2zhPath;
     return getCachedTool('pdf2zh', () => {
-      const appData = process.env.APPDATA || path.join(os.homedir(), 'AppData', 'Roaming');
       const home = os.homedir();
-      return firstExisting([
-        path.join(appData, 'uv', 'tools', 'pdf2zh', 'Scripts', 'pdf2zh.exe'),
-        path.join(home, '.local', 'bin', 'pdf2zh.exe'),
-        path.join(home, '.local', 'bin', 'pdf2zh'),
+      const isWin = process.platform === 'win32';
+      const candidates = [
+        ...uvToolBinCandidates('pdf2zh', isWin ? ['pdf2zh.exe'] : ['pdf2zh']),
+        ...(isWin
+          ? [path.join(home, '.local', 'bin', 'pdf2zh.exe'), path.join(home, '.local', 'bin', 'pdf2zh')]
+          : [path.join(home, '.local', 'bin', 'pdf2zh')]),
         () => which('pdf2zh'),
-      ]);
+      ];
+      return firstExisting(candidates);
     });
   }
 
@@ -110,55 +211,125 @@ function createRuntime({ configStore, getActivePdfJob }) {
     const cfg = configStore.getConfig();
     if (cfg.tts.edgeTtsPath && fs.existsSync(cfg.tts.edgeTtsPath)) return cfg.tts.edgeTtsPath;
     return getCachedTool('edgeTts', () => {
-      const appData = process.env.APPDATA || path.join(os.homedir(), 'AppData', 'Roaming');
       const home = os.homedir();
+      const isWin = process.platform === 'win32';
       // 优先用 uv 工具目录里的新版：PATH 上可能有别的项目装的旧版（协议会失效）
-      return firstExisting([
-        path.join(appData, 'uv', 'tools', 'edge-tts', 'Scripts', 'edge-tts.exe'),
-        path.join(home, '.local', 'bin', 'edge-tts.exe'),
+      const candidates = [
+        ...uvToolBinCandidates('edge-tts', isWin ? ['edge-tts.exe'] : ['edge-tts']),
+        ...(isWin
+          ? [path.join(home, '.local', 'bin', 'edge-tts.exe')]
+          : [path.join(home, '.local', 'bin', 'edge-tts')]),
         () => which('edge-tts'),
-      ]);
+      ];
+      return firstExisting(candidates);
     });
   }
 
   function findEdgeTtsPython() {
     const exe = findEdgeTts();
     if (!exe) return '';
-    const pyName = process.platform === 'win32' ? 'python.exe' : 'python';
-    const sibling = path.join(path.dirname(exe), pyName);
-    if (fs.existsSync(sibling)) return sibling;
-    return getCachedTool('edgeTtsPython', () => {
-      const appData = process.env.APPDATA || path.join(os.homedir(), 'AppData', 'Roaming');
-      const uvPy = path.join(appData, 'uv', 'tools', 'edge-tts', 'Scripts', pyName);
-      return fs.existsSync(uvPy) ? uvPy : '';
-    });
+    const isWin = process.platform === 'win32';
+    const pyNames = isWin ? ['python.exe'] : ['python', 'python3'];
+    const sibling = firstExisting(pyNames.map((n) => path.join(path.dirname(exe), n)));
+    if (sibling) return sibling;
+    return getCachedTool('edgeTtsPython', () =>
+      firstExisting(uvToolBinCandidates('edge-tts', pyNames))
+    );
   }
 
   function toolPythonPath() {
-    const appData = process.env.APPDATA || path.join(os.homedir(), 'AppData', 'Roaming');
-    return path.join(appData, 'uv', 'tools', 'pdf2zh', 'Scripts', 'python.exe');
+    const isWin = process.platform === 'win32';
+    const candidates = uvToolBinCandidates('pdf2zh', isWin ? ['python.exe'] : ['python', 'python3']);
+    return firstExisting(candidates) || candidates[0] || '';
   }
 
   function findPdf2zhPython() {
     const exe = findPdf2zh();
     if (!exe) return '';
-    const pyName = process.platform === 'win32' ? 'python.exe' : 'python';
-    const sibling = path.join(path.dirname(exe), pyName);
-    if (fs.existsSync(sibling)) return sibling;
+    const isWin = process.platform === 'win32';
+    const pyNames = isWin ? ['python.exe'] : ['python', 'python3'];
+    const sibling = firstExisting(pyNames.map((n) => path.join(path.dirname(exe), n)));
+    if (sibling) return sibling;
     const uvPy = toolPythonPath();
-    return fs.existsSync(uvPy) ? uvPy : '';
+    return uvPy && fs.existsSync(uvPy) ? uvPy : '';
+  }
+
+  function hasValidLocalModelDir(dir) {
+    if (!dir || !fs.existsSync(dir)) return false;
+    const dirs = [dir];
+    try {
+      for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+        if (ent.isDirectory()) dirs.push(path.join(dir, ent.name));
+      }
+    } catch (_) {
+      /* ignore */
+    }
+    for (const d of dirs) {
+      if (!fs.existsSync(path.join(d, 'tokens.txt'))) continue;
+      const hasMatcha =
+        fs.existsSync(path.join(d, 'model-steps-3.onnx')) &&
+        fs.existsSync(path.join(d, 'lexicon.txt')) &&
+        (fs.existsSync(path.join(d, 'vocos-16khz-univ.onnx')) ||
+          fs.existsSync(path.join(dir, 'vocos-16khz-univ.onnx')));
+      if (hasMatcha) return true;
+      try {
+        const onnx = fs.readdirSync(d).some((f) => f.endsWith('.onnx') && !f.toLowerCase().includes('vocos'));
+        if (onnx) return true;
+      } catch (_) {
+        /* ignore */
+      }
+    }
+    return false;
+  }
+
+  function findLocalTtsPython() {
+    const cfg = configStore.getConfig();
+    if (cfg.tts.localPythonPath && fs.existsSync(cfg.tts.localPythonPath)) {
+      return cfg.tts.localPythonPath;
+    }
+    return getCachedTool('localTtsPython', () => {
+      const venv = configStore.LOCAL_TTS_VENV_DIR;
+      if (!venv) return '';
+      return firstExisting([
+        path.join(venv, 'Scripts', 'python.exe'),
+        path.join(venv, 'bin', 'python'),
+        path.join(venv, 'bin', 'python3'),
+      ]);
+    });
+  }
+
+  function findLocalTtsModelDir() {
+    const cfg = configStore.getConfig();
+    if (cfg.tts.localModelDir && hasValidLocalModelDir(cfg.tts.localModelDir)) {
+      return cfg.tts.localModelDir;
+    }
+    return getCachedTool('localTtsModelDir', () => {
+      const defDir = configStore.LOCAL_TTS_MODEL_DIR;
+      return hasValidLocalModelDir(defDir) ? defDir : '';
+    });
   }
 
   function engineInfo() {
     const exe = findPdf2zh();
     const ttsExe = findEdgeTts();
     const py = findPdf2zhPython();
+    const localPy = findLocalTtsPython();
+    const localModelDir = findLocalTtsModelDir();
     return {
       available: !!exe,
       path: exe,
       uv: findUv(),
       toolPython: py || '',
-      tts: { available: !!ttsExe, path: ttsExe },
+      tts: {
+        available: !!ttsExe,
+        path: ttsExe,
+        local: {
+          available: !!(localPy && localModelDir),
+          python: localPy || '',
+          modelDir: localModelDir || '',
+          modelName: 'matcha-icefall-zh-en',
+        },
+      },
       hint: exe ? '' : '首次使用请点「安装 / 修复 PDF 引擎」，会通过 uv 安装 PDFMathTranslate（pdf2zh）。',
     };
   }
@@ -190,27 +361,9 @@ function createRuntime({ configStore, getActivePdfJob }) {
     return child;
   }
 
-  /** Windows 下 pdf2zh 可能再拉起子进程，用 taskkill /T 杀整棵进程树 */
+  /** 跨平台终止子进程树（Windows taskkill /T /F；POSIX 优先 SIGTERM 进程组） */
   function killChild(child) {
-    if (!child || child.exitCode !== null) return;
-    try {
-      if (process.platform === 'win32' && child.pid) {
-        const tk = cp.spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], {
-          windowsHide: true,
-          stdio: 'ignore',
-          detached: false,
-        });
-        if (tk && tk.unref) tk.unref();
-        return;
-      }
-    } catch (_) {
-      /* 落到 child.kill */
-    }
-    try {
-      child.kill();
-    } catch (_) {
-      /* ignore */
-    }
+    return killProcessTree(child);
   }
 
   function killTrackedChildren() {
@@ -394,6 +547,8 @@ function createRuntime({ configStore, getActivePdfJob }) {
     findPdf2zhPython,
     findEdgeTts,
     findEdgeTtsPython,
+    findLocalTtsPython,
+    findLocalTtsModelDir,
     toolPythonPath,
     engineInfo,
     status,
@@ -412,4 +567,8 @@ function createRuntime({ configStore, getActivePdfJob }) {
 module.exports = {
   createRuntime,
   CACHE_LIMITS,
+  whichBinary,
+  uvToolDirs,
+  uvToolBinCandidates,
+  killProcessTree,
 };

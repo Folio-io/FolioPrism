@@ -541,6 +541,24 @@ function createPdf({ configStore, runtime, detectLanguage }) {
       env.OPENAI_MODEL = curCfg.openai.model || 'deepseek-chat';
     }
 
+    const fallbackToGoogle =
+      typeof o.fallbackToGoogle === 'boolean'
+        ? o.fallbackToGoogle
+        : curCfg.pdf.fallbackToGoogle !== false;
+    const rawFallbackSec = Number(curCfg.pdf.fallbackTimeoutSec);
+    const fallbackTimeoutSec = Number.isFinite(rawFallbackSec)
+      ? Math.max(5, Math.min(120, Math.round(rawFallbackSec)))
+      : 15;
+    const googleFallbackTimeoutMs =
+      Number.isFinite(Number(o.googleFallbackTimeoutMs)) && Number(o.googleFallbackTimeoutMs) > 0
+        ? Math.round(Number(o.googleFallbackTimeoutMs))
+        : fallbackTimeoutSec * 1000;
+
+    job.meta.activeService = service;
+    job.meta.phase = service === 'bing' ? 'bing-wrapper' : 'direct';
+    job.meta.fallbackEnabled = fallbackToGoogle;
+    job.meta.fallbackTimeoutSec = fallbackTimeoutSec;
+
     const timer = setTimeout(() => {
       if (job.status !== 'running') return;
       job.cancelled = true;
@@ -563,6 +581,11 @@ function createPdf({ configStore, runtime, detectLanguage }) {
 
     function spawnPdfChild(cmd, cArgs, phase) {
       if (job.cancelled || job.status !== 'running') return;
+      job.meta.phase = phase;
+      job.meta.activeService = phase === 'google-fallback' ? 'google' : service;
+      if (phase === 'bing-native' || phase === 'google-fallback') {
+        job.progress = 0;
+      }
       let child;
       try {
         child = cp.spawn(cmd, cArgs, { cwd: outDir, env, windowsHide: true });
@@ -580,10 +603,40 @@ function createPdf({ configStore, runtime, detectLanguage }) {
       job.child = trackChild(child);
 
       let phaseSettled = false;
+      let phaseTimedOut = false;
+      let phaseTimer = null;
+      const clearPhaseTimer = () => {
+        if (phaseTimer) {
+          clearTimeout(phaseTimer);
+          phaseTimer = null;
+        }
+      };
+      if (phase === 'google-fallback') {
+        phaseTimer = setTimeout(() => {
+          if (phaseSettled || job.cancelled || job.status !== 'running') return;
+          phaseTimedOut = true;
+          job.meta.fallbackTimedOut = true;
+          job.log.push(
+            '[FolioPrism] Google 回退超时（' +
+              fallbackTimeoutSec +
+              ' 秒内无进度，可能当前网络无法直连 Google），已快速中止'
+          );
+          killChild(child);
+          onPhaseDone(1, null);
+        }, googleFallbackTimeoutMs);
+        if (phaseTimer.unref) phaseTimer.unref();
+      }
+
       const phaseLog = [];
       const onData = (d) => {
         const s = d.toString();
         pushLog(job, s);
+        if (phaseTimer) {
+          const ms = s.match(/(\d{1,3})%/g);
+          if (ms && ms.some((tok) => parseInt(tok, 10) > 0)) {
+            clearPhaseTimer();
+          }
+        }
         for (const line of s.split(/\r\n|\n|\r/)) {
           if (line.trim()) phaseLog.push(line.slice(0, 500));
         }
@@ -595,6 +648,7 @@ function createPdf({ configStore, runtime, detectLanguage }) {
       const onPhaseDone = (code, spawnErr) => {
         if (phaseSettled) return;
         phaseSettled = true;
+        clearPhaseTimer();
         if (job.cancelled || job.status !== 'running') {
           clearTimeout(timer);
           job.child = null;
@@ -607,7 +661,9 @@ function createPdf({ configStore, runtime, detectLanguage }) {
           clearTimeout(timer);
           job.status = 'done';
           job.progress = 100;
-          job.log.push('翻译完成');
+          job.log.push(
+            phase === 'google-fallback' ? '翻译完成（通过 Google 回退通道）' : '翻译完成'
+          );
           job.child = null;
           job.endedAt = Date.now();
           if (activePdfJob === job) activePdfJob = null;
@@ -635,11 +691,19 @@ function createPdf({ configStore, runtime, detectLanguage }) {
           !usedGoogleFallback &&
           isBingPdfFailureText(phaseText)
         ) {
-          usedGoogleFallback = true;
-          job.meta.fallbackService = 'google';
-          job.log.push('[FolioPrism] Bing 网页翻译鉴权或请求失败，已自动切换 Google 免费翻译重试');
-          spawnPdfChild(exe, buildGoogleFallbackArgs(args), 'google-fallback');
-          return;
+          if (fallbackToGoogle) {
+            usedGoogleFallback = true;
+            job.meta.fallbackService = 'google';
+            job.log.push(
+              '[FolioPrism] Bing 网页翻译鉴权或请求失败，已自动切换 Google 免费翻译重试（首进度超时 ' +
+                fallbackTimeoutSec +
+                ' 秒）'
+            );
+            spawnPdfChild(exe, buildGoogleFallbackArgs(args), 'google-fallback');
+            return;
+          }
+          job.meta.fallbackSkipped = true;
+          job.log.push('[FolioPrism] Bing 网页翻译失败；已关闭自动回退 Google，快速中止');
         }
 
         const tail = job.log.slice(-8).join('\n');
@@ -648,12 +712,27 @@ function createPdf({ configStore, runtime, detectLanguage }) {
           return;
         }
         if (service === 'bing' && (usedGoogleFallback || isBingPdfFailureText(phaseText))) {
-          const reasonLine = usedGoogleFallback
-            ? 'Bing 网页翻译鉴权或请求失败，自动切换 Google 免费翻译重试后仍未生成输出 PDF。'
-            : 'Bing 网页翻译鉴权或请求失败，PDF 翻译未能生成输出文件。';
+          let reasonLine = 'Bing 网页翻译鉴权或请求失败，PDF 翻译未能生成输出文件。';
+          let adviceLine =
+            '建议：请打开右上角「翻译设置」将服务切换为稳定的 OpenAI 兼容接口（DeepSeek / GPT / 本地 Ollama）或 Google 后重试。';
+          if (phaseTimedOut) {
+            reasonLine =
+              'Bing 网页翻译失败，自动回退 Google 后在 ' +
+              fallbackTimeoutSec +
+              ' 秒内无响应（可能当前网络无法直连 Google），已快速中止。';
+            adviceLine =
+              '建议：可在「翻译设置」关闭「Bing 失败时自动回退 Google」省去等待，或切换为 OpenAI 兼容接口（DeepSeek / GPT / 本地 Ollama）。';
+          } else if (job.meta.fallbackSkipped) {
+            reasonLine = 'Bing 网页翻译鉴权或请求失败；当前已关闭自动回退 Google，已快速中止。';
+            adviceLine =
+              '建议：可在「翻译设置」切换为 OpenAI 兼容接口（DeepSeek / GPT / 本地 Ollama），或在可访问 Google 的网络下开启自动回退。';
+          } else if (usedGoogleFallback) {
+            reasonLine = 'Bing 网页翻译鉴权或请求失败，自动切换 Google 免费翻译重试后仍未生成输出 PDF。';
+          }
           finishPdfJobError(
             reasonLine +
-              '\n建议：请打开右上角「翻译设置」将服务切换为 Google 或 OpenAI 兼容接口后重试。' +
+              '\n' +
+              adviceLine +
               '\n说明：此失败已隔离，正文双语翻译、TTS 朗读与其它文档阅读功能不受影响。' +
               (tail ? '\n' + tail : '')
           );

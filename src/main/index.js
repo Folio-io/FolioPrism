@@ -12,6 +12,7 @@
 const path = require('node:path');
 const fs = require('node:fs');
 const cp = require('node:child_process');
+const https = require('node:https');
 const electron = process.versions.electron ? require('electron') : null;
 const { app, BrowserWindow, Menu, dialog, ipcMain, shell, safeStorage } =
   typeof electron === 'object' && electron ? electron : {};
@@ -27,6 +28,10 @@ const LEGACY_APP_NAME = '媒体阅读器';
 const APP_ROOT = path.join(__dirname, '..', '..');
 const ICON_PATH = path.join(APP_ROOT, 'build', 'icon.ico');
 const START_PORT = 7788;
+const GITHUB_REPO = 'Folio-io/FolioPrism';
+const RELEASES_API_URL = 'https://api.github.com/repos/' + GITHUB_REPO + '/releases/latest';
+const RELEASES_PAGE_URL = 'https://github.com/' + GITHUB_REPO + '/releases';
+const RELEASES_ALLOWED_PREFIX = 'https://github.com/' + GITHUB_REPO + '/';
 
 let mainWindow = null;
 let baseUrl = '';
@@ -220,6 +225,212 @@ function sendViewAction(action) {
 }
 
 /* ------------------------------------------------------------------ */
+/* 轻量级更新检查（GitHub Releases API）                                 */
+/* ------------------------------------------------------------------ */
+
+function parseSemver(raw) {
+  const m = /^v?(\d+)(?:\.(\d+))?(?:\.(\d+))?(?:-([0-9A-Za-z.-]+))?(?:\+.*)?$/.exec(
+    String(raw || '').trim()
+  );
+  if (!m) return null;
+  return {
+    major: parseInt(m[1], 10),
+    minor: parseInt(m[2] || '0', 10),
+    patch: parseInt(m[3] || '0', 10),
+    pre: m[4] ? m[4].split('.') : [],
+  };
+}
+
+/** 比较两个语义版本号，返回 -1 / 0 / 1 */
+function compareSemver(a, b) {
+  const pa = parseSemver(a);
+  const pb = parseSemver(b);
+  if (!pa && !pb) return 0;
+  if (!pa) return -1;
+  if (!pb) return 1;
+  for (const k of ['major', 'minor', 'patch']) {
+    if (pa[k] !== pb[k]) return pa[k] > pb[k] ? 1 : -1;
+  }
+  if (pa.pre.length === 0 && pb.pre.length === 0) return 0;
+  if (pa.pre.length === 0) return 1;
+  if (pb.pre.length === 0) return -1;
+  const len = Math.max(pa.pre.length, pb.pre.length);
+  for (let i = 0; i < len; i++) {
+    if (i >= pa.pre.length) return -1;
+    if (i >= pb.pre.length) return 1;
+    const xa = pa.pre[i];
+    const xb = pb.pre[i];
+    if (xa === xb) continue;
+    const na = /^\d+$/.test(xa) ? Number(xa) : NaN;
+    const nb = /^\d+$/.test(xb) ? Number(xb) : NaN;
+    if (!Number.isNaN(na) && !Number.isNaN(nb)) return na > nb ? 1 : -1;
+    if (!Number.isNaN(na)) return -1;
+    if (!Number.isNaN(nb)) return 1;
+    return xa > xb ? 1 : -1;
+  }
+  return 0;
+}
+
+/** 只放行本仓库 GitHub 页面链接，防止外部响应注入任意跳转地址 */
+function sanitizeReleaseUrl(rawUrl) {
+  const u = String(rawUrl || '').trim();
+  if (u.startsWith(RELEASES_ALLOWED_PREFIX)) return u;
+  return RELEASES_PAGE_URL;
+}
+
+/** 请求 GitHub Releases API 获取最新正式版本元数据 */
+function fetchLatestRelease(opts) {
+  const o = opts || {};
+  const targetUrl = o.url || RELEASES_API_URL;
+  const timeoutMs = Number.isFinite(o.timeoutMs) ? o.timeoutMs : 8000;
+  const reqFn = typeof o.requestFn === 'function' ? o.requestFn : https.get;
+  const ver = String(o.currentVersion || (app && typeof app.getVersion === 'function' ? app.getVersion() : '0.0.0'));
+
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const done = (err, val) => {
+      if (settled) return;
+      settled = true;
+      if (err) reject(err);
+      else resolve(val);
+    };
+
+    let req;
+    try {
+      req = reqFn(
+        targetUrl,
+        {
+          headers: {
+            'User-Agent': APP_NAME + '/' + ver,
+            Accept: 'application/vnd.github+json',
+          },
+          timeout: timeoutMs,
+        },
+        (res) => {
+          const status = res.statusCode || 0;
+          const chunks = [];
+          let total = 0;
+          res.on('data', (chunk) => {
+            total += chunk.length;
+            if (total > 256 * 1024) {
+              res.destroy();
+              done(new Error('响应体过大'));
+              return;
+            }
+            chunks.push(chunk);
+          });
+          res.on('end', () => {
+            if (status < 200 || status >= 300) {
+              done(new Error('HTTP ' + status));
+              return;
+            }
+            try {
+              const data = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+              const tagName = String(data.tag_name || '').trim();
+              if (!tagName) {
+                done(new Error('发布信息缺少版本号'));
+                return;
+              }
+              resolve &&
+                done(null, {
+                  tagName,
+                  version: tagName.replace(/^v/i, ''),
+                  name: String(data.name || tagName).trim(),
+                  htmlUrl: sanitizeReleaseUrl(data.html_url),
+                  notes: String(data.body || '').trim(),
+                });
+            } catch (e) {
+              done(new Error('解析发布信息失败: ' + e.message));
+            }
+          });
+          res.on('error', (err) => done(err));
+        }
+      );
+    } catch (e) {
+      done(e);
+      return;
+    }
+
+    if (req && typeof req.on === 'function') {
+      req.on('timeout', () => {
+        if (typeof req.destroy === 'function') req.destroy();
+        done(new Error('连接超时'));
+      });
+      req.on('error', (err) => done(err));
+    }
+  });
+}
+
+/** 菜单「帮助 → 检查更新…」：比对当前版本与 GitHub 最新 Release 并提示用户 */
+async function checkForUpdates(opts) {
+  const o = opts || {};
+  const currentVersion = String(
+    o.currentVersion || (app && typeof app.getVersion === 'function' ? app.getVersion() : '0.0.0')
+  );
+  const fetcher = typeof o.fetcher === 'function' ? o.fetcher : () => fetchLatestRelease({ currentVersion });
+  const dialogApi = o.dialogApi || dialog;
+  const shellApi = o.shellApi || shell;
+  const win = o.win !== undefined ? o.win : mainWindow;
+
+  const showBox = (boxOpts) => {
+    if (!dialogApi || typeof dialogApi.showMessageBox !== 'function') {
+      return Promise.resolve({ response: 1 });
+    }
+    return win ? dialogApi.showMessageBox(win, boxOpts) : dialogApi.showMessageBox(boxOpts);
+  };
+
+  try {
+    const latest = await fetcher();
+    const latestVersion = String((latest && (latest.version || latest.tagName)) || '').replace(/^v/i, '');
+    const url = sanitizeReleaseUrl(latest && latest.htmlUrl);
+    if (compareSemver(latestVersion, currentVersion) > 0) {
+      const res = await showBox({
+        type: 'info',
+        title: '检查更新',
+        message: '发现新版本 v' + latestVersion,
+        detail:
+          '当前版本：v' +
+          currentVersion +
+          '\n最新版本：v' +
+          latestVersion +
+          '\n\n点击「前往下载」将在浏览器打开 GitHub Releases 页面。',
+        buttons: ['前往下载', '稍后'],
+        defaultId: 0,
+        cancelId: 1,
+      });
+      if (res && res.response === 0 && shellApi && typeof shellApi.openExternal === 'function') {
+        shellApi.openExternal(url);
+      }
+      return { status: 'update-available', currentVersion, latestVersion, url };
+    }
+
+    await showBox({
+      type: 'info',
+      title: '检查更新',
+      message: '当前已是最新版本',
+      detail: '当前版本：v' + currentVersion + (latestVersion ? '\n最新发布：v' + latestVersion : ''),
+      buttons: ['好'],
+    });
+    return { status: 'up-to-date', currentVersion, latestVersion, url };
+  } catch (e) {
+    const errMsg = String((e && e.message) || e || '网络请求失败');
+    const res = await showBox({
+      type: 'warning',
+      title: '检查更新',
+      message: '暂时无法检查更新',
+      detail: '原因：' + errMsg + '\n\n你也可以直接打开 GitHub Releases 页面手动查看最新版本。',
+      buttons: ['打开发布页', '关闭'],
+      defaultId: 0,
+      cancelId: 1,
+    });
+    if (res && res.response === 0 && shellApi && typeof shellApi.openExternal === 'function') {
+      shellApi.openExternal(RELEASES_PAGE_URL);
+    }
+    return { status: 'error', currentVersion, error: errMsg, url: RELEASES_PAGE_URL };
+  }
+}
+
+/* ------------------------------------------------------------------ */
 /* 菜单                                                                */
 /* ------------------------------------------------------------------ */
 
@@ -261,6 +472,13 @@ function buildMenu() {
       label: '帮助',
       submenu: [
         {
+          label: '检查更新…',
+          click: () => {
+            checkForUpdates();
+          },
+        },
+        { type: 'separator' },
+        {
           label: '关于 ' + APP_TITLE,
           click: () => {
             const opts = {
@@ -286,13 +504,12 @@ function buildMenu() {
 /* ------------------------------------------------------------------ */
 
 function createWindow() {
-  mainWindow = new BrowserWindow({
+  const winOpts = {
     width: 1440,
     height: 920,
     minWidth: 1040,
     minHeight: 640,
     title: APP_TITLE,
-    icon: ICON_PATH,
     backgroundColor: '#f6f7f9',
     show: false,
     webPreferences: {
@@ -302,7 +519,11 @@ function createWindow() {
       sandbox: true,
       spellcheck: false,
     },
-  });
+  };
+  if (process.platform !== 'darwin' && fs.existsSync(ICON_PATH)) {
+    winOpts.icon = ICON_PATH;
+  }
+  mainWindow = new BrowserWindow(winOpts);
 
   mainWindow.once('ready-to-show', () => mainWindow.show());
 
@@ -485,10 +706,16 @@ if (app && typeof app.setName === 'function') {
       mainWindow.focus();
     });
 
+    // macOS：从 Finder 双击关联文件或拖到 Dock 图标时触发 open-file
+    app.on('open-file', (e, filePath) => {
+      e.preventDefault();
+      if (filePath) openFileInRenderer(filePath);
+    });
+
     app.whenReady().then(bootstrap);
 
     app.on('window-all-closed', () => {
-      app.quit();
+      if (process.platform !== 'darwin') app.quit();
     });
   }
 }
@@ -497,4 +724,8 @@ module.exports = {
   extractFileArg,
   readSystemTextScale,
   createElectronSecretStore,
+  compareSemver,
+  sanitizeReleaseUrl,
+  fetchLatestRelease,
+  checkForUpdates,
 };
