@@ -53,7 +53,7 @@ jobs:
 
   # Ubuntu：跑纯 Node 单元测试与本地服务端验收，验证跨平台路径/工具探测/进程组终止封装。
   linux:
-    name: Linux · unit + verify
+    name: Linux · unit
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
