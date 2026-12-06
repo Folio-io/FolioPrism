@@ -1,11 +1,12 @@
 ﻿; ============================================================
 ; FolioPrism 棱阅 - Inno Setup 6 安装包脚本
 ;
-; 编译（在仓库根目录执行）：
-;   "D:\Claude\Inno Setup 6\ISCC.exe" installer\FolioPrism.iss
+; 编译（在仓库根目录执行，需已安装 Inno Setup 6 并将 iscc 加入 PATH，或指定完整路径）：
+;   iscc installer\FolioPrism.iss
 ;
 ; 编译前必须先由 scripts/pack.js 生成 ..\dist\FolioPrism-win32-x64\
-;   ELECTRON_ZIP_DIR="D:/Claude/electron-cache" npm run dist
+;   npm run dist
+; 如需离线缓存 Electron 压缩包，可额外设置环境变量 ELECTRON_ZIP_DIR=<缓存目录>
 ;
 ; 本脚本只负责“安装/卸载/快捷方式”，不参与应用打包；
 ; 安装包与 portable zip 使用同一份 dist 产物，保证内容一致。
@@ -13,7 +14,7 @@
 
 #define AppName "FolioPrism 棱阅"
 #define AppExeName "FolioPrism.exe"
-#define AppVersion "1.8.0"
+#define AppVersion "1.9.0"
 #define AppPublisher "YJH"
 #define AppURL "https://github.com/Folio-io/FolioPrism"
 #define AppProgId "FolioPrism.Document"
@@ -34,8 +35,8 @@ AppPublisherURL={#AppURL}
 AppSupportURL={#AppURL}
 AppUpdatesURL={#AppURL}
 
-; exe 文件属性里的版本信息（与 package.json 的 1.8.0 对应）
-VersionInfoVersion=1.8.0.0
+; exe 文件属性里的版本信息（与 package.json 的 1.9.0 对应）
+VersionInfoVersion=1.9.0.0
 VersionInfoCompany={#AppPublisher}
 VersionInfoDescription=FolioPrism 棱阅 安装程序
 VersionInfoProductName={#AppName}

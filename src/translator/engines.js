@@ -205,7 +205,10 @@ function createEngines({ configStore }) {
   // translate.googleapis.com 最容易 429，translate.google.com 和 clients5 通常还能用。
   let googleHostIdx = 0;
 
-  async function googleTranslate(text, target) {
+  async function googleTranslate(text, target, opts) {
+    const o = opts || {};
+    const timeout = Number.isFinite(o.timeout) && o.timeout > 0 ? o.timeout : 30000;
+    const retries = Number.isFinite(o.retries) && o.retries > 0 ? o.retries : 2;
     const chunks = splitLong(text, 1800);
     const out = [];
     for (const chunk of chunks) {
@@ -215,7 +218,7 @@ function createEngines({ configStore }) {
       for (let i = 0; i < eps.length; i++) {
         const ep = eps[(googleHostIdx + i) % eps.length];
         try {
-          const body = await requestRetry(ep.url, { timeout: 30000 }, 2);
+          const body = await requestRetry(ep.url, { timeout }, retries);
           const s = parseGoogleBody(body, ep.kind);
           if (!s) throw new Error('Google 返回空译文');
           translated = s;
@@ -512,15 +515,20 @@ function createEngines({ configStore }) {
           });
         }
       } else {
+        const allowGoogleFallback = !(cfg.pdf && cfg.pdf.fallbackToGoogle === false);
         const primary = service === 'bing' ? bingTranslate : googleTranslate;
-        const secondary = service === 'bing' ? googleTranslate : bingTranslate;
+        const secondary =
+          service === 'bing'
+            ? (allowGoogleFallback ? (t, tgt) => googleTranslate(t, tgt, { timeout: 6000, retries: 1 }) : null)
+            : bingTranslate;
         let failed = 0;
         const res = await mapLimit(pending, 3, async (p) => {
           try {
             return await primary(p.text, target);
           } catch (e) {
+            if (!secondary) return { error: e, primary: e };
             try {
-              // 主服务被限流时自动换另一家免费接口
+              // 主服务被限流时按配置回退另一家免费接口（Google 回退使用短超时避免久等）
               return await secondary(p.text, target);
             } catch (e2) {
               return { error: e2, primary: e };

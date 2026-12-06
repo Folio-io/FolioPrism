@@ -12,25 +12,47 @@ let installTargetInFlight = 'all';
 let translateStatusPromise = null;
 
 function toggleOpenAIBlock() {
+  const svcEl = $('#tm-service');
+  const svc = svcEl ? svcEl.value : 'bing';
   const box = $('#tm-openai');
-  if (box) box.hidden = $('#tm-service').value !== 'openai';
+  if (box) box.hidden = svc !== 'openai';
+  const fbBox = $('#tm-pdf-fallback-box');
+  if (fbBox) fbBox.hidden = svc !== 'bing';
+  const noteEl = $('#tm-channel-note');
+  if (noteEl) {
+    if (svc === 'openai') {
+      noteEl.textContent =
+        '稳定官方 / 本地模型通道：支持 DeepSeek、OpenAI 及本地 Ollama，译文质量更稳，不依赖第三方免费网页接口。';
+    } else if (svc === 'google') {
+      noteEl.textContent =
+        '社区免配免费通道：无需 Key，依赖 Google 网页翻译接口，需要当前网络可访问 Google。';
+    } else {
+      noteEl.textContent =
+        '社区免配免费通道：无需 Key，依赖 Bing 网页翻译接口，偶发鉴权或限流时可改用 OpenAI 兼容稳定接口。';
+    }
+  }
 }
 
 function normalizeInstallTarget(target) {
-  return target === 'pdf2zh' || target === 'edge-tts' || target === 'all' ? target : 'all';
+  return target === 'pdf2zh' || target === 'edge-tts' || target === 'local-tts' || target === 'all'
+    ? target
+    : 'all';
 }
 
 function setInstallButtonsDisabled(disabled) {
   const flag = !!disabled;
   const btnPdf = $('#tm-install');
   const btnTts = $('#tm-install-tts');
+  const btnLocalTts = $('#tm-install-local-tts');
   if (btnPdf) btnPdf.disabled = flag;
   if (btnTts) btnTts.disabled = flag;
+  if (btnLocalTts) btnLocalTts.disabled = flag;
 }
 
-function setInstallStatusBadges(wantPdf, wantTts, text, cls) {
+function setInstallStatusBadges(wantPdf, wantTts, text, cls, wantLocalTts) {
   const st = $('#tm-engine-status');
   const ts = $('#tm-tts-status');
+  const lts = $('#tm-local-tts-status');
   if (wantPdf && st) {
     st.className = cls;
     st.textContent = text;
@@ -38,6 +60,10 @@ function setInstallStatusBadges(wantPdf, wantTts, text, cls) {
   if (wantTts && ts) {
     ts.className = cls;
     ts.textContent = text;
+  }
+  if (wantLocalTts && lts) {
+    lts.className = cls;
+    lts.textContent = text;
   }
 }
 
@@ -59,12 +85,22 @@ function renderEngineStatus(engine) {
     ts.title = (eng.tts && eng.tts.path) || '';
   }
 
+  const lts = $('#tm-local-tts-status');
+  if (lts) {
+    const localInfo = eng.tts && eng.tts.local;
+    const lok = Boolean(localInfo && localInfo.available);
+    lts.className = 'tm-status ' + (lok ? 'ok' : '');
+    lts.textContent = lok ? '已安装' : '未安装（可选）';
+    lts.title = (localInfo && localInfo.modelDir) || '';
+  }
+
   if (installInFlight) {
     setInstallStatusBadges(
       installTargetInFlight === 'all' || installTargetInFlight === 'pdf2zh',
       installTargetInFlight === 'all' || installTargetInFlight === 'edge-tts',
       '安装中…',
-      'tm-status'
+      'tm-status',
+      installTargetInFlight === 'local-tts'
     );
   }
 }
@@ -164,6 +200,10 @@ export async function openTranslateSettings(autoInstall) {
   const transCfg = runtimeCfg.trans;
   const svc = transCfg.service;
   $('#tm-service').value = svc === 'openai' || svc === 'google' ? svc : 'bing';
+  const fbEl = $('#tm-pdf-fallback-google');
+  if (fbEl) {
+    fbEl.checked = !(transCfg.pdf && transCfg.pdf.fallbackToGoogle === false);
+  }
   $('#tm-base').value = (transCfg.openai && transCfg.openai.baseUrl) || '';
   // 接口不再回传明文 Key：留空表示沿用已保存的值
   renderApiKeyState(transCfg.openai, false);
@@ -175,6 +215,10 @@ export async function openTranslateSettings(autoInstall) {
   if (!$('#tm-tgt-lang').value) $('#tm-tgt-lang').value = 'zh-CN';
 
   const t = transCfg.tts || {};
+  const ttsEngineEl = $('#tm-tts-engine');
+  if (ttsEngineEl) {
+    ttsEngineEl.value = t.engine === 'edge' || t.engine === 'local' ? t.engine : 'auto';
+  }
   $('#tm-voice-en').value = t.voiceEn || 'en-US-AriaNeural';
   if (!$('#tm-voice-en').value) $('#tm-voice-en').value = 'en-US-AriaNeural';
   $('#tm-voice-zh').value = t.voiceZh || 'zh-CN-XiaoxiaoNeural';
@@ -220,6 +264,8 @@ export async function saveTranslateSettings() {
   // 留空 = 不修改已保存的 Key；要清除请点「清除已保存的 Key」
   if (typedKey) openaiPatch.apiKey = typedKey;
 
+  const fbEl = $('#tm-pdf-fallback-google');
+  const ttsEngineEl = $('#tm-tts-engine');
   const patch = {
     sourceLang: $('#tm-src-lang').value || 'auto',
     targetLang: $('#tm-tgt-lang').value || 'zh-CN',
@@ -230,6 +276,12 @@ export async function saveTranslateSettings() {
       voiceZh: $('#tm-voice-zh').value
     }
   };
+  if (ttsEngineEl) {
+    patch.tts.engine = ttsEngineEl.value || 'auto';
+  }
+  if (fbEl) {
+    patch.pdf = { fallbackToGoogle: !!fbEl.checked };
+  }
   try {
     const saved = await apiPost('/api/translate/config', patch);
     if (saved && saved.openai) {
@@ -283,6 +335,7 @@ export async function startEngineInstall(target = 'all') {
   }
   const wantPdf = normTarget === 'all' || normTarget === 'pdf2zh';
   const wantTts = normTarget === 'all' || normTarget === 'edge-tts';
+  const wantLocalTts = normTarget === 'local-tts';
   const log = $('#tm-log');
   if (installPollTimer) {
     clearTimeout(installPollTimer);
@@ -295,7 +348,7 @@ export async function startEngineInstall(target = 'all') {
     log.hidden = false;
     log.textContent = '正在启动安装…';
   }
-  setInstallStatusBadges(wantPdf, wantTts, '安装中…', 'tm-status');
+  setInstallStatusBadges(wantPdf, wantTts, '安装中…', 'tm-status', wantLocalTts);
   try {
     const r = await apiPost('/api/pdf-engine/install', { target: normTarget });
     if (!r || !r.job || !r.job.id) throw new Error('无效的安装任务响应');
@@ -313,7 +366,7 @@ export async function startEngineInstall(target = 'all') {
       await refreshEngineStatus();
       return;
     }
-    setInstallStatusBadges(wantPdf, wantTts, '安装失败', 'tm-status err');
+    setInstallStatusBadges(wantPdf, wantTts, '安装失败', 'tm-status err', wantLocalTts);
     toast('安装失败：' + (e && e.message ? e.message : String(e || '')), 'err');
   }
 }
@@ -329,6 +382,7 @@ async function pollInstall(jobId, target) {
     const effTarget = normalizeInstallTarget(meta.target || fallbackTarget);
     const wantPdf = effTarget === 'all' || effTarget === 'pdf2zh';
     const wantTts = effTarget === 'all' || effTarget === 'edge-tts';
+    const wantLocalTts = effTarget === 'local-tts';
     const results = meta.results || {};
     installTargetInFlight = effTarget;
 
@@ -338,7 +392,7 @@ async function pollInstall(jobId, target) {
       log.scrollTop = log.scrollHeight;
     }
     if (job.status === 'running') {
-      setInstallStatusBadges(wantPdf, wantTts, '安装中…', 'tm-status');
+      setInstallStatusBadges(wantPdf, wantTts, '安装中…', 'tm-status', wantLocalTts);
       installPollTimer = setTimeout(() => pollInstall(jobId, effTarget), 1500);
       return;
     }
@@ -351,6 +405,7 @@ async function pollInstall(jobId, target) {
     if (!refreshed && !installInFlight) {
       const st = $('#tm-engine-status');
       const ts = $('#tm-tts-status');
+      const lts = $('#tm-local-tts-status');
       if (wantPdf && st) {
         const pdfOk = results.pdf2zh ? !!results.pdf2zh.ok : job.status === 'done';
         st.className = 'tm-status ' + (pdfOk ? 'ok' : 'err');
@@ -361,10 +416,16 @@ async function pollInstall(jobId, target) {
         ts.className = 'tm-status ' + (ttsOk ? 'ok' : 'err');
         ts.textContent = ttsOk ? '已安装' : '安装失败';
       }
+      if (wantLocalTts && lts) {
+        const locOk = results.localTts ? !!results.localTts.ok : job.status === 'done';
+        lts.className = 'tm-status ' + (locOk ? 'ok' : 'err');
+        lts.textContent = locOk ? '已安装' : '安装失败';
+      }
     }
 
     if (job.status === 'done') {
       if (effTarget === 'edge-tts') toast('语音朗读引擎安装完成');
+      else if (effTarget === 'local-tts') toast('离线神经语音引擎安装完成');
       else if (effTarget === 'pdf2zh') toast('PDF 翻译引擎安装完成');
       else toast('PDF 翻译引擎与语音引擎安装完成');
     } else if (meta.partial) {
@@ -379,6 +440,8 @@ async function pollInstall(jobId, target) {
       }
     } else if (effTarget === 'edge-tts') {
       toast('语音引擎安装失败，详情见日志', 'err');
+    } else if (effTarget === 'local-tts') {
+      toast('离线语音引擎安装失败，详情见日志', 'err');
     } else if (effTarget === 'pdf2zh') {
       toast('PDF 引擎安装失败，详情见日志', 'err');
     } else {
@@ -394,7 +457,8 @@ async function pollInstall(jobId, target) {
         fallbackTarget === 'all' || fallbackTarget === 'pdf2zh',
         fallbackTarget === 'all' || fallbackTarget === 'edge-tts',
         '安装失败',
-        'tm-status err'
+        'tm-status err',
+        fallbackTarget === 'local-tts'
       );
     }
     toast('安装状态获取失败：' + (e && e.message ? e.message : String(e || '')), 'err');
@@ -426,6 +490,8 @@ export function initTranslate() {
       if (extOf(state.currentFile || '') === 'pdf') {
         if (state.pdfFlow && state.pdfFlow.active) {
           state.pdfFlow.cycleView();
+        } else if (state.isWebLocalFile) {
+          toast('本地预览 PDF 请点击「流式阅读」进行逐页/逐段双语翻译');
         } else {
           toast('PDF 可点击「流式阅读」进行逐页/逐段翻译，或点「双语翻译」生成原版双语 PDF');
         }
@@ -451,6 +517,8 @@ export function initTranslate() {
   if (btnInstallPdf) btnInstallPdf.addEventListener('click', () => startEngineInstall('pdf2zh'));
   const btnInstallTts = $('#tm-install-tts');
   if (btnInstallTts) btnInstallTts.addEventListener('click', () => startEngineInstall('edge-tts'));
+  const btnInstallLocalTts = $('#tm-install-local-tts');
+  if (btnInstallLocalTts) btnInstallLocalTts.addEventListener('click', () => startEngineInstall('local-tts'));
 
   const clearKeyBtn = $('#tm-key-clear');
   if (clearKeyBtn) {

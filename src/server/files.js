@@ -134,6 +134,8 @@ async function sendFile(req, res, filePath) {
   }
 
   const total = stat.size;
+  const mtimeMs = Math.round(stat.mtimeMs || 0);
+  const lastMod = stat.mtime && typeof stat.mtime.toUTCString === 'function' ? stat.mtime.toUTCString() : '';
   const type = contentTypeFor(filePath);
   const isHead = req.method === 'HEAD';
   const rangeHeader = req.headers['range'];
@@ -178,7 +180,10 @@ async function sendFile(req, res, filePath) {
       'Content-Length': end - start + 1,
       'Accept-Ranges': 'bytes',
       'Content-Range': 'bytes ' + start + '-' + end + '/' + total,
+      'X-File-Mtime': String(mtimeMs),
+      'X-File-Size': String(total),
     };
+    if (lastMod) headers['Last-Modified'] = lastMod;
     try {
       res.writeHead(206, headers);
       if (isHead) {
@@ -195,11 +200,15 @@ async function sendFile(req, res, filePath) {
   }
 
   try {
-    res.writeHead(200, {
+    const headers = {
       'Content-Type': type,
       'Content-Length': total,
       'Accept-Ranges': 'bytes',
-    });
+      'X-File-Mtime': String(mtimeMs),
+      'X-File-Size': String(total),
+    };
+    if (lastMod) headers['Last-Modified'] = lastMod;
+    res.writeHead(200, headers);
     if (isHead) {
       res.end();
       return;

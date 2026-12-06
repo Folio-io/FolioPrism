@@ -280,7 +280,7 @@ async function openWebLocalFile(file) {
     } else if (kind === 'pdf') {
       const blobUrl = URL.createObjectURL(file);
       state.activeBlobUrl = blobUrl;
-      renderLocalPdfBlob(fileName, blobUrl);
+      renderLocalPdfBlob(fileName, blobUrl, file, seq);
     } else if (kind === 'pptx') {
       renderUnsupported(fileName, 'PPT 暂不支持内联预览', 'PPTX 是二进制压缩包格式，浏览器端没有可靠且轻量的渲染方案，因此这里不做内联预览。', true);
     } else {

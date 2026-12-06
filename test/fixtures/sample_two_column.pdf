@@ -1,0 +1,57 @@
+%PDF-1.4
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [5 0 R 7 0 R] /Count 2 >>
+endobj
+3 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>
+endobj
+4 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>
+endobj
+5 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> /Contents 6 0 R >>
+endobj
+6 0 obj
+<< /Length 603 >>
+stream
+BT /F2 20 Tf 1 0 0 1 95 740 Tm (Sample Two-Column Research Paper) Tj ET
+BT /F1 10 Tf 1 0 0 1 50 680 Tm (Modern reading workbenches rely on compu-) Tj ET
+BT /F1 10 Tf 1 0 0 1 50 665 Tm (tational layout analysis to recover paragraphs.) Tj ET
+BT /F1 10 Tf 1 0 0 1 50 650 Tm (This left column verifies reading order cleanly.) Tj ET
+BT /F2 14 Tf 1 0 0 1 330 680 Tm (Evaluation at Scale) Tj ET
+BT /F1 10 Tf 1 0 0 1 330 660 Tm (Right column text must follow the left column) Tj ET
+BT /F1 10 Tf 1 0 0 1 330 645 Tm (without merging blocks across the column gutter.) Tj ET
+BT /F1 8 Tf 1 0 0 1 297 12 Tm (1) Tj ET
+endstream
+endobj
+7 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> /Contents 8 0 R >>
+endobj
+8 0 obj
+<< /Length 279 >>
+stream
+BT /F2 16 Tf 1 0 0 1 50 740 Tm (Conclusion and Future Work) Tj ET
+BT /F1 10 Tf 1 0 0 1 50 710 Tm (Structured extraction enables bilingual study) Tj ET
+BT /F1 10 Tf 1 0 0 1 50 695 Tm (and offline neural speech synthesis on page two.) Tj ET
+BT /F1 8 Tf 1 0 0 1 297 12 Tm (2) Tj ET
+endstream
+endobj
+xref
+0 9
+0000000000 65535 f 
+0000000009 00000 n 
+0000000058 00000 n 
+0000000121 00000 n 
+0000000191 00000 n 
+0000000266 00000 n 
+0000000402 00000 n 
+0000001055 00000 n 
+0000001191 00000 n 
+trailer
+<< /Size 9 /Root 1 0 R >>
+startxref
+1520
+%%EOF

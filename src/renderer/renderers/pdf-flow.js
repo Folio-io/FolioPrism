@@ -3,15 +3,24 @@
    ========================================================================== */
 
 import { $, $$, escapeHtml, toast } from '../core/dom.js';
-import { state, actions, pdfPagesCache, PDF_TEXT_TTL } from '../core/state.js';
-import { api, apiPost } from '../core/api.js';
-import { extractPdfPagesLocal } from './pdf-extract.js';
+import { state, actions } from '../core/state.js';
+import { apiPost } from '../core/api.js';
+import { loadPdfPagesCached } from './pdf-extract.js';
 
 /**
  * 为当前打开的 PDF 视图挂载流式阅读控制器（逐页/逐段/逐句翻译与朗读分段），
  * 并把控制句柄写入 state.pdfFlow。
  */
-export function attachPdfFlowController({ filePath, frames, flowRoot, flowToggleBtn, alive }) {
+export function attachPdfFlowController({
+  filePath,
+  frames,
+  flowRoot,
+  flowToggleBtn,
+  alive,
+  localSource = null,
+  isLocal = false
+}) {
+  const localMode = Boolean(isLocal || localSource);
   let flowActive = false;
   let flowLoaded = false;
   let flowLoading = false;
@@ -676,6 +685,10 @@ export function attachPdfFlowController({ filePath, frames, flowRoot, flowToggle
     });
   }
 
+  function fetchFlowPages() {
+    return loadPdfPagesCached(filePath, { localSource, isLocal: localMode });
+  }
+
   async function ensureFlowLoaded() {
     if (flowLoaded || flowLoading) return;
     flowLoading = true;
@@ -683,23 +696,9 @@ export function attachPdfFlowController({ filePath, frames, flowRoot, flowToggle
       flowRoot.innerHTML = '<div class="pdf-flow-loading">正在抽取 PDF 段落结构…</div>';
     }
     try {
-      let data = null;
-      const cached = pdfPagesCache.get(filePath);
-      if (cached && Date.now() - cached.at < PDF_TEXT_TTL) data = cached.data;
-      if (!data) {
-        if (window.FolioPdfLayout && typeof window.FolioPdfLayout.extractPageBlocks === 'function') {
-          try {
-            data = await extractPdfPagesLocal(filePath);
-          } catch (_) {
-            data = null;
-          }
-        }
-        if (!data) {
-          data = await api('/api/pdf-pages', { path: filePath });
-        }
-        pdfPagesCache.set(filePath, { data: data, at: Date.now() });
-      }
+      const data = await fetchFlowPages();
       if (!alive()) return;
+      if (!data) throw new Error('未能提取到 PDF 段落内容');
       if (data.lang) state.docLang = data.lang;
       else if (data.sample && typeof actions.detectDocLanguage === 'function') {
         actions.detectDocLanguage(data.sample, filePath);
@@ -709,7 +708,7 @@ export function attachPdfFlowController({ filePath, frames, flowRoot, flowToggle
     } catch (e) {
       if (!alive()) return;
       flowLoading = false;
-      if (e && e.status === 409) {
+      if (!localMode && e && e.status === 409) {
         toast('PDF 流式阅读需要先安装 PDF 引擎，正在打开设置…', 'warn');
         if (typeof actions.openTranslateSettings === 'function') actions.openTranslateSettings(true);
         toggleFlowMode(false);
@@ -747,6 +746,7 @@ export function attachPdfFlowController({ filePath, frames, flowRoot, flowToggle
     get active() { return flowActive; },
     get view() { return flowView; },
     get gran() { return flowGran; },
+    isLocal: localMode,
     currentPage: () => flowCurrentPage,
     toggle: toggleFlowMode,
     setView: setFlowView,
@@ -759,6 +759,7 @@ export function attachPdfFlowController({ filePath, frames, flowRoot, flowToggle
     translatePage: translateFlowPage,
     translateBlock: translateFlowBlock,
     clearTranslations: clearFlowTranslations,
+    extractPages: fetchFlowPages,
     consumePendingPage: () => {
       const p = flowPendingReadPage;
       flowPendingReadPage = null;

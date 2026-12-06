@@ -6,7 +6,7 @@
 
 仓库：https://github.com/Folio-io/FolioPrism
 默认分支：main
-最新版本：1.8.0
+最新版本：1.9.0
 许可证：MIT（Copyright (c) 2026 YJH）
 
 ## 项目定位
@@ -89,6 +89,7 @@ ELECTRON_ZIP_DIR="D:/path/to/electron-cache" npm run dist
 
 ## 版本历史
 
+- 1.9.0：边界修复、体验补全与桌面分发闭环。PDF 缓存按文件 `mtime:size` 指纹失效；`.media-error` / `.audio-embed` 不再误触发悬停查词；Web 本地 File API 打开的 PDF 接入流式阅读与朗读；PDF 翻译 Bing → Google 自动回退可开关、可观测并带首进度超时；新增可选本地离线神经语音（sherpa-onnx · 中英混读）；「帮助 → 检查更新…」比对 GitHub Releases；单测拆分为 10 个领域文件、显式跳过无 `pdf2zh` 环境；发布工作流自动产出便携 zip、Inno Setup 安装包、可选代码签名、`SHA256SUMS.txt` 与 macOS `arm64` `.dmg`。
 - 1.8.0：安全加固与核心模块化重构。渲染进程启用 Chromium 沙箱；`xlsx` 迁移至 SheetJS 官方 0.20.3；OpenAI Key 桌面端改用系统级 `safeStorage` 加密；加固兜底 XSS 消毒器。`renderer/app.js`（6,770 → 516 行）、`translator/index.js`（4,149 → 89 行）与 `server/index.js`（1,609 → 329 行）拆分为零构建原生 ESM / 单向分层模块，内嵌 Python 抽离为独立脚本并接入 CI `py_compile` 门禁；修复 `/api/raw` 一次性票据可被伪造 `ticket` 绕过的鉴权边界。
 - 1.7.1：降低第三方库耦合的连带失效（可选渲染库缺失时分级降级，不阻断文档打开）；修复 Google（clients5）译文末尾带源语言代码、`/api/read` 对二进制返回 200 乱码（改为 415 + 指向 `/api/raw`）、`/api/dict` 空参 502（改为 400）、静态 404 泄露绝对路径，未授权提示改为 `npm run web`；非 Windows 平台数据目录改用 XDG。
 - 1.5.3：PDF 阅读体验与翻译稳定性修复。PDF 视图改为铺满窗口，顶栏新增 A- / A+ 缩放（75%–200%，快捷键沿用「视图 → 增大/减小字号」），并跟随 Windows「文本大小」辅助功能缩放；「重新翻译」会真正强制重跑（`force` + `--ignore-cache`），切换翻译服务/语言后自动刷新 PDF 状态；Bing 翻译长段落自动分块（≤900 字符、保护 `{vN}` 占位符），并在原文与译文语言相同时给出明确提示而不是静默失败；界面字号改用 `--font-size-base × --text-scale` 计算。

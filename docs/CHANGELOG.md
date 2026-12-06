@@ -2,6 +2,33 @@
 
 FolioPrism（棱阅）的版本改动记录。每个版本对应一个 GitHub Release。
 
+## 1.9.0（2026-12-06）
+
+1.7.0 遗留边界修复与体验补全、测试质量与仓库卫生、桌面分发闭环；对外 HTTP API 与 Electron IPC 保持不变。
+
+### P2 边界修复与体验补全
+
+- **P2-1 PDF 缓存文件指纹校验**：`/api/raw` 下发 `X-File-Mtime`、`X-File-Size`、`Last-Modified` 与 `Cache-Control: no-cache`，`/api/pdf-pages` 与 `/api/pdf-text` 补齐 `size`；前端在 `src/renderer/renderers/pdf-extract.js` 统一收口 `pdfPagesCache` 与 `pdfTextCache` 的 `mtime:size` 指纹校验，覆盖同名 PDF 后立即失效重建。
+- **P2-2 非正文选择器收口**：在 `src/renderer/renderers/prose.js` 抽出共享 `DOM_UI_CHROME_SELECTOR`，将 `.media-error` 与 `.audio-embed` 补入 `DOM_NON_PROSE_BASE`，并由 `src/renderer/features/find.js` 复用，避免音视频加载失败提示误触发悬停查词。
+- **P2-3 Web 本地 File API PDF 流式阅读与朗读**：`extractPdfPagesLocal()` 扩展支持 `File`/`Blob`/`ArrayBuffer`/`Uint8Array` 并隔离 Worker 缓冲转移；纯浏览器模式打开本地 PDF 工具栏补齐「流式阅读」与「🔊 朗读」按钮，支持逐页/逐段翻译与本地全文朗读，零请求后端 PDF 抽取接口。
+- **P2-4 PDF 翻译回退可配置、可观测**：新增 `pdf.fallbackToGoogle` 开关与 `pdf.fallbackTimeoutSec`（默认 15 秒）首进度看门狗超时，支持快速中止并细分失败引导；前端进度条实时展示回退阶段，设置页以分组区分「稳定官方 / 本地模型通道（OpenAI 兼容）」与「社区免配免费通道（Bing / Google / Edge TTS）」。
+- **P2-5 可选本地离线神经语音引擎**：新增 `src/translator/tts_local.js` 与 `src/translator/python/local_tts_worker.py`，支持通过设置页以 `uv` 按需安装 `sherpa-onnx` 与中英混读模型 `matcha-icefall-zh-en`（零安装包体积增量）；语音通道支持 `auto` / `edge` / `local` 三档，`auto` 模式下断网透明回退本地 WAV 合成，前端 `tts-webaudio.js` 已兼容 WAV 解码。
+
+### P3 测试质量、仓库卫生与桌面分发
+
+- **P3-1 消除 `pdf2zh` 单测伪通过**：将 `test/pdf_translate_fallback.test.js` 中 2 项依赖外部 `pdf2zh` Python 环境的用例从静默 `return` 改为显式 `t.skip('pdf2zh not installed')`，无 `pdf2zh` 环境下清晰报告跳过数而非计作通过。
+- **P3-2 拆分 4 个巨型单测文件**：抽出 4 个共享测试夹具到 `test/helpers/`（`install_harness.js`、`pdf_harness.js`、`render_harness.js`、`tts_harness.js`），按业务域将原 4 个 1,900–2,966 行单测文件拆分为 8 个独立套件，连同 `test/formats_unit.test.js` 与新增 `test/distribution_unit.test.js` 共 10 个测试文件。
+- **P3-3 仓库卫生与路径解耦**：删除根目录 380 KB 论文 PDF，替换为自制 2 页双栏最小样例 `test/fixtures/sample_two_column.pdf` 并同步所有测试与冒烟脚本；移除 `installer/FolioPrism.iss`、`installer/生成安装包.bat` 中的本机绝对路径 `D:\Claude\...`，批处理改为自动探测 `ISCC`；将 `docs/FIX_SUMMARY_2026-11-28.md` 归档至 `docs/archive/`（两份本地工作笔记 `OPEN_ISSUES_2026-11-30.md`、`THIRD_PARTY_COUPLING_AUDIT_2026-11-29.md` 自 1.7.0 起不再进入公开仓库，本次维持移除）。
+- **P3-4 桌面分发闭环与跨平台封装**：
+  - `src/main/index.js` 在「帮助」菜单新增「检查更新…」，通过 GitHub Releases API（`Folio-io/FolioPrism`）比对语义版本号并严格校验跳转白名单链接，同时补充 macOS `open-file` 与窗口关闭生命周期适配；
+  - `src/translator/runtime.js` 将 `where.exe`、`taskkill` 与 `uv` 工具目录探测改为跨平台封装（POSIX 使用 `which`、进程组 `SIGTERM` 与 `UV_TOOL_DIR`/`XDG_DATA_HOME`/`Library/Application Support` 路径），`src/server/routes/files.js` 在非 Windows 平台 `/api/browse?path=__DRIVES__` 返回根目录 `/`；
+  - `scripts/pack.js` 支持 `--platform=win32|darwin|linux` 与 `--arch=x64|arm64`；`.github/workflows/release.yml` 打通 Windows runner 自动编便携 zip 与 Inno Setup `setup.exe`、可选 `WIN_CERT_PFX_BASE64` 代码签名钩子、`SHA256SUMS.txt` + `RELEASE_NOTES_<ver>.md` 生成与 macOS `arm64` `.dmg` 打包；`.github/workflows/ci.yml` 在 Ubuntu 同步启用 `npm run verify`。
+
+### 验证
+
+- `npm test` 单元测试全部通过（无 `pdf2zh` 环境下显式报告 `skipped`）、`npm run verify` 8 PASS / 0 FAIL、源码版与打包版 `test/open_file_smoke.js` 冒烟全部通过、`verify:dist` 逐个校验 `app.asar` 内核心源码 SHA256 一致。
+- 版本号同步至 `1.9.0`：`package.json`、`package-lock.json`、`installer/FolioPrism.iss`（`AppVersion` / `VersionInfoVersion`）与 `llms.txt`。
+
 ## 1.8.0（2026-12-05）
 
 安全加固与核心模块化重构；对外 HTTP API、Electron IPC 与用户可见行为保持不变。
@@ -31,7 +58,7 @@ FolioPrism（棱阅）的版本改动记录。每个版本对应一个 GitHub Re
 - 放宽渲染库硬门槛：Markdown 只强依赖 `marked`，HTML 不再强依赖 `highlight.js` / `DOMPurify`，DOCX 只强依赖 `mammoth`。
 - `highlight.js` 缺失时代码块按纯文本渲染；`DOMPurify` 缺失时真正启用已有的 `basicSanitize()` 白名单兜底（此前被入口拦截，属死代码）。
 - 可选库缺失只在打开文档时提示一次，不再阻断 Markdown / HTML / DOCX 的打开，也不再连带禁用双语、朗读、查词与目录。
-- 新增回归测试：`test/text_render_unit.test.js` 覆盖「缺少 highlight.js 时 Markdown 仍可打开」。
+- 新增回归测试：`test/renderer_markdown_office.test.js` 覆盖「缺少 highlight.js 时 Markdown 仍可打开」（原 `test/text_render_unit.test.js`，1.9.0 拆分后迁入）。
 - Google（clients5）译文不再带源语言代码尾巴（`大家早上好en` → `大家早上好`），`parseGoogleBody` 在多行响应里同样按语言代码裁剪；默认 Bing 不变。
 - `/api/read` 对 docx / xlsx / pdf / 图片 / 音视频 / 压缩包等二进制返回 `415`（`code: "binary-file"`）并提示改用 `/api/raw`；未知扩展名按前 8 KB 是否含 NUL 字节判定，不再返回 200 + 乱码。
 - `/api/dict` 空词或超长查询返回 `400`（`code: "bad-request"`），错误信息点明参数名 `word`。
@@ -86,7 +113,7 @@ PDF 流式阅读、译文朗读，以及把 PDF 文本抽取从 `pdf2zh` 解耦�
 
 ### 文档
 
-- 新增 `docs/THIRD_PARTY_COUPLING_AUDIT_2026-11-29.md`：第三方库与外部引擎的耦合 / 连带失效审计，并据此推进了本次 PDF.js 解耦。
+- 新增 `docs/archive/THIRD_PARTY_COUPLING_AUDIT_2026-11-29.md`（该文档曾于 1.7.0 从公开仓库移除，现已不在仓库中）：第三方库与外部引擎的耦合 / 连带失效审计，并据此推进了本次 PDF.js 解耦。
 
 ## 1.5.3
 

@@ -51,11 +51,9 @@ jobs:
       - name: End-to-end server verification
         run: npm run verify
 
-  # Ubuntu：只跑纯 Node 的单元测试，用来提前暴露跨平台路径问题。
-  # 应用本身仍只面向 Windows（where.exe / taskkill / 盘符路径），但单元测试
-  # 已经做到两边都通过，所以这里也作为必需检查。
+  # Ubuntu：跑纯 Node 单元测试与本地服务端验收，验证跨平台路径/工具探测/进程组终止封装。
   linux:
-    name: Linux · unit
+    name: Linux · unit + verify
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -81,3 +79,6 @@ jobs:
 
       - name: Unit tests
         run: npm test
+
+      - name: End-to-end server verification
+        run: npm run verify

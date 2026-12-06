@@ -8,7 +8,7 @@ const fs = require('node:fs');
 const { sendJson, readJsonBody } = require('../http_utils');
 const { sendFile } = require('../files');
 
-const VALID_INSTALL_TARGETS = new Set(['all', 'pdf2zh', 'edge-tts']);
+const VALID_INSTALL_TARGETS = new Set(['all', 'pdf2zh', 'edge-tts', 'local-tts']);
 
 function createTranslateRoutes({ translator }) {
   return async function handleTranslateRoutes(req, res, parsed, pathname) {
@@ -72,10 +72,12 @@ function createTranslateRoutes({ translator }) {
           voice: voiceParam,
           rate: parsed.searchParams.get('rate'),
           lang: langParam,
+          engine: parsed.searchParams.get('engine') || undefined,
         });
         if (result.hit) {
           res.setHeader('Cache-Control', 'public, max-age=604800');
           res.setHeader('X-TTS-Voice', result.voice);
+          res.setHeader('X-TTS-Engine', result.engine || 'edge');
           res.setHeader('Server-Timing', 'tts;desc="cache-hit";dur=' + (Date.now() - tStart));
           await sendFile(req, res, result.file);
           return true;
@@ -97,15 +99,17 @@ function createTranslateRoutes({ translator }) {
             resolve();
           };
 
-          const ensureHead = () => {
+          const ensureHead = (meta) => {
             if (headSent) return true;
             if (res.destroyed || res.writableEnded) return false;
             headSent = true;
+            const live = meta || (typeof result.getMeta === 'function' ? result.getMeta() : null) || {};
             res.writeHead(200, {
-              'Content-Type': 'audio/mpeg',
+              'Content-Type': live.contentType || result.contentType || 'audio/mpeg',
               'Accept-Ranges': 'none',
               'Cache-Control': 'public, max-age=604800',
-              'X-TTS-Voice': result.voice,
+              'X-TTS-Voice': live.voice || result.voice,
+              'X-TTS-Engine': live.engine || result.engine || 'edge',
               'Server-Timing': 'tts;desc="stream";dur=' + (Date.now() - tStart),
             });
             return true;
@@ -116,9 +120,9 @@ function createTranslateRoutes({ translator }) {
           });
 
           unsub = result.subscribe({
-            onChunk: (chunk) => {
+            onChunk: (chunk, meta) => {
               if (settled) return;
-              if (!ensureHead()) {
+              if (!ensureHead(meta)) {
                 finish();
                 return;
               }
@@ -191,15 +195,17 @@ function createTranslateRoutes({ translator }) {
         } catch (_) {
           /* 检测失败不影响朗读 */
         }
-        // mtime 让前端判断缓存是否失效（PDF 被重新导出后要重新抽取）
+        // mtime 与 size 让前端判断缓存是否失效（PDF 被重新导出后要重新抽取）
         let mtime = 0;
+        let size = 0;
         try {
           const st = await fs.promises.stat(p);
           mtime = Math.round(st.mtimeMs);
+          size = st.size;
         } catch (_) {
           /* ignore */
         }
-        sendJson(res, 200, { path: p, pages: pages, lang: lang, mtime: mtime });
+        sendJson(res, 200, { path: p, pages: pages, lang: lang, mtime: mtime, size: size });
       } catch (e) {
         const status = e && e.code === 'engine-missing' ? 409 : 500;
         sendJson(res, status, {
@@ -232,13 +238,15 @@ function createTranslateRoutes({ translator }) {
           /* 检测失败不影响流式阅读 */
         }
         let mtime = 0;
+        let size = 0;
         try {
           const st = await fs.promises.stat(p);
           mtime = Math.round(st.mtimeMs);
+          size = st.size;
         } catch (_) {
           /* ignore */
         }
-        sendJson(res, 200, { path: p, pageCount: pages.length, pages: pages, lang: lang, mtime: mtime });
+        sendJson(res, 200, { path: p, pageCount: pages.length, pages: pages, lang: lang, mtime: mtime, size: size });
       } catch (e) {
         const status = e && e.code === 'engine-missing' ? 409 : 500;
         sendJson(res, status, {

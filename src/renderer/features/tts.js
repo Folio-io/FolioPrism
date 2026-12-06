@@ -3,10 +3,9 @@
    ========================================================================== */
 
 import { $, $$, extOf, toast } from '../core/dom.js';
-import { state, pdfTextCache, pdfPagesCache, PDF_TEXT_TTL } from '../core/state.js';
-import { api } from '../core/api.js';
+import { state, pdfPagesCache } from '../core/state.js';
 import { DOM_NON_PROSE_SELECTOR, hasReadableProseBlocks } from '../renderers/prose.js';
-import { extractPdfPagesLocal } from '../renderers/pdf-extract.js';
+import { loadPdfPagesCached, loadPdfTextCached } from '../renderers/pdf-extract.js';
 import {
   tts, ttsClean, splitLongPiece, splitTtsChunks, prefetchTtsUrl, ttsVoiceFor,
   ttsRatePercent, stopPlayback, clearTtsCurrent, setTtsCurrent,
@@ -134,13 +133,14 @@ export async function buildArticleSegments() {
       return state.pdfFlow.collectSegments(onlyPage);
     }
     let pagesData = null;
-    const cachedPages = pdfPagesCache.get(file);
-    if (cachedPages && Date.now() - cachedPages.at < PDF_TEXT_TTL) {
-      pagesData = cachedPages.data;
-    } else if (window.FolioPdfLayout && typeof window.FolioPdfLayout.extractPageBlocks === 'function') {
+    if (state.pdfFlow && state.pdfFlow.isLocal && typeof state.pdfFlow.extractPages === 'function') {
+      pagesData = await state.pdfFlow.extractPages();
+    } else if (
+      pdfPagesCache.has(file) ||
+      (window.FolioPdfLayout && typeof window.FolioPdfLayout.extractPageBlocks === 'function')
+    ) {
       try {
-        pagesData = await extractPdfPagesLocal(file);
-        if (pagesData) pdfPagesCache.set(file, { data: pagesData, at: Date.now() });
+        pagesData = await loadPdfPagesCached(file, { localOnly: true });
       } catch (_) {
         pagesData = null;
       }
@@ -160,13 +160,8 @@ export async function buildArticleSegments() {
       });
       return segs;
     }
-    let data = null;
-    const cached = pdfTextCache.get(file);
-    if (cached && Date.now() - cached.at < PDF_TEXT_TTL) data = cached.data;
-    if (!data) {
-      data = await api('/api/pdf-text', { path: file });
-      pdfTextCache.set(file, { data: data, at: Date.now() });
-    }
+    if (state.isWebLocalFile) return segs;
+    const data = await loadPdfTextCached(file);
     if (data.lang) state.docLang = data.lang;
     (data.pages || []).forEach((pageText, i) => {
       const text = String(pageText || '')

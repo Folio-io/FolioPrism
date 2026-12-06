@@ -3,20 +3,17 @@ setlocal
 cd /d "%~dp0.."
 
 rem Inno Setup 6 compiler. Override by setting the ISCC environment variable.
-if "%ISCC%"=="" set "ISCC=D:\Claude\Inno Setup 6\ISCC.exe"
-
-if not exist "%ISCC%" (
-  echo.
-  echo ERROR: Inno Setup was not found at %ISCC%
-  echo Set the ISCC environment variable to your ISCC.exe path, e.g.
-  echo   set ISCC=C:\Program Files (x86)\Inno Setup 6\ISCC.exe
-  pause
-  exit /b 1
+if "%ISCC%"=="" (
+  for /f "delims=" %%I in ('where iscc 2^>nul') do (
+    if "%ISCC%"=="" set "ISCC=%%I"
+  )
 )
+if "%ISCC%"=="" if exist "%LOCALAPPDATA%\Programs\Inno Setup 6\ISCC.exe" set "ISCC=%LOCALAPPDATA%\Programs\Inno Setup 6\ISCC.exe"
+if "%ISCC%"=="" if exist "%ProgramFiles(x86)%\Inno Setup 6\ISCC.exe" set "ISCC=%ProgramFiles(x86)%\Inno Setup 6\ISCC.exe"
+if "%ISCC%"=="" if exist "%ProgramFiles%\Inno Setup 6\ISCC.exe" set "ISCC=%ProgramFiles%\Inno Setup 6\ISCC.exe"
 
-rem Local Electron zip for offline packaging. Leave empty to let packager download.
-rem Only use the local cache when it actually exists, so a fresh clone still works.
-if "%ELECTRON_ZIP_DIR%"=="" if exist "D:\Claude\electron-cache\electron-v*-win32-x64.zip" set "ELECTRON_ZIP_DIR=D:\Claude\electron-cache"
+if "%ISCC%"=="" goto :no_iscc
+if not exist "%ISCC%" goto :no_iscc
 
 echo.
 echo [1/2] Rebuilding the app folder...
@@ -34,6 +31,14 @@ echo Installer output: %CD%\dist\release\
 dir /b "dist\release\*setup.exe" 2>nul
 pause
 exit /b 0
+
+:no_iscc
+echo.
+echo ERROR: Inno Setup 6 (ISCC.exe) was not found.
+echo Install Inno Setup 6 or set the ISCC environment variable, e.g.
+echo   set ISCC=C:\Program Files (x86)\Inno Setup 6\ISCC.exe
+pause
+exit /b 1
 
 :failed
 echo.

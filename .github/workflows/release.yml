@@ -1,16 +1,16 @@
 name: Release Gate
 
-# 打 tag（v1.2.3 / 1.2.3）时自动打包并跑发布门禁。
-# 门禁不通过就不会产出可发布产物；安装包仍需在本地用 Inno Setup 编译
-# （installer/FolioPrism.iss），因为它依赖 Windows 上的 ISCC.exe。
+# 打 tag（v1.2.3 / 1.2.3）或手动触发时自动打包并跑发布门禁：
+#   1. Windows：便携 zip + Inno Setup 安装包（setup.exe）+ 可选代码签名 + SHA256SUMS.txt + 9 项发布门禁
+#   2. macOS：Apple Silicon（arm64）.app + .dmg 产物打包
 on:
   push:
     tags: ['v*', '[0-9]*']
   workflow_dispatch:
 
 jobs:
-  verify:
-    name: Build & verify release
+  package-windows:
+    name: Windows · package, installer & release gate
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -34,15 +34,129 @@ jobs:
       - name: Unit tests
         run: npm test
 
-      - name: Package portable build
+      - name: Package Windows x64 app
         run: npm run dist
 
-      - name: Release gate
-        run: npm run verify:dist
+      - name: Build Windows portable zip and Inno Setup installer
+        shell: pwsh
+        run: |
+          $pkg = Get-Content package.json -Raw | ConvertFrom-Json
+          $ver = $pkg.version
+          New-Item -ItemType Directory -Force -Path dist/release | Out-Null
 
-      - name: Upload portable build
+          $zipPath = "dist/release/FolioPrism-$ver-win32-x64-portable.zip"
+          if (Test-Path $zipPath) { Remove-Item -Force $zipPath }
+          Compress-Archive -Path "dist/FolioPrism-win32-x64/*" -DestinationPath $zipPath -CompressionLevel Optimal
+
+          $iscc = (Get-Command iscc -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source)
+          if (-not $iscc) {
+            foreach ($cand in @(
+              "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe",
+              "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe",
+              "$env:ProgramFiles\Inno Setup 6\ISCC.exe"
+            )) {
+              if ($cand -and (Test-Path $cand)) { $iscc = $cand; break }
+            }
+          }
+          if (-not $iscc) { throw "Inno Setup 6 (ISCC.exe) was not found on windows-latest runner." }
+          & $iscc "installer\FolioPrism.iss"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      # 可选 Windows 代码签名：配置仓库密钥 WIN_CERT_PFX_BASE64 与 WIN_CERT_PASSWORD
+      # （如 EV 证书或 SignPath 证书导出）后自动对安装包与主程序签名；未配置时自动跳过。
+      - name: Optional Windows code signing
+        if: ${{ env.WIN_CERT_PFX_BASE64 != '' && env.WIN_CERT_PASSWORD != '' }}
+        env:
+          WIN_CERT_PFX_BASE64: ${{ secrets.WIN_CERT_PFX_BASE64 }}
+          WIN_CERT_PASSWORD: ${{ secrets.WIN_CERT_PASSWORD }}
+        shell: pwsh
+        run: |
+          $pkg = Get-Content package.json -Raw | ConvertFrom-Json
+          $ver = $pkg.version
+          $pfxPath = Join-Path $env:RUNNER_TEMP "codesign.pfx"
+          [IO.File]::WriteAllBytes($pfxPath, [Convert]::FromBase64String($env:WIN_CERT_PFX_BASE64))
+          $signtool = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin\*\x64\signtool.exe" -ErrorAction SilentlyContinue | Sort-Object FullName -Descending | Select-Object -First 1 -ExpandProperty FullName
+          if (-not $signtool) { throw "signtool.exe not found on windows-latest runner." }
+          try {
+            & $signtool sign /fd SHA256 /f $pfxPath /p $env:WIN_CERT_PASSWORD /tr http://timestamp.digicert.com /td SHA256 "dist/release/FolioPrism-$ver-win32-x64-setup.exe"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } finally {
+            Remove-Item -Force -ErrorAction SilentlyContinue $pfxPath
+          }
+
+      - name: Generate SHA256SUMS and release notes
+        shell: pwsh
+        run: |
+          $pkg = Get-Content package.json -Raw | ConvertFrom-Json
+          $ver = $pkg.version
+          $setupName = "FolioPrism-$ver-win32-x64-setup.exe"
+          $zipName = "FolioPrism-$ver-win32-x64-portable.zip"
+          $setupHash = (Get-FileHash "dist/release/$setupName" -Algorithm SHA256).Hash.ToLower()
+          $zipHash = (Get-FileHash "dist/release/$zipName" -Algorithm SHA256).Hash.ToLower()
+          @(
+            "$setupHash  $setupName",
+            "$zipHash  $zipName"
+          ) | Set-Content -Path "dist/release/SHA256SUMS.txt" -Encoding utf8NoBOM
+          @(
+            "# FolioPrism v$ver",
+            "",
+            "详细变更见仓库内 ``docs/CHANGELOG.md``。",
+            "",
+            "## SHA256 校验值",
+            "",
+            "- ``$setupName``: ``$setupHash``",
+            "- ``$zipName``: ``$zipHash``"
+          ) | Set-Content -Path "dist/release/RELEASE_NOTES_$ver.md" -Encoding utf8NoBOM
+
+      - name: Release gate
+        run: node scripts/verify-release.js --require-release
+
+      - name: Upload Windows release artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: FolioPrism-win32-x64
-          path: dist/FolioPrism-win32-x64/
+          name: FolioPrism-win32-x64-release
+          path: dist/release/
+          retention-days: 14
+
+  package-macos:
+    name: macOS · unit & arm64 dmg
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Preinstall Electron binary
+        run: node node_modules/electron/install.js
+
+      - name: Copy browser libraries into src/renderer/vendor
+        run: npm run setup
+
+      - name: Unit tests
+        run: npm test
+
+      - name: Package macOS arm64 app and dmg
+        run: |
+          VER=$(node -p "require('./package.json').version")
+          node scripts/pack.js --platform=darwin --arch=arm64
+          mkdir -p dist/release
+          hdiutil create -volname "FolioPrism $VER" \
+            -srcfolder "dist/FolioPrism-darwin-arm64/FolioPrism.app" \
+            -ov -format UDZO \
+            "dist/release/FolioPrism-$VER-darwin-arm64.dmg"
+          shasum -a 256 "dist/release/FolioPrism-$VER-darwin-arm64.dmg" > "dist/release/SHA256SUMS-macos.txt"
+
+      - name: Upload macOS release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: FolioPrism-darwin-arm64-release
+          path: |
+            dist/release/*.dmg
+            dist/release/SHA256SUMS-macos.txt
           retention-days: 14

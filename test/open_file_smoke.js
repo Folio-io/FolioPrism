@@ -659,7 +659,7 @@ async function run() {
     console.log('PASS [' + (PACKAGED ? 'packaged' : 'source') + '] P0-4 Real Chromium basicSanitize XSS & DOM-clobbering guard');
 
     // 本地 PDF.js 流式阅读验证（无需安装 pdf2zh，验证 worker 加载与零 CSP/控制台报错）
-    const samplePdf = path.join(ROOT_DIR, '02-The-Unreasonable-Effectiveness-of-Data.pdf');
+    const samplePdf = path.join(ROOT_DIR, 'test', 'fixtures', 'sample_two_column.pdf');
     if (fs.existsSync(samplePdf)) {
       const openOk = await cdp.eval(`window.__reader.openFile(${JSON.stringify(samplePdf)})`);
       assert.equal(openOk, true, 'Sample PDF openFile must return true');
@@ -677,20 +677,56 @@ async function run() {
             };
           })()
         `);
-        if (flowState && !flowState.hidden && flowState.pageCount === 5) break;
+        if (flowState && !flowState.hidden && flowState.pageCount === 2) break;
         await sleep(120);
       }
       assert.ok(flowState && !flowState.hidden, 'PDF flow reader must be visible');
-      assert.equal(flowState.pageCount, 5, 'Sample PDF flow reader must render 5 pages');
+      assert.equal(flowState.pageCount, 2, 'Sample PDF flow reader must render 2 pages');
       assert.ok(
-        flowState.text.includes('The Unreasonable Effectiveness of Data'),
+        flowState.text.includes('Sample Two-Column Research Paper'),
         'Sample PDF flow reader must contain paper title'
       );
       assert.ok(
-        flowState.text.includes('Eugene Wigner'),
-        'Sample PDF flow reader must reconstruct drop-cap Eugene Wigner'
+        flowState.text.includes('computational layout analysis'),
+        'Sample PDF flow reader must rejoin hyphenated words across lines'
       );
       console.log('PASS [' + (PACKAGED ? 'packaged' : 'source') + '] PDF flow reader via local pdf.js');
+
+      // P2-3: Web 本地 File API 打开 PDF 接入本地 PDF.js 流式阅读（真实 Chromium 验证）
+      const localPdfFlow = await cdp.eval(`
+        (async () => {
+          const resp = await fetch('/api/raw?path=' + encodeURIComponent(${JSON.stringify(samplePdf)}));
+          const buf = await resp.arrayBuffer();
+          const f = new File([buf], 'web-local-sample.pdf', { type: 'application/pdf', lastModified: Date.now() });
+          const ok = await window.__reader.openLocalFile(f);
+          const toggle = document.querySelector('#pdf-flow-toggle');
+          if (!ok || !toggle) return { ok, hasToggle: Boolean(toggle), pageCount: 0, text: '' };
+          toggle.click();
+          for (let i = 0; i < 80; i++) {
+            const root = document.querySelector('#pdf-flow');
+            const pages = document.querySelectorAll('#pdf-flow .pdf-flow-page');
+            if (root && !root.hidden && pages.length === 2) {
+              return { ok, hasToggle: true, pageCount: pages.length, text: root.textContent || '' };
+            }
+            await new Promise((r) => setTimeout(r, 120));
+          }
+          const root = document.querySelector('#pdf-flow');
+          return {
+            ok,
+            hasToggle: true,
+            pageCount: document.querySelectorAll('#pdf-flow .pdf-flow-page').length,
+            text: root ? (root.textContent || '') : '',
+          };
+        })()
+      `);
+      assert.equal(localPdfFlow.ok, true, 'P2-3: Web local PDF openLocalFile must return true');
+      assert.equal(localPdfFlow.hasToggle, true, 'P2-3: Web local PDF must render #pdf-flow-toggle');
+      assert.equal(localPdfFlow.pageCount, 2, 'P2-3: Web local PDF flow reader must render 2 pages');
+      assert.ok(
+        localPdfFlow.text.includes('Sample Two-Column Research Paper'),
+        'P2-3: Web local PDF flow reader must extract paper title'
+      );
+      console.log('PASS [' + (PACKAGED ? 'packaged' : 'source') + '] P2-3 Web local File API PDF flow reader');
     }
 
     assert.equal(pageExceptions.length, 0, 'no uncaught page exceptions: ' + pageExceptions.join('; '));

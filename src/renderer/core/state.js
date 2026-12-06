@@ -99,6 +99,7 @@ export const PDF_TEXT_TTL = 30 * 60 * 1000;
 export const runtimeCfg = {
   trans: null,
   tts: {
+    engine: 'auto',
     voiceEn: 'en-US-AriaNeural',
     voiceZh: 'zh-CN-XiaoxiaoNeural',
     rate: 0

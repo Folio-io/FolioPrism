@@ -30,8 +30,18 @@ function createFileRoutes({ auth, getRoot, fallbackImageRoots }) {
       const showHidden = parsed.searchParams.get('hidden') === '1';
       const showDeps = parsed.searchParams.get('deps') === '1';
 
-      /* 虚拟目录「此电脑」：列出本机所有可用的磁盘根 */
+      /* 虚拟目录「此电脑」：Windows 列出盘符根，macOS / Linux 返回根目录 / */
       if (p === DRIVES_PATH) {
+        if (process.platform !== 'win32') {
+          sendJson(res, 200, {
+            path: DRIVES_PATH,
+            parent: null,
+            entries: [{ name: '/', isDir: true, path: '/', size: 0, ext: '', mtime: 0 }],
+            hiddenCount: 0,
+            depsHiddenCount: 0,
+          });
+          return true;
+        }
         // 断开的网络盘 stat 可能卡好几秒，别用同步调用把整个服务堵住
         const letters = [];
         for (let c = 65; c <= 90; c++) letters.push(String.fromCharCode(c));
@@ -230,6 +240,8 @@ function createFileRoutes({ auth, getRoot, fallbackImageRoots }) {
         return true;
       }
       applyRawPolicy(res, p);
+      // 本地文件可能被外部程序覆盖，禁用缓存确保原版预览与流式抽取始终读取最新内容
+      res.setHeader('Cache-Control', 'no-cache');
       // sendFile 自己会 stat 并返回 404，这里不再单独 existsSync
       await sendFile(req, res, p);
       return true;

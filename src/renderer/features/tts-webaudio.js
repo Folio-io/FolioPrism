@@ -344,6 +344,12 @@ export function createWebAudioTtsPlayer(ctx, url, handlers) {
       return;
     }
 
+    const rawCt =
+      resp.headers && typeof resp.headers.get === 'function'
+        ? String(resp.headers.get('content-type') || '').toLowerCase()
+        : '';
+    let isWav = rawCt.includes('audio/wav') || rawCt.includes('audio/wave') || rawCt.includes('audio/x-wav');
+
     const reader = resp.body.getReader();
     let pending = new Uint8Array(0);
     let overlapBytes = new Uint8Array(0);
@@ -357,6 +363,22 @@ export function createWebAudioTtsPlayer(ctx, url, handlers) {
         if (step.done) break;
         if (!step.value || !step.value.byteLength) continue;
         pending = appendUint8(pending, step.value);
+        if (
+          !isWav &&
+          firstBatch &&
+          pending.length >= 12 &&
+          pending[0] === 0x52 &&
+          pending[1] === 0x49 &&
+          pending[2] === 0x46 &&
+          pending[3] === 0x46 &&
+          pending[8] === 0x57 &&
+          pending[9] === 0x41 &&
+          pending[10] === 0x56 &&
+          pending[11] === 0x45
+        ) {
+          isWav = true;
+        }
+        if (isWav) continue;
         const parsed = extractMp3Frames(pending, false, checkId3);
         if (parsed.skippedId3) checkId3 = false;
         const minFrames = firstBatch ? 6 : 16;
@@ -392,13 +414,17 @@ export function createWebAudioTtsPlayer(ctx, url, handlers) {
 
     if (stopped) return;
     if (pending.length) {
-      const parsed = extractMp3Frames(pending, true, checkId3);
-      if (parsed.frames.length) {
-        const newSlice = pending.slice(parsed.frames[0].start, parsed.consumedEnd);
-        const decodeInput = appendUint8(overlapBytes, newSlice);
-        enqueueDecode(decodeInput, overlapSec);
-      } else if (!hasDecodedAny) {
+      if (isWav) {
         enqueueDecode(pending, 0);
+      } else {
+        const parsed = extractMp3Frames(pending, true, checkId3);
+        if (parsed.frames.length) {
+          const newSlice = pending.slice(parsed.frames[0].start, parsed.consumedEnd);
+          const decodeInput = appendUint8(overlapBytes, newSlice);
+          enqueueDecode(decodeInput, overlapSec);
+        } else if (!hasDecodedAny) {
+          enqueueDecode(pending, 0);
+        }
       }
     }
     streamDone = true;
