@@ -170,7 +170,9 @@ test('P0.2 server: /api/companion/note validates auth, mediaPath, atomic write, 
       });
       assert.equal(rInit.status, 200);
       assert.equal(rInit.json.exists, false);
-      assert.equal(rInit.json.notePath, fs.realpathSync(workDir) + path.sep + 'Lecture 01.md');
+      // 与路由使用同一个异步 realpath：Windows CI 的 TEMP 含 8.3 短名（RUNNER~1），
+      // fs.realpathSync 不一定展开，而 fs.promises.realpath 会返回长名规范路径。
+      assert.equal(rInit.json.notePath, (await fs.promises.realpath(workDir)) + path.sep + 'Lecture 01.md');
       assert.equal(rInit.json.text, '');
       assert.equal(rInit.json.mtime, 0);
 
