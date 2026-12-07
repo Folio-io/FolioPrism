@@ -5,8 +5,10 @@
  */
 
 const fs = require('node:fs');
+const path = require('node:path');
 const crypto = require('node:crypto');
 const { requestRetry, requestFull, mapLimit } = require('./http');
+const glossaryMod = require(path.join(__dirname, '..', 'shared', 'glossary'));
 
 const BING_UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 ' +
@@ -165,11 +167,20 @@ function createEngines({ configStore }) {
     }
   })();
 
-  function cacheKey(service, target, text) {
-    return crypto
-      .createHash('sha1')
-      .update(service + '\u0000' + target + '\u0000' + text)
-      .digest('hex');
+  function effectiveGlossary(dir) {
+    const cfg = configStore.getConfig();
+    const style = glossaryMod.normalizeStyle(cfg.translationStyle);
+    const eff = glossaryMod.resolveEffectiveGlossary(cfg.glossary, dir || '');
+    return { style, eff, glossaryHash: glossaryMod.glossaryFingerprint(style, eff.entries) };
+  }
+
+  function cacheKey(service, target, text, opts) {
+    const o = opts || {};
+    const raw =
+      service === 'openai'
+        ? ['openai', target, o.model || '', o.style || '', o.glossaryHash || '', text].join('\u0000')
+        : service + '\u0000' + target + '\u0000' + text;
+    return crypto.createHash('sha1').update(raw).digest('hex');
   }
 
   function scheduleCacheSave() {
@@ -387,7 +398,7 @@ function createEngines({ configStore }) {
     return (LANGS[b] && LANGS[b].name) || b || '目标语言';
   }
 
-  async function openaiTranslateBatch(texts, target) {
+  async function openaiTranslateBatch(texts, target, ctx) {
     const o = configStore.getConfig().openai;
     const keyMeta = configStore.getKeyMeta();
     if (!o.apiKey) {
@@ -401,12 +412,14 @@ function createEngines({ configStore }) {
     }
     const base = String(o.baseUrl || 'https://api.deepseek.com/v1').replace(/\/+$/, '');
     const tname = targetLanguageName(target);
-    // 以前这里写死了「简体中文」，目标语言选日语/英语时结果仍是中文
+    const styleSpec = glossaryMod.TRANSLATION_STYLES[glossaryMod.normalizeStyle(ctx && ctx.style)];
+    const matched = ctx && ctx.eff ? glossaryMod.filterRelevantTerms(ctx.eff.entries, texts, 40) : [];
     const sys =
       '你是专业的学术论文翻译助手。把用户给出的 JSON 字符串数组逐条翻译成' + tname + '。' +
       '要求：1) 只输出 JSON 字符串数组，长度、顺序与输入完全一致；2) 不要输出任何解释或 Markdown 代码块；' +
       '3) 保留公式、变量名、代码、参考文献编号、专有名词的原文，必要时在括号里补充' + tname + '释义；' +
-      '4) 译文要通顺、准确，适合学习和理解论文。';
+      '4) ' + styleSpec.prompt +
+      glossaryMod.buildPromptAppendix(matched);
     const body = JSON.stringify({
       model: o.model || 'deepseek-chat',
       temperature: 0.2,
@@ -458,6 +471,8 @@ function createEngines({ configStore }) {
     const wanted = o.service || cfg.service;
     const service = wanted === 'openai' || wanted === 'google' || wanted === 'bing' ? wanted : 'bing';
     const target = o.target || cfg.targetLang || 'zh-CN';
+    const ctx = effectiveGlossary(o.dir);
+    const model = (cfg.openai && cfg.openai.model) || '';
     const out = new Array(list.length);
     const pending = [];
 
@@ -467,7 +482,7 @@ function createEngines({ configStore }) {
         out[i] = t;
         return;
       }
-      const k = cacheKey(service, target, text);
+      const k = cacheKey(service, target, text, { model, style: ctx.style, glossaryHash: ctx.glossaryHash });
       if (textCache.has(k)) out[i] = textCache.get(k);
       else pending.push({ i, text, k });
     });
@@ -492,14 +507,14 @@ function createEngines({ configStore }) {
         for (const g of groups) {
           let arr;
           try {
-            arr = await openaiTranslateBatch(g.map((p) => p.text), target);
+            arr = await openaiTranslateBatch(g.map((p) => p.text), target, ctx);
           } catch (e) {
             if (g.length === 1) throw e;
             // 整批失败时退化成逐条，尽量不让整页翻译挂掉
             arr = [];
             for (const p of g) {
               try {
-                const one = await openaiTranslateBatch([p.text], target);
+                const one = await openaiTranslateBatch([p.text], target, ctx);
                 arr.push(one[0]);
               } catch (e2) {
                 arr.push('');
@@ -601,8 +616,9 @@ function createEngines({ configStore }) {
    * 查一个单词或短语：优先有道词典（带音标和词性），失败再走翻译接口。
    * @param {string} text
    */
-  async function dictLookup(text) {
+  async function dictLookup(text, opts) {
     const cfg = configStore.getConfig();
+    const o = opts || {};
     const q = String(text || '').replace(/\s+/g, ' ').trim();
     if (!q) {
       throw Object.assign(new Error('缺少查询参数 word（没有要查询的内容）'), { code: 'bad-request' });
@@ -611,7 +627,23 @@ function createEngines({ configStore }) {
       throw Object.assign(new Error('参数 word 一次最多查询 80 个字符'), { code: 'bad-request' });
     }
 
-    const key = 'dict|' + cfg.targetLang + '|' + q.toLowerCase();
+    const ctx = effectiveGlossary(o.dir);
+    const hit = ctx.eff.byLower.get(q.toLowerCase());
+    if (hit) {
+      return {
+        word: q,
+        phonetic: '',
+        meanings: [hit.keepOriginal ? hit.source + '（术语表：保持原文）' : hit.target],
+        source: 'glossary',
+      };
+    }
+
+    const svc = cfg.service || 'bing';
+    const svcKey =
+      svc === 'openai'
+        ? svc + '|' + ((cfg.openai && cfg.openai.model) || '') + '|' + ctx.style + '|' + ctx.glossaryHash
+        : svc;
+    const key = 'dict|' + cfg.targetLang + '|' + svcKey + '|' + q.toLowerCase();
     if (textCache.has(key)) {
       try {
         return JSON.parse(textCache.get(key));
@@ -634,7 +666,7 @@ function createEngines({ configStore }) {
     }
 
     if (!result) {
-      const tr = await translateTexts([q]);
+      const tr = await translateTexts([q], { dir: o.dir });
       result = {
         word: q,
         phonetic: '',

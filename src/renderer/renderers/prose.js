@@ -11,7 +11,7 @@ import { lib, grabLib } from '../core/libs.js';
 
 export const DOM_UI_CHROME_SELECTOR =
   '.trans-block, .bi-zh, .doc-meta, .doc-fallback-notice, .err-card, .card, .welcome, ' +
-  '.img-error, .media-error';
+  '.img-error, .media-error, #selection-bar, #anno-card';
 
 export const DOM_NON_PROSE_BASE =
   DOM_UI_CHROME_SELECTOR +

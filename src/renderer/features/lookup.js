@@ -2,8 +2,8 @@
    FolioPrism（棱阅）—— 悬停 / 选词翻译浮层（停留 2 秒自动查词）
    ========================================================================== */
 
-import { $ } from '../core/dom.js';
-import { actions } from '../core/state.js';
+import { $, dirOf } from '../core/dom.js';
+import { state, actions } from '../core/state.js';
 import { api } from '../core/api.js';
 import { DOM_NON_PROSE_BASE } from '../renderers/prose.js';
 
@@ -108,8 +108,9 @@ function showWordTip(data, rect) {
     defs.appendChild(d);
   }
 
-  $('#wt-foot').textContent =
-    (data.source === 'youdao' ? '有道词典' : '机器翻译') + ' · 悬停 / 选中 2 秒自动查词';
+  const srcLabel =
+    data.source === 'glossary' ? '个人术语表' : data.source === 'youdao' ? '有道词典' : '机器翻译';
+  $('#wt-foot').textContent = srcLabel + ' · 悬停 / 选中 2 秒自动查词';
   tip.hidden = false;
 
   requestAnimationFrame(() => {
@@ -129,7 +130,8 @@ function showWordTip(data, rect) {
 
 async function lookupWord(text, rect, seq) {
   try {
-    const data = await api('/api/dict', { word: text });
+    const dir = state.isWebLocalFile ? '' : dirOf(state.currentFile || '');
+    const data = await api('/api/dict', dir ? { word: text, dir } : { word: text });
     if (seq !== wordTip.seq) return;
     showWordTip(data, rect);
   } catch (_) {
@@ -138,14 +140,28 @@ async function lookupWord(text, rect, seq) {
   }
 }
 
+export function lookupTextAtRect(text, rect) {
+  const q = String(text || '').replace(/\s+/g, ' ').trim();
+  if (!q) return;
+  clearTimeout(wordTip.timer);
+  wordTip.timer = null;
+  wordTip.current = q;
+  const seq = ++wordTip.seq;
+  const r = rect && typeof rect.left === 'number'
+    ? rect
+    : { left: window.innerWidth / 2 - 40, right: window.innerWidth / 2 + 40, top: 80, bottom: 100, width: 80, height: 20 };
+  lookupWord(q, r, seq);
+}
+
 function scheduleWord(text, rect) {
-  if (!text) return;
+  if (!text || state.selectionBarOpen) return;
   if (wordTip.current === text && wordTip.timer) return;
   clearTimeout(wordTip.timer);
   wordTip.current = text;
   const seq = ++wordTip.seq;
   wordTip.timer = setTimeout(() => {
     wordTip.timer = null;
+    if (state.selectionBarOpen) return;
     lookupWord(text, rect, seq);
   }, 2000);
 }
@@ -154,6 +170,12 @@ export function initWordTip() {
   const content = $('#content');
 
   content.addEventListener('mousemove', (e) => {
+    if (state.selectionBarOpen) {
+      clearTimeout(wordTip.timer);
+      wordTip.timer = null;
+      wordTip.current = '';
+      return;
+    }
     const hit = wordAtPoint(e.clientX, e.clientY);
     if (!hit) {
       clearTimeout(wordTip.timer);
@@ -175,6 +197,7 @@ export function initWordTip() {
 
   // 选中一段文字后停 2 秒也翻译（单词或短语）
   content.addEventListener('mouseup', () => {
+    if (state.selectionBarOpen) return;
     const sel = window.getSelection();
     if (!sel || sel.isCollapsed) return;
     const text = sel.toString().replace(/\s+/g, ' ').trim();

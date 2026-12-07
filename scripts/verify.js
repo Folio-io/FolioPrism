@@ -190,6 +190,7 @@ async function main() {
       ['/', 'GET /'],
       ['/shared/formats.js', 'GET /shared/formats.js'],
       ['/shared/pdf_layout.js', 'GET /shared/pdf_layout.js'],
+      ['/shared/glossary.js', 'GET /shared/glossary.js'],
       ['/vendor/marked.min.js', 'GET /vendor/marked.min.js'],
       ['/vendor/highlight.min.js', 'GET /vendor/highlight.min.js'],
       ['/vendor/pdf.min.mjs', 'GET /vendor/pdf.min.mjs'],

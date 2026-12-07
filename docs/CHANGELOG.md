@@ -2,6 +2,35 @@
 
 FolioPrism（棱阅）的版本改动记录。每个版本对应一个 GitHub Release。
 
+## 1.10.0（2026-12-07）
+
+完成 P0 伴读工作台闭环：文档与 PDF 流式双语原位高亮批注及 Markdown 导出、本地音视频同屏时间戳伴读笔记与截帧、个人专业术语表与译文风格预设，并引入共享右侧工作区面板。
+
+### P0.1 流式双语与文档原位高亮、批注及 Markdown 导出
+
+- 新增 `src/renderer/features/right-panel.js` 共享右侧工作区槽位（`#right-panel`，支持宽度拖拽持久化与窄屏抽屉，兼容 `body.pdf-view`），由批注大纲与音视频伴读笔记共用。
+- 新增 `src/renderer/features/annotations.js`、`src/renderer/features/annotation-anchor.js` 与 `src/renderer/features/annotation-export.js`：复用 CSS Custom Highlight API 零侵入渲染 4 色高亮（`anno-yellow` / `anno-green` / `anno-blue` / `anno-pink` + `anno-active`，适配明暗双主题），不往正文注入 `<mark>`；通过 `#content` 委托 `click` 与 `Range.getClientRects()` 命中检测弹出编辑卡片。
+- 双层耐重排锚点覆盖 Markdown、HTML、DOCX 与 PDF 流式视图（PDF 流式视图使用 `page` + `blockId`，各视图均记录 `headingId` / `blockIndex` 与上下文 `prefix` / `suffix`），在双语开关与 PDF 逐段/逐句切换时自动重锚；正文大幅改动后失联条目保留为「已脱锚」不丢失数据；原版 PDF 视图大纲支持一键切到流式阅读并滚动定位。
+- 统一划词悬浮条 `#selection-bar`（4 色高亮、批注、查词、朗读、复制），`mousedown` 保护选区并抑制 `lookup.js` 冲突弹窗；新增 `src/server/routes/annotations.js`，按路径哈希主查加快速采样哈希兜底原子持久化至 `APP_DIR/annotations/`，绝不修改原始文档；支持创建当下捕获译文快照并按阅读顺序一键复制或导出 `.md`。
+
+### P0.2 本地音视频同屏时间戳伴读笔记与截帧
+
+- 新增 `src/server/routes/companion.js` 语义收窄写入路由（`GET/POST /api/companion/note` 与 `POST /api/companion/frame`，不暴露通用写文件接口）：服务端校验合法音视频路径并自行推导 `<dir>/<stem>.md` 与 `<dir>/<stem>.assets/`，`lstat` + `realpath` 拦截符号链接逃逸，校验图片魔数（JPEG/PNG/WebP），保存笔记前比对 `expectedMtime` 并在外部修改时返回 `409 Conflict`。
+- 新增 `src/renderer/features/companion-note.js` 并扩展 `src/renderer/renderers/media.js`：提供伴读笔记开关、编辑/预览双标签与快捷时间戳跳转条；支持 `Alt+T` 插入时间戳（可选打点自动暂停）、`Alt+S` 截帧（限幅 1920px、JPEG 0.88）、`Ctrl+S` 立即保存与 `Ctrl+Enter` 续播；800 ms 防抖自动保存及切文件/关闭前 flush；Web 本地文件模式降级至 `localStorage` 暂存与 `.md` 导出；顺手补齐 `AUDIO` 断点续播。
+
+### P0.3 个人专业术语表与译文风格预设
+
+- 新增前后端共享 UMD 模块 `src/shared/glossary.js`，提供术语表解析（`原词 = 译法` / `原词 = [不翻译]`）、按批次正文相关性过滤、带防注入数据边界的提示词拼装与确定性指纹计算，并在 `scripts/verify.js` 增加 `/shared/glossary.js` 静态验收项。
+- 扩展 `src/translator/config.js` 白名单配置与 `src/translator/engines.js`：支持 `academic` / `technical` / `fluent` 三档译文风格与 `global` / 按目录 `byDir` 两层术语表（不往原目录写隐藏文件）；`cacheKey` 纳入 OpenAI 模型、风格与生效术语表哈希；`dictLookup` 优先命中个人术语表。
+- 扩展 `src/renderer/features/settings.js`、`bilingual.js`、`pdf-flow.js` 与 `src/server/routes/translate.js`，透传目录作用域并在风格、模型或术语表变化时使前后端译文缓存失效。
+
+### 验证
+
+- 新增 `test/glossary_and_style.test.js`、`test/companion_note.test.js` 与 `test/annotations_and_export.test.js` 并接入 `npm test`，全量 13 套单元测试 132 项全部通过（0 失败 / 0 跳过）；全部 JS 源码模块严格 ≤ 800 行、零循环依赖、`src/translator` 维持 41 项导出、`src/server` 保持零第三方依赖。
+- `npm run verify` 9 PASS / 0 FAIL；源码版与打包版真实 Electron 冒烟 `open_file_smoke` 均 22/22 PASS（0 控制台报错）。
+- `npm run dist` 产出 `dist/FolioPrism-win32-x64/`，Inno Setup 6.7.4 编出 1.10.0 `setup.exe` 与 `portable.zip`；`npm run verify:dist -- --require-release` 9/9 PASS（`app.asar` 内全部 56 个 `src/` 文件 SHA256 与源码完全一致，`SHA256SUMS.txt` 与发布说明一致）。
+- 版本号同步至 `1.10.0`：`package.json`、`package-lock.json`、`installer/FolioPrism.iss` 与 `llms.txt`；`docs/ARCHITECTURE.md` 同步更新模块清单与共享模块说明。
+
 ## 1.9.0（2026-12-06）
 
 1.7.0 遗留边界修复与体验补全、测试质量与仓库卫生、桌面分发闭环；对外 HTTP API 与 Electron IPC 保持不变。

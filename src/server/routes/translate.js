@@ -53,6 +53,7 @@ function createTranslateRoutes({ translator }) {
         const translations = await translator.translateTexts(texts, {
           service: body.service,
           target: body.target,
+          dir: typeof body.dir === 'string' ? body.dir : '',
         });
         sendJson(res, 200, { translations });
       } catch (e) {
@@ -282,7 +283,8 @@ function createTranslateRoutes({ translator }) {
         return true;
       }
       try {
-        sendJson(res, 200, await translator.dictLookup(word));
+        const dir = parsed.searchParams.get('dir') || '';
+        sendJson(res, 200, await translator.dictLookup(word, { dir }));
       } catch (e) {
         const status = e && e.code === 'bad-request' ? 400 : 502;
         sendJson(res, status, { error: (e && e.message) || String(e), code: (e && e.code) || '' });

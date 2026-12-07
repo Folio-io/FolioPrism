@@ -47,14 +47,17 @@ function saveVideoTime(video) {
   try { localStorage.setItem(LS.video, JSON.stringify(map)); } catch (_) { /* ignore */ }
 }
 
+const isMediaElement = (el) => !!el && (el.tagName === 'VIDEO' || el.tagName === 'AUDIO');
+
 /**
- * 视频是 innerHTML 动态生成的，逐个挂事件很麻烦；这里用捕获阶段统一处理。
+ * 音视频是 innerHTML 动态生成的，逐个挂事件很麻烦；这里用捕获阶段统一处理。
  * error 不冒泡但能被捕获，正好用来替代“黑屏没提示”。
  */
 export function initVideoProgress() {
   document.addEventListener('loadedmetadata', (e) => {
     const v = e.target;
-    if (!v || v.tagName !== 'VIDEO') return;
+    if (!isMediaElement(v)) return;
+    if (v.dataset && v.dataset.userSeeked) return;
     const rec = readVideoMap()[videoKey(v)];
     if (
       rec && typeof rec.t === 'number' && rec.t > 2 &&
@@ -66,7 +69,7 @@ export function initVideoProgress() {
 
   document.addEventListener('timeupdate', (e) => {
     const v = e.target;
-    if (!v || v.tagName !== 'VIDEO') return;
+    if (!isMediaElement(v)) return;
     const now = Date.now();
     if (now - (videoSavedAt.get(v) || 0) < 5000) return;
     videoSavedAt.set(v, now);
@@ -75,7 +78,7 @@ export function initVideoProgress() {
 
   const flush = (e) => {
     const v = e.target;
-    if (!v || v.tagName !== 'VIDEO') return;
+    if (!isMediaElement(v)) return;
     saveVideoTime(v);
   };
   document.addEventListener('pause', flush, true);
@@ -129,16 +132,33 @@ export function renderImageFile(filePath, customUrl, displayMeta) {
   clearToc();
 }
 
+function renderMediaMeta(c, displayMeta, filePath) {
+  c.innerHTML =
+    '<div class="doc-meta">' +
+    '<span class="doc-meta-path">' + escapeHtml(displayMeta || filePath) + '</span>' +
+    '<button type="button" class="btn btn-mini media-note-btn" id="media-note-toggle">📝 伴读笔记</button>' +
+    '</div>';
+  const btn = c.querySelector('#media-note-toggle');
+  if (btn && typeof btn.addEventListener === 'function') {
+    btn.addEventListener('click', () => {
+      if (typeof actions.toggleCompanionNote === 'function') actions.toggleCompanionNote();
+    });
+  }
+}
+
 export function renderVideoFile(filePath, customUrl, displayMeta) {
   const c = $('#content');
   const url = customUrl || rawUrl(filePath);
-  c.innerHTML = '<div class="doc-meta">' + escapeHtml(displayMeta || filePath) + '</div>';
+  renderMediaMeta(c, displayMeta, filePath);
   const fig = document.createElement('figure');
   fig.className = 'video-embed';
   fig.innerHTML = '<div class="video-frame"><video controls preload="metadata" src="' +
     escapeAttr(url) + '"></video></div>';
   c.appendChild(fig);
   clearToc();
+  if (typeof actions.onMediaOpened === 'function') {
+    actions.onMediaOpened({ filePath, kind: 'video', isLocal: Boolean(state.isWebLocalFile) });
+  }
 }
 
 export function renderAudioFile(filePath, customUrl, displayMeta) {
@@ -146,7 +166,7 @@ export function renderAudioFile(filePath, customUrl, displayMeta) {
   const url = customUrl || rawUrl(filePath);
   const name = baseName(filePath);
   const ext = (extOf(filePath) || 'audio').toUpperCase();
-  c.innerHTML = '<div class="doc-meta">' + escapeHtml(displayMeta || filePath) + '</div>';
+  renderMediaMeta(c, displayMeta, filePath);
   const fig = document.createElement('figure');
   fig.className = 'audio-embed';
   fig.innerHTML =
@@ -161,6 +181,9 @@ export function renderAudioFile(filePath, customUrl, displayMeta) {
     '</div>';
   c.appendChild(fig);
   clearToc();
+  if (typeof actions.onMediaOpened === 'function') {
+    actions.onMediaOpened({ filePath, kind: 'audio', isLocal: Boolean(state.isWebLocalFile) });
+  }
 }
 
 export function renderUnsupported(filePath, title, desc, isLocalPreview) {

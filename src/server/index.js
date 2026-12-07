@@ -21,6 +21,8 @@ const { createAuth, redactUrl } = require('./auth');
 const { createStaticRoutes } = require('./routes/static');
 const { createFileRoutes } = require('./routes/files');
 const { createTranslateRoutes } = require('./routes/translate');
+const { createCompanionRoutes } = require('./routes/companion');
+const { createAnnotationRoutes } = require('./routes/annotations');
 
 const __dir = __dirname;
 /** 仓库根目录（开发时是工作区根，打包后是 app.asar 根） */
@@ -123,6 +125,8 @@ const handleFileRoutes = createFileRoutes({
 });
 
 const handleTranslateRoutes = createTranslateRoutes({ translator });
+const handleCompanionRoutes = createCompanionRoutes();
+const handleAnnotationRoutes = createAnnotationRoutes({ appDir: translator.APP_DIR });
 
 async function handleRequest(req, res) {
   const parsed = new URL(req.url, 'http://localhost');
@@ -132,6 +136,8 @@ async function handleRequest(req, res) {
   if (await handleStatic(req, res, parsed, pathname)) return;
   if (await handleFileRoutes(req, res, parsed, pathname)) return;
   if (await handleTranslateRoutes(req, res, parsed, pathname)) return;
+  if (await handleCompanionRoutes(req, res, parsed, pathname)) return;
+  if (await handleAnnotationRoutes(req, res, parsed, pathname)) return;
 
   return sendJson(res, 404, { error: 'not found', url: req.url });
 }
