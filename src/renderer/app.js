@@ -84,6 +84,9 @@ async function openFile(filePath) {
   }
   stopTts();
   resetBilingual();
+  // 前端译文缓存只按原文键控；按目录生效的术语表随目录变化，
+  // 切换目录时必须丢弃旧目录的译文，避免 byDir 术语表被旧缓存绕过。
+  if (dirOf(state.currentFile || '') !== dirOf(filePath)) bi.cache.clear();
   cleanupActiveMedia();
   document.body.classList.remove('pdf-view');
   state.onPdfZoomChanged = null;
@@ -228,6 +231,9 @@ async function openWebLocalFile(file) {
   }
   stopTts();
   resetBilingual();
+  // 从磁盘文档切到 Web 本地文件时同样丢弃按目录生效的旧译文；
+  // Web 本地文件之间共享同一份无目录上下文的缓存。
+  if (!state.isWebLocalFile) bi.cache.clear();
   cleanupActiveMedia();
   document.body.classList.remove('pdf-view');
   state.onPdfZoomChanged = null;

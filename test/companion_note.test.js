@@ -553,7 +553,29 @@ test('P0.2 frontend: video/audio companion UI, shortcuts, timestamp chips, previ
   h.dispatchDocEvent('keydown', { ctrlKey: true, key: 's' });
   assert.equal(h.sandbox.localStorage.getItem('media-reader/companionNote:local-clip.mp4'), '[00:08] 本地预览笔记');
 
+  // Web 本地模式截帧：会话内可预览，导出 .md 时内联为 data URL（不引用不存在的 assets 文件）
+  const localVideo = h.content.querySelector('video');
+  assert.ok(localVideo, 'web-local video element should render');
+  localVideo.readyState = 4;
+  localVideo.videoWidth = 1280;
+  localVideo.videoHeight = 720;
+  localVideo.currentTime = 8;
+  h.dispatchDocEvent('keydown', { altKey: true, key: 's' });
+  await waitFor(() => localTa.value.includes('![frame-00m08s](<./local-clip.assets/'));
+  h.dispatchDocEvent('keydown', { ctrlKey: true, key: 's' });
+
   const blobsBefore = h.blobTracker.created.length;
   h.sandbox.document.getElementById('cn-btn-export').click();
   assert.equal(h.blobTracker.created.length, blobsBefore + 1);
+  const exportBlob = h.blobTracker.created[h.blobTracker.created.length - 1].blob;
+  const exported = exportBlob.parts.join('');
+  assert.ok(exported.includes('data:image/jpeg;base64,'), 'exported markdown must inline web-local frames');
+  assert.ok(!exported.includes('./local-clip.assets/'), 'exported markdown must not reference nonexistent web-local assets');
+
+  // 重开同一本地视频后帧数据已不在内存，预览用占位文案替代破图
+  await h.sandbox.__reader.openLocalFile({ name: 'local-clip.mp4', size: 100 });
+  await new Promise((r) => setTimeout(r, 20));
+  h.sandbox.document.getElementById('cn-tab-preview').click();
+  const localPreview = h.sandbox.document.getElementById('cn-preview');
+  assert.equal(localPreview.querySelectorAll('.cn-frame-missing').length, 1);
 });

@@ -16,7 +16,7 @@ FolioPrism（棱阅）的版本改动记录。每个版本对应一个 GitHub Re
 ### P0.2 本地音视频同屏时间戳伴读笔记与截帧
 
 - 新增 `src/server/routes/companion.js` 语义收窄写入路由（`GET/POST /api/companion/note` 与 `POST /api/companion/frame`，不暴露通用写文件接口）：服务端校验合法音视频路径并自行推导 `<dir>/<stem>.md` 与 `<dir>/<stem>.assets/`，`lstat` + `realpath` 拦截符号链接逃逸，校验图片魔数（JPEG/PNG/WebP），保存笔记前比对 `expectedMtime` 并在外部修改时返回 `409 Conflict`。
-- 新增 `src/renderer/features/companion-note.js` 并扩展 `src/renderer/renderers/media.js`：提供伴读笔记开关、编辑/预览双标签与快捷时间戳跳转条；支持 `Alt+T` 插入时间戳（可选打点自动暂停）、`Alt+S` 截帧（限幅 1920px、JPEG 0.88）、`Ctrl+S` 立即保存与 `Ctrl+Enter` 续播；800 ms 防抖自动保存及切文件/关闭前 flush；Web 本地文件模式降级至 `localStorage` 暂存与 `.md` 导出；顺手补齐 `AUDIO` 断点续播。
+- 新增 `src/renderer/features/companion-note.js` 并扩展 `src/renderer/renderers/media.js`：提供伴读笔记开关、编辑/预览双标签与快捷时间戳跳转条；支持 `Alt+T` 插入时间戳（可选打点自动暂停）、`Alt+S` 截帧（限幅 1920px、JPEG 0.88）、`Ctrl+S` 立即保存与 `Ctrl+Enter` 续播；800 ms 防抖自动保存（大笔记缩短至 200 ms）及切文件/关闭前 flush；Web 本地文件模式降级至 `localStorage` 暂存与 `.md` 导出，截帧在导出时内联为 data URL；顺手补齐 `AUDIO` 断点续播。
 
 ### P0.3 个人专业术语表与译文风格预设
 
@@ -26,7 +26,7 @@ FolioPrism（棱阅）的版本改动记录。每个版本对应一个 GitHub Re
 
 ### 验证
 
-- 新增 `test/glossary_and_style.test.js`、`test/companion_note.test.js` 与 `test/annotations_and_export.test.js` 并接入 `npm test`，全量 13 套单元测试 132 项全部通过（0 失败 / 0 跳过）；全部 JS 源码模块严格 ≤ 800 行、零循环依赖、`src/translator` 维持 41 项导出、`src/server` 保持零第三方依赖。
+- 新增 `test/glossary_and_style.test.js`、`test/companion_note.test.js` 与 `test/annotations_and_export.test.js` 并接入 `npm test`，全量 13 套单元测试 133 项全部通过（0 失败 / 0 跳过）；全部 JS 源码模块严格 ≤ 800 行、零循环依赖、`src/translator` 维持 41 项导出、`src/server` 保持零第三方依赖。
 - `npm run verify` 9 PASS / 0 FAIL；源码版与打包版真实 Electron 冒烟 `open_file_smoke` 均 22/22 PASS（0 控制台报错）。
 - `npm run dist` 产出 `dist/FolioPrism-win32-x64/`，Inno Setup 6.7.4 编出 1.10.0 `setup.exe` 与 `portable.zip`；`npm run verify:dist -- --require-release` 9/9 PASS（`app.asar` 内全部 56 个 `src/` 文件 SHA256 与源码完全一致，`SHA256SUMS.txt` 与发布说明一致）。
 - 版本号同步至 `1.10.0`：`package.json`、`package-lock.json`、`installer/FolioPrism.iss` 与 `llms.txt`；`docs/ARCHITECTURE.md` 同步更新模块清单与共享模块说明。

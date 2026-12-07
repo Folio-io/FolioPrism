@@ -46,7 +46,12 @@ function scheduleSave() {
   cn.dirty = true;
   setStatus('未保存…');
   clearSaveTimer();
-  cn.saveTimer = setTimeout(() => { flushCompanionNote(); }, AUTOSAVE_MS);
+  // beforeunload 的 keepalive 请求上限约 64 KB；大笔记缩短防抖窗口，
+  // 尽量缩小「刚输入完就关闭窗口」时最后一段内容来不及落盘的窗口。
+  const text = cn.ui && cn.ui.textarea ? String(cn.ui.textarea.value || '') : '';
+  const bytes = typeof TextEncoder !== 'undefined' ? new TextEncoder().encode(text).length : text.length * 2;
+  const delay = bytes > KEEPALIVE_MAX_BYTES ? 200 : AUTOSAVE_MS;
+  cn.saveTimer = setTimeout(() => { flushCompanionNote(); }, delay);
 }
 
 export function formatTimestamp(sec) {
@@ -227,8 +232,21 @@ function renderPreview() {
     let decodedSrc = rawSrc;
     try { decodedSrc = decodeURIComponent(rawSrc); } catch (_) {}
     if (!/^(https?:|data:|blob:)/i.test(rawSrc)) {
-      if (cn.isLocal) { const m = lookupLocalFrame(rawSrc, decodedSrc); if (m) img.src = m; }
-      else if (cn.mediaPath) img.src = assetUrl(cn.mediaPath, decodedSrc);
+      if (cn.isLocal) {
+        const m = lookupLocalFrame(rawSrc, decodedSrc);
+        if (m) img.src = m;
+        else {
+          // Web 本地模式的截帧只存在于本次会话内存中；重开后原文引用
+          // 无法再解析，用占位文案替代破图，导出 .md 时会内联 data URL。
+          const placeholder = document.createElement('span');
+          placeholder.className = 'cn-frame-missing';
+          placeholder.textContent = (img.getAttribute('alt') || '截帧') + '（仅本次会话可见，导出 .md 时会内联）';
+          if (img.parentNode && typeof img.parentNode.insertBefore === 'function') {
+            img.parentNode.insertBefore(placeholder, img.nextSibling || null);
+          }
+          img.hidden = true;
+        }
+      } else if (cn.mediaPath) img.src = assetUrl(cn.mediaPath, decodedSrc);
     }
     const idx = state.lightboxItems.push({ src: img.src, caption: img.getAttribute('alt') || '' }) - 1;
     img.addEventListener('click', () => { if (typeof actions.openLightbox === 'function') actions.openLightbox(idx); });
@@ -372,7 +390,19 @@ function exportMarkdown() {
   if (typeof Blob === 'undefined' || typeof URL === 'undefined' || typeof URL.createObjectURL !== 'function') {
     return toast('当前环境不支持导出文件', 'err');
   }
-  const url = URL.createObjectURL(new Blob([cn.ui.textarea.value || ''], { type: 'text/markdown;charset=utf-8' }));
+  let text = cn.ui.textarea.value || '';
+  // Web 本地模式没有可写的 <stem>.assets 目录；导出时把本次会话截到的帧
+  // 直接内联为 data URL，避免导出的 .md 引用不存在的图片。
+  if (cn.isLocal && cn.localFrameMap.size) {
+    for (const [rel, dataUrl] of cn.localFrameMap.entries()) {
+      const candidates = [rel, rel.replace(/^\.\//, '')];
+      for (const c of candidates) {
+        text = text.split('](<' + c + '>)').join('](' + dataUrl + ')');
+        text = text.split('](' + c + ')').join('](' + dataUrl + ')');
+      }
+    }
+  }
+  const url = URL.createObjectURL(new Blob([text], { type: 'text/markdown;charset=utf-8' }));
   const a = document.createElement('a');
   a.href = url; a.download = stemOf(cn.mediaPath) + '.md';
   document.body.appendChild(a); a.click(); a.remove();

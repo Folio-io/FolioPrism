@@ -702,7 +702,7 @@ function createDomHarness(opts) {
   if (o.trackBlobs) {
     MockURL.createObjectURL = (blob) => {
       const u = 'blob:http://127.0.0.1:7788/mock-' + (++blobTracker.n);
-      blobTracker.created.push({ url: u, type: blob && blob.type, size: blob && blob.size });
+      blobTracker.created.push({ url: u, type: blob && blob.type, size: blob && blob.size, blob });
       return u;
     };
     MockURL.revokeObjectURL = (u) => {

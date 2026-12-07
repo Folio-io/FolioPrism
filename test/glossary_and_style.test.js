@@ -1383,6 +1383,44 @@ test('renderer/settings: changing translationStyle, openai.model, or glossary in
   await waitForCondition(() => countTranslatePosts() === 4);
 });
 
+test('renderer/bilingual: switching to another directory drops the text-keyed cache so byDir glossaries stay correct', async () => {
+  const h = createSettingsSandbox({
+    docText: 'Transformer architecture improves machine translation.',
+    initialConfig: {
+      service: 'openai',
+      translationStyle: 'academic',
+      glossary: {
+        global: '',
+        byDir: {
+          'D:\\papersA': 'Transformer = 变换器A',
+          'D:\\papersB': 'Transformer = 变换器B',
+        },
+      },
+      openai: { baseUrl: 'https://api.deepseek.com/v1', model: 'deepseek-chat', hasKey: true },
+    },
+  });
+  await waitForReady(h.sandbox);
+  const translatePosts = () => h.postCalls.filter((c) => c.pathname === '/api/translate');
+
+  await h.sandbox.__reader.openFile('D:\\papersA\\paper.md');
+  h.sandbox.__reader.bilingual.setMode('dual');
+  // 等待首轮翻译完成（toast 只在 finally 之前发出），确保译文已写入 bi.cache
+  await waitForCondition(() => translatePosts().length === 1 && h.getToasts().some((t) => t.text.includes('逐句双语已生成')));
+  assert.equal(translatePosts()[0].body.dir, 'D:\\papersA');
+
+  // 同一目录内重复开关双语仍复用缓存，不应重复请求
+  h.sandbox.__reader.bilingual.setMode('off');
+  h.sandbox.__reader.bilingual.setMode('dual');
+  await new Promise((r) => setTimeout(r, 30));
+  assert.equal(translatePosts().length, 1, 'same-directory cache must stay intact');
+
+  // 换到另一目录：即使原文一字不差，也必须按新目录的 byDir 术语表重新翻译
+  await h.sandbox.__reader.openFile('D:\\papersB\\paper.md');
+  h.sandbox.__reader.bilingual.setMode('dual');
+  await waitForCondition(() => translatePosts().length === 2);
+  assert.equal(translatePosts()[1].body.dir, 'D:\\papersB');
+});
+
 test('renderer/settings: fallback works when window.FolioGlossary is absent and bilingual/lookup pass dir', async () => {
   const h = createSettingsSandbox({
     withGlossary: false,

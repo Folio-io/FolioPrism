@@ -41,7 +41,7 @@ src/
 依赖方向是单向的，不要反向引入：
 
 ```text
-main ──▶ server ──▶ translator
+main ──▶ server ──▶ translator ──▶ shared/glossary
   │         │
   └─────────┴──▶ shared/formats
 renderer ──(HTTP / IPC)──▶ server / main
