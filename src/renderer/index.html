@@ -14,6 +14,7 @@
 <script defer src="/vendor/xlsx.full.min.js"></script>
 <script defer src="/shared/formats.js"></script>
 <script defer src="/shared/pdf_layout.js"></script>
+<script defer src="/shared/glossary.js"></script>
 <script type="module" src="/assets/app.js"></script>
 </head>
 <body data-theme="light">
@@ -45,6 +46,7 @@
   <div class="tb-group tb-right">
     <button id="btn-read" class="btn btn-icon" title="朗读全文（Edge 神经语音，可暂停和调语速）" aria-label="朗读全文">🔊 朗读</button>
     <button id="btn-bilingual" class="btn btn-icon" title="逐句双语对照：原文 + 译文（点击切换 双语 / 仅译文 / 关闭）" aria-label="切换双语对照">双语</button>
+    <button id="btn-right-panel" type="button" class="btn btn-icon" hidden title="打开侧栏" aria-label="打开侧栏" aria-expanded="false">笔记</button>
     <button id="btn-theme" class="btn btn-icon" title="切换主题" aria-label="切换主题">主题</button>
   </div>
 </header>
@@ -77,6 +79,16 @@
       <p>正在载入默认文档…</p>
     </div>
   </article>
+
+  <aside id="right-panel" hidden aria-label="伴读与批注侧栏">
+    <div id="rp-resizer" class="rp-resizer" aria-hidden="true"></div>
+    <div class="rp-head">
+      <span id="rp-title" class="rp-title"></span>
+      <div id="rp-actions" class="rp-actions"></div>
+      <button id="rp-close" type="button" class="btn btn-mini" title="收起侧栏" aria-label="收起侧栏">×</button>
+    </div>
+    <div id="rp-body" class="rp-body"></div>
+  </aside>
 </main>
 
 <div id="lightbox" hidden>
@@ -101,6 +113,42 @@
   </div>
   <div id="wt-defs" class="wt-defs"></div>
   <div class="wt-foot" id="wt-foot">悬停 / 选中 2 秒自动查词</div>
+</div>
+
+<div id="selection-bar" hidden role="toolbar" aria-label="划词批注工具栏">
+  <div class="sb-colors">
+    <button type="button" class="sb-dot anno-yellow" data-anno-color="anno-yellow" title="黄色高亮" aria-label="黄色高亮"></button>
+    <button type="button" class="sb-dot anno-green" data-anno-color="anno-green" title="绿色高亮" aria-label="绿色高亮"></button>
+    <button type="button" class="sb-dot anno-blue" data-anno-color="anno-blue" title="蓝色高亮" aria-label="蓝色高亮"></button>
+    <button type="button" class="sb-dot anno-pink" data-anno-color="anno-pink" title="粉色高亮" aria-label="粉色高亮"></button>
+  </div>
+  <span class="sb-sep" aria-hidden="true"></span>
+  <button id="sb-note" type="button" class="btn btn-mini">批注</button>
+  <button id="sb-lookup" type="button" class="btn btn-mini">查词</button>
+  <button id="sb-speak" type="button" class="btn btn-mini">朗读</button>
+  <button id="sb-copy" type="button" class="btn btn-mini">复制</button>
+</div>
+
+<div id="anno-card" hidden role="dialog" aria-label="编辑批注">
+  <div class="ac-head">
+    <div class="ac-colors">
+      <button type="button" class="sb-dot anno-yellow" data-ac-color="anno-yellow" title="黄色" aria-label="黄色"></button>
+      <button type="button" class="sb-dot anno-green" data-ac-color="anno-green" title="绿色" aria-label="绿色"></button>
+      <button type="button" class="sb-dot anno-blue" data-ac-color="anno-blue" title="蓝色" aria-label="蓝色"></button>
+      <button type="button" class="sb-dot anno-pink" data-ac-color="anno-pink" title="粉色" aria-label="粉色"></button>
+    </div>
+    <button id="ac-close" type="button" class="btn btn-mini" title="关闭" aria-label="关闭批注卡片">×</button>
+  </div>
+  <blockquote id="ac-quote" class="ac-quote"></blockquote>
+  <div id="ac-trans" class="ac-trans" hidden></div>
+  <textarea id="ac-note" class="ac-note" rows="3" placeholder="输入批注笔记…（Ctrl+Enter 保存）"></textarea>
+  <div class="ac-foot">
+    <button id="ac-delete" type="button" class="btn btn-mini ac-del">删除</button>
+    <div class="ac-foot-right">
+      <button id="ac-cancel" type="button" class="btn btn-mini">取消</button>
+      <button id="ac-save" type="button" class="btn btn-mini btn-primary">保存</button>
+    </div>
+  </div>
 </div>
 
 <div id="tts-bar" hidden>
@@ -180,6 +228,31 @@
           <input id="tm-model" type="text" spellcheck="false" placeholder="deepseek-chat">
         </label>
         <p class="tm-hint">DeepSeek：Base URL 填 <code>https://api.deepseek.com/v1</code>，模型填 <code>deepseek-chat</code>。译文质量比免费接口好，PDF 和正文都能用。</p>
+      </div>
+
+      <div class="tm-glossary-box">
+        <label class="tm-field">
+          <span>译文风格预设</span>
+          <select id="tm-style">
+            <option value="academic">学术严谨（保留公式/变量/术语）</option>
+            <option value="technical">技术精确（保留 API/代码标识）</option>
+            <option value="fluent">自然流畅（母语表达优先可读性）</option>
+          </select>
+        </label>
+        <p class="tm-hint" id="tm-style-note">译文风格与提示词术语表仅对 OpenAI 兼容通道生效；Bing / Google 免费通道仅在悬停/划词查词时优先命中术语表。</p>
+
+        <div class="tm-glossary-head">
+          <span class="tm-glossary-title">个人专业术语表</span>
+          <select id="tm-glossary-scope" class="tm-scope-select" aria-label="术语表作用域">
+            <option value="global">全局默认</option>
+            <option value="dir">当前目录</option>
+          </select>
+        </div>
+        <div class="tm-hint path-mono" id="tm-glossary-dir-label" hidden></div>
+        <textarea id="tm-glossary-text" class="tm-textarea" rows="5" spellcheck="false" placeholder="每行一条：&#10;transformer = 变换器&#10;attention = 注意力机制&#10;FolioPrism = [不翻译]"></textarea>
+        <div class="tm-row tm-glossary-foot">
+          <span class="tm-hint" id="tm-glossary-count">0 条术语 · 格式：<code>原词 = 译法</code> 或 <code>原词 = [不翻译]</code></span>
+        </div>
       </div>
 
       <div class="tm-tts">

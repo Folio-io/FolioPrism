@@ -603,11 +603,49 @@ function createDomHarness(opts) {
     'wt-foot': new MockElement('DIV', 'wt-foot'),
     'wt-close': new MockElement('BUTTON', 'wt-close'),
     'wt-speak': new MockElement('BUTTON', 'wt-speak'),
+    'btn-right-panel': new MockElement('BUTTON', 'btn-right-panel'),
   };
   fixedIds['btn-bilingual'].textContent = '双语';
+  fixedIds['btn-right-panel'].hidden = true;
   fixedIds['tts-bar'].hidden = true;
   fixedIds['find-bar'].hidden = true;
   fixedIds['word-tip'].hidden = true;
+  const rightPanel = new MockElement('ASIDE', 'right-panel');
+  rightPanel.hidden = true;
+  rightPanel.innerHTML =
+    '<div id="rp-resizer" class="rp-resizer"></div>' +
+    '<div class="rp-head"><span id="rp-title" class="rp-title"></span><div id="rp-actions" class="rp-actions"></div><button id="rp-close" type="button">×</button></div>' +
+    '<div id="rp-body" class="rp-body"></div>';
+  fixedIds['right-panel'] = rightPanel;
+  const selectionBar = new MockElement('DIV', 'selection-bar');
+  selectionBar.hidden = true;
+  selectionBar.innerHTML =
+    '<div class="sb-colors">' +
+    '<button type="button" class="sb-dot anno-yellow" data-anno-color="anno-yellow"></button>' +
+    '<button type="button" class="sb-dot anno-green" data-anno-color="anno-green"></button>' +
+    '<button type="button" class="sb-dot anno-blue" data-anno-color="anno-blue"></button>' +
+    '<button type="button" class="sb-dot anno-pink" data-anno-color="anno-pink"></button>' +
+    '</div>' +
+    '<button id="sb-note" type="button">批注</button>' +
+    '<button id="sb-lookup" type="button">查词</button>' +
+    '<button id="sb-speak" type="button">朗读</button>' +
+    '<button id="sb-copy" type="button">复制</button>';
+  fixedIds['selection-bar'] = selectionBar;
+  const annoCard = new MockElement('DIV', 'anno-card');
+  annoCard.hidden = true;
+  annoCard.innerHTML =
+    '<div class="ac-head"><div class="ac-colors">' +
+    '<button type="button" class="sb-dot anno-yellow" data-ac-color="anno-yellow"></button>' +
+    '<button type="button" class="sb-dot anno-green" data-ac-color="anno-green"></button>' +
+    '<button type="button" class="sb-dot anno-blue" data-ac-color="anno-blue"></button>' +
+    '<button type="button" class="sb-dot anno-pink" data-ac-color="anno-pink"></button>' +
+    '</div><button id="ac-close" type="button">×</button></div>' +
+    '<blockquote id="ac-quote" class="ac-quote"></blockquote>' +
+    '<div id="ac-trans" class="ac-trans" hidden></div>' +
+    '<textarea id="ac-note" class="ac-note"></textarea>' +
+    '<div class="ac-foot"><button id="ac-delete" type="button">删除</button>' +
+    '<button id="ac-cancel" type="button">取消</button><button id="ac-save" type="button">保存</button></div>';
+  fixedIds['anno-card'] = annoCard;
   const progBar = new MockElement('I');
   fixedIds.progress.appendChild(progBar);
   const lightbox = new MockElement('DIV', 'lightbox');
@@ -664,7 +702,7 @@ function createDomHarness(opts) {
   if (o.trackBlobs) {
     MockURL.createObjectURL = (blob) => {
       const u = 'blob:http://127.0.0.1:7788/mock-' + (++blobTracker.n);
-      blobTracker.created.push({ url: u, type: blob && blob.type, size: blob && blob.size });
+      blobTracker.created.push({ url: u, type: blob && blob.type, size: blob && blob.size, blob });
       return u;
     };
     MockURL.revokeObjectURL = (u) => {
@@ -697,6 +735,19 @@ function createDomHarness(opts) {
       this.paused = true;
     }
   }
+
+  const docListeners = new Map();
+  const winListeners = new Map();
+  const addListenerMap = (map, type, fn) => {
+    if (!map.has(type)) map.set(type, []);
+    map.get(type).push(fn);
+  };
+  const dispatchListenerMap = (map, type, ev) => {
+    const list = map.get(type) || [];
+    const e = Object.assign({ type, defaultPrevented: false, preventDefault() { this.defaultPrevented = true; }, stopPropagation() {} }, ev || {});
+    for (const fn of list.slice()) fn(e);
+    return e;
+  };
 
   const sandbox = {
     console,
@@ -741,7 +792,7 @@ function createDomHarness(opts) {
       documentElement: { scrollHeight: 1000, clientHeight: 800, style: { setProperty() {} } },
       querySelector: (sel) => queryInDoc(sel),
       querySelectorAll: (sel) => rootDoc.querySelectorAll(sel),
-      getElementById: (id) => fixedIds[id] || null,
+      getElementById: (id) => fixedIds[id] || rootDoc.querySelector('#' + id) || null,
       createElement: (t) => new MockElement(t),
       createTextNode: (t) => new MockTextNode(t),
       createDocumentFragment: () => new MockFragment(),
@@ -775,13 +826,18 @@ function createDomHarness(opts) {
             return cloneRangeBetween(root, this.startContainer, this.startOffset, this.endContainer, this.endOffset);
           },
           getBoundingClientRect() {
-            return { top: 100, bottom: 120, left: 10, right: 40, width: 30, height: 20 };
+            return this._rect || { top: 100, bottom: 120, left: 10, right: 40, width: 30, height: 20 };
+          },
+          getClientRects() {
+            return [this.getBoundingClientRect()];
           },
         };
         return r;
       },
       caretRangeFromPoint: o.caretRangeFromPoint || null,
-      addEventListener: () => {},
+      activeElement: null,
+      addEventListener: (type, fn) => addListenerMap(docListeners, type, fn),
+      dispatchEvent: (ev) => dispatchListenerMap(docListeners, ev && ev.type, ev),
     },
     fetch: async (url, init) => {
       const jsonRes = (status, data) => ({
@@ -791,6 +847,10 @@ function createDomHarness(opts) {
         text: async () => JSON.stringify(data),
       });
       const u = new URL(String(url));
+      if (typeof o.customFetch === 'function') {
+        const custom = await o.customFetch(u, init, jsonRes);
+        if (custom !== undefined) return custom;
+      }
       if (u.pathname === '/api/config') {
         return jsonRes(200, { defaultRoot: ROOT_DIR, defaultFile: '' });
       }
@@ -937,7 +997,8 @@ function createDomHarness(opts) {
   sandbox.innerWidth = 1280;
   sandbox.innerHeight = 800;
   sandbox.scrollY = 0;
-  sandbox.window.addEventListener = () => {};
+  sandbox.window.addEventListener = (type, fn) => addListenerMap(winListeners, type, fn);
+  sandbox.window.dispatchEvent = (ev) => dispatchListenerMap(winListeners, ev && ev.type, ev);
   sandbox.window.scrollTo = () => {};
 
   vm.runInNewContext(formatsCode, sandbox, { filename: 'src/shared/formats.js' });
@@ -952,10 +1013,16 @@ function createDomHarness(opts) {
     lightbox: fixedIds.lightbox,
     btnBilingual: fixedIds['btn-bilingual'],
     btnRead: fixedIds['btn-read'],
+    btnRightPanel: fixedIds['btn-right-panel'],
+    rightPanel: fixedIds['right-panel'],
+    selectionBar: fixedIds['selection-bar'],
+    annoCard: fixedIds['anno-card'],
     ttsBar: fixedIds['tts-bar'],
     findBar: fixedIds['find-bar'],
     findInput: fixedIds['find-input'],
     findCount: fixedIds['find-count'],
+    dispatchDocEvent: (type, ev) => dispatchListenerMap(docListeners, type, ev),
+    dispatchWinEvent: (type, ev) => dispatchListenerMap(winListeners, type, ev),
     hljsCalls,
     dictCalls,
     translateRequests,

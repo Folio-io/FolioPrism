@@ -23,7 +23,8 @@ export const state = {
   pdfZoom: 100,
   onPdfZoomChanged: null,
   onPdfConfigChanged: null,
-  pdfFlow: null
+  pdfFlow: null,
+  selectionBarOpen: false
 };
 
 export const LS = {
@@ -37,7 +38,9 @@ export const LS = {
   scroll: 'media-reader/scroll',
   bilingual: 'media-reader/bilingualMode',
   continueFiles: 'media-reader/continueFiles',
-  video: 'media-reader/videoProgress'
+  video: 'media-reader/videoProgress',
+  rightPanelWidth: 'media-reader/rightPanelWidth',
+  annotations: 'media-reader/annotations'
 };
 
 export const FONT_STEPS = [16, 17, 18, 20, 22];

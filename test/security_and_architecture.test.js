@@ -531,13 +531,15 @@ test('P1-3: server modules are acyclic, strictly layered, zero third-party deps,
     'files.js',
     'http_utils.js',
     'index.js',
+    'routes/annotations.js',
+    'routes/companion.js',
     'routes/files.js',
     'routes/static.js',
     'routes/translate.js',
   ]);
 
   const BASE_LAYER = new Set(['http_utils.js', 'auth.js', 'files.js']);
-  const ROUTE_LAYER = new Set(['routes/static.js', 'routes/files.js', 'routes/translate.js']);
+  const ROUTE_LAYER = new Set(['routes/static.js', 'routes/files.js', 'routes/translate.js', 'routes/companion.js', 'routes/annotations.js']);
   const edges = new Map();
 
   for (const rel of diskJs) {

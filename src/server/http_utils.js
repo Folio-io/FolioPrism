@@ -39,31 +39,57 @@ function sendPlain(res, code, text) {
   }
 }
 
-/** 读取 POST 的 JSON 请求体（上限 2 MB，翻译段落够用） */
+/** 读取 POST 的 JSON 请求体（默认上限 2 MB，翻译段落够用） */
 function readJsonBody(req, limit) {
   return new Promise((resolve, reject) => {
     const max = limit || 2 * 1024 * 1024;
     const chunks = [];
     let size = 0;
+    let settled = false;
+    let tooLarge = false;
+
+    const fail = (err) => {
+      if (settled) return;
+      settled = true;
+      reject(err);
+    };
+
     req.on('data', (c) => {
+      if (settled || tooLarge) return;
       size += c.length;
       if (size > max) {
-        reject(new Error('请求体过大'));
-        try { req.destroy(); } catch (_) {}
+        tooLarge = true;
+        chunks.length = 0;
+        const err = new Error('请求体过大');
+        err.status = 413;
+        err.code = 'too-large';
+        fail(err);
+        try { req.resume(); } catch (_) {}
         return;
       }
       chunks.push(c);
     });
     req.on('end', () => {
+      if (settled || tooLarge) return;
       const raw = Buffer.concat(chunks).toString('utf8');
-      if (!raw) return resolve({});
+      if (!raw) {
+        settled = true;
+        return resolve({});
+      }
       try {
-        resolve(JSON.parse(raw));
+        const parsed = JSON.parse(raw);
+        settled = true;
+        resolve(parsed);
       } catch (_) {
-        reject(new Error('请求体不是合法 JSON'));
+        const err = new Error('请求体不是合法 JSON');
+        err.status = 400;
+        fail(err);
       }
     });
-    req.on('error', reject);
+    req.on('error', (err) => {
+      if (settled || tooLarge) return;
+      fail(err);
+    });
   });
 }
 

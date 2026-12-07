@@ -33,7 +33,7 @@ import {
   updateProgress, onScroll, openLightbox, initLightbox
 } from './features/lightbox.js';
 import { clearFind, initFind } from './features/find.js';
-import { hideWordTip, initWordTip } from './features/lookup.js';
+import { hideWordTip, initWordTip, lookupTextAtRect } from './features/lookup.js';
 import {
   bi, resetBilingual, resetBilingualAfterConfigChange, setBilingualMode,
   localeForText, targetLang, shouldSkipTranslation, guessDocLang,
@@ -46,6 +46,14 @@ import {
 import {
   makeTtsButton, enhanceTts, speakOne, stopTts, startArticle, initTts
 } from './features/tts.js';
+import { initRightPanel, clearRightPanel } from './features/right-panel.js';
+import {
+  initCompanionNote, onMediaOpenedForCompanion, toggleCompanionNote,
+  flushCompanionNote, clearCompanionNoteView
+} from './features/companion-note.js';
+import {
+  initAnnotations, loadAnnotationsForDoc, clearAnnotationsView, onDocContentMutated
+} from './features/annotations.js';
 
 /* ==========================================================================
    按扩展名分流渲染（含 Web 模式本地 File API 预览）
@@ -66,6 +74,7 @@ function openPath(filePath) {
 }
 
 async function openFile(filePath) {
+  await flushCompanionNote();
   // 快速连点两个文件时，只允许最后那次渲染结果落地；否则慢请求会把
   // 新文件的内容/state 覆盖掉，出现正文和面包屑串台
   const seq = nextOpenSeq();
@@ -75,6 +84,9 @@ async function openFile(filePath) {
   }
   stopTts();
   resetBilingual();
+  // 前端译文缓存只按原文键控；按目录生效的术语表随目录变化，
+  // 切换目录时必须丢弃旧目录的译文，避免 byDir 术语表被旧缓存绕过。
+  if (dirOf(state.currentFile || '') !== dirOf(filePath)) bi.cache.clear();
   cleanupActiveMedia();
   document.body.classList.remove('pdf-view');
   state.onPdfZoomChanged = null;
@@ -98,6 +110,9 @@ async function openFile(filePath) {
 
   const ext = extOf(filePath);
   const kind = kindOf(filePath);
+  const isAnnotatable = kind === 'markdown' || kind === 'html' || kind === 'docx' || kind === 'pdf';
+  if (kind !== 'video' && kind !== 'audio') clearCompanionNoteView();
+  if (!isAnnotatable) clearAnnotationsView();
   let ok = true;
   try {
     if (kind === 'markdown') {
@@ -150,6 +165,9 @@ async function openFile(filePath) {
   // 记住最后一次成功打开的文件，下次启动直接回到这里
   if (ok) {
     try { localStorage.setItem(LS.lastFile, filePath); } catch (_) { /* ignore */ }
+    if (isAnnotatable) loadAnnotationsForDoc({ filePath, docKind: kind, isLocal: false });
+  } else {
+    clearAnnotationsView();
   }
 
   // 记住双语模式：上一份文档是「双语/仅译文」，这份也直接用同样的模式
@@ -206,12 +224,16 @@ async function readLocalFileTextSmart(fileObj) {
  */
 async function openWebLocalFile(file) {
   if (!file || typeof file.name !== 'string') return false;
+  await flushCompanionNote();
   const seq = nextOpenSeq();
   if (state.currentFile && !state.isWebLocalFile) {
     saveScroll(state.currentFile);
   }
   stopTts();
   resetBilingual();
+  // 从磁盘文档切到 Web 本地文件时同样丢弃按目录生效的旧译文；
+  // Web 本地文件之间共享同一份无目录上下文的缓存。
+  if (!state.isWebLocalFile) bi.cache.clear();
   cleanupActiveMedia();
   document.body.classList.remove('pdf-view');
   state.onPdfZoomChanged = null;
@@ -241,6 +263,9 @@ async function openWebLocalFile(file) {
 
   const ext = extOf(fileName);
   const kind = kindOf(fileName);
+  const isAnnotatable = kind === 'markdown' || kind === 'html' || kind === 'docx' || kind === 'pdf';
+  if (kind !== 'video' && kind !== 'audio') clearCompanionNoteView();
+  if (!isAnnotatable) clearAnnotationsView();
   let ok = true;
   try {
     if (kind === 'markdown') {
@@ -304,6 +329,11 @@ async function openWebLocalFile(file) {
   updateStats();
   updateProgress();
   window.__reader.ready = true;
+  if (ok && isAnnotatable) {
+    loadAnnotationsForDoc({ filePath: fileName, docKind: kind, isLocal: true });
+  } else if (!ok) {
+    clearAnnotationsView();
+  }
   return ok;
 }
 
@@ -352,6 +382,9 @@ async function boot() {
   initLightbox();
   initNav();
   initTranslate();
+  initRightPanel();
+  initCompanionNote();
+  initAnnotations();
   initWordTip();
   initTts();
   initFind();
@@ -361,6 +394,7 @@ async function boot() {
   window.addEventListener('scroll', onScroll, { passive: true });
   window.addEventListener('resize', onScroll);
   window.addEventListener('beforeunload', () => {
+    flushCompanionNote({ keepalive: true });
     if (state.currentFile && !state.isWebLocalFile) saveScroll(state.currentFile);
     revokeActiveBlobUrl();
   });
@@ -428,6 +462,9 @@ async function boot() {
 
 /** 没有可打开的文件时的首页；也用于清理失效的「上次阅读」 */
 function showWelcome() {
+  clearCompanionNoteView();
+  clearAnnotationsView();
+  clearRightPanel();
   document.body.classList.remove('pdf-view');
   state.onPdfZoomChanged = null;
   state.onPdfConfigChanged = null;
@@ -506,7 +543,12 @@ registerActions({
   getBiCache: () => bi.cache,
   getBiMode: () => bi.mode,
   setBilingualMode,
-  resetBilingualAfterConfigChange
+  resetBilingualAfterConfigChange,
+  onMediaOpened: onMediaOpenedForCompanion,
+  toggleCompanionNote,
+  lookupSelection: lookupTextAtRect,
+  speakOne,
+  onDocContentMutated
 });
 
 if (document.readyState === 'loading') {

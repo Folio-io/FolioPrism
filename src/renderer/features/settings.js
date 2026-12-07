@@ -2,7 +2,7 @@
    FolioPrism（棱阅）—— 翻译与语音设置弹窗、API Key 加密状态 UI 与引擎独立安装
    ========================================================================== */
 
-import { $, escapeHtml, extOf, toast } from '../core/dom.js';
+import { $, escapeHtml, extOf, dirOf, toast } from '../core/dom.js';
 import { state, LANGS, runtimeCfg, actions } from '../core/state.js';
 import { api, apiPost } from '../core/api.js';
 
@@ -10,6 +10,135 @@ let installInFlight = false;
 let installPollTimer = null;
 let installTargetInFlight = 'all';
 let translateStatusPromise = null;
+const glossaryDraft = { global: '', byDir: {}, scope: 'global', activeDir: '' };
+
+function byId(id) {
+  return typeof document.getElementById === 'function' ? document.getElementById(id) : null;
+}
+
+function getGlossaryHelper() {
+  if (window.FolioGlossary) return window.FolioGlossary;
+  const parseGlossary = (raw) => {
+    const seen = new Map();
+    let invalidCount = 0;
+    for (const ln of String(raw == null ? '' : raw).split(/\r?\n/)) {
+      const t = ln.trim();
+      if (!t || t.startsWith('#') || t.startsWith('//')) continue;
+      const eq = t.indexOf('=');
+      if (eq < 0) { invalidCount++; continue; }
+      const source = t.slice(0, eq).trim();
+      const rawTgt = t.slice(eq + 1).trim();
+      if (!source || !rawTgt) { invalidCount++; continue; }
+      const keepOriginal = rawTgt === '[不翻译]';
+      seen.set(source.toLowerCase(), { source, target: keepOriginal ? source : rawTgt, keepOriginal });
+    }
+    const entries = Array.from(seen.values());
+    return { entries, count: entries.length, invalidCount };
+  };
+  const normalizeDirKey = (d) => String(d == null ? '' : d).trim().replace(/[\\/]+$/, '');
+  const getDirGlossaryText = (g, d) => {
+    const k = normalizeDirKey(d);
+    if (!k || !g || !g.byDir || typeof g.byDir !== 'object') return '';
+    return typeof g.byDir[k] === 'string' ? g.byDir[k] : '';
+  };
+  return {
+    TRANSLATION_STYLES: {
+      academic: { id: 'academic', label: '学术严谨' },
+      technical: { id: 'technical', label: '技术精确' },
+      fluent: { id: 'fluent', label: '自然流畅' },
+    },
+    normalizeStyle: (s) => (s === 'technical' || s === 'fluent' ? s : 'academic'),
+    normalizeDirKey,
+    getDirGlossaryText,
+    parseGlossary,
+    resolveEffectiveGlossary: (g, d) => {
+      const m = new Map();
+      for (const e of parseGlossary(g && g.global).entries) m.set(e.source.toLowerCase(), e);
+      for (const e of parseGlossary(getDirGlossaryText(g, d)).entries) m.set(e.source.toLowerCase(), e);
+      return { entries: Array.from(m.values()) };
+    },
+    glossaryFingerprint: (style, entries) =>
+      String(style || 'academic') + ':' + (entries || []).map((e) => e.source + '=' + e.target + ':' + (e.keepOriginal ? 1 : 0)).join('|'),
+  };
+}
+
+function findDirStorageKey(byDir, normDir) {
+  if (!normDir) return '';
+  if (Object.prototype.hasOwnProperty.call(byDir, normDir)) return normDir;
+  if (/^[A-Za-z]:/.test(normDir) || /^\\\\/.test(normDir)) {
+    const gHelper = getGlossaryHelper();
+    const low = normDir.toLowerCase();
+    const hit = Object.keys(byDir).find((k) => gHelper.normalizeDirKey(k).toLowerCase() === low);
+    if (hit) return hit;
+  }
+  return normDir;
+}
+
+function flushGlossaryEditor() {
+  const textEl = byId('tm-glossary-text');
+  if (!textEl) return;
+  if (glossaryDraft.scope === 'dir' && glossaryDraft.activeDir) {
+    const key = findDirStorageKey(glossaryDraft.byDir, glossaryDraft.activeDir);
+    glossaryDraft.byDir[key] = textEl.value || '';
+  } else {
+    glossaryDraft.global = textEl.value || '';
+  }
+}
+
+function renderGlossaryCount() {
+  const countEl = byId('tm-glossary-count');
+  const textEl = byId('tm-glossary-text');
+  if (!countEl || !textEl) return;
+  const parsed = getGlossaryHelper().parseGlossary(textEl.value || '');
+  countEl.textContent =
+    parsed.count + ' 条术语' +
+    (parsed.invalidCount ? '（忽略 ' + parsed.invalidCount + ' 行格式错误）' : '') +
+    ' · 格式：原词 = 译法 或 原词 = [不翻译]';
+}
+
+function renderGlossaryScopeUI() {
+  const gHelper = getGlossaryHelper();
+  const scopeEl = byId('tm-glossary-scope');
+  const dirLabel = byId('tm-glossary-dir-label');
+  const textEl = byId('tm-glossary-text');
+  if (glossaryDraft.scope === 'dir' && !glossaryDraft.activeDir) glossaryDraft.scope = 'global';
+  if (scopeEl) {
+    scopeEl.value = glossaryDraft.scope;
+    const dirOpt = Array.from(scopeEl.options || []).find((o) => o.value === 'dir');
+    if (dirOpt) dirOpt.disabled = !glossaryDraft.activeDir;
+  }
+  if (dirLabel) {
+    dirLabel.hidden = glossaryDraft.scope !== 'dir';
+    dirLabel.textContent = glossaryDraft.activeDir ? '目录：' + glossaryDraft.activeDir : '';
+  }
+  if (textEl) {
+    textEl.value =
+      glossaryDraft.scope === 'dir' && glossaryDraft.activeDir
+        ? gHelper.getDirGlossaryText(glossaryDraft, glossaryDraft.activeDir)
+        : glossaryDraft.global;
+  }
+  renderGlossaryCount();
+}
+
+function updateStyleNote() {
+  const noteEl = byId('tm-style-note');
+  if (!noteEl) return;
+  const svcEl = byId('tm-service');
+  const styleEl = byId('tm-style');
+  const svc = svcEl ? svcEl.value : 'bing';
+  const gHelper = getGlossaryHelper();
+  const styleId = gHelper.normalizeStyle(styleEl ? styleEl.value : '');
+  const styleMeta = (gHelper.TRANSLATION_STYLES && gHelper.TRANSLATION_STYLES[styleId]) || { label: styleId };
+  if (svc === 'openai') {
+    noteEl.textContent = '已启用「' + styleMeta.label + '」风格与术语表提示词（作用于 OpenAI 兼容通道的正文、PDF 流式翻译与查词）。';
+    if (noteEl.classList && typeof noteEl.classList.toggle === 'function') noteEl.classList.toggle('tm-hint-warn', false);
+  } else {
+    noteEl.textContent =
+      '提示：当前为 ' + (svc === 'google' ? 'Google' : 'Bing') +
+      ' 免费通道，译文风格与提示词术语不生效（仅悬停/划词查词优先命中术语表）；切换 OpenAI 兼容接口后生效。';
+    if (noteEl.classList && typeof noteEl.classList.toggle === 'function') noteEl.classList.toggle('tm-hint-warn', true);
+  }
+}
 
 function toggleOpenAIBlock() {
   const svcEl = $('#tm-service');
@@ -31,6 +160,7 @@ function toggleOpenAIBlock() {
         '社区免配免费通道：无需 Key，依赖 Bing 网页翻译接口，偶发鉴权或限流时可改用 OpenAI 兼容稳定接口。';
     }
   }
+  updateStyleNote();
 }
 
 function normalizeInstallTarget(target) {
@@ -224,6 +354,15 @@ export async function openTranslateSettings(autoInstall) {
   $('#tm-voice-zh').value = t.voiceZh || 'zh-CN-XiaoxiaoNeural';
   if (!$('#tm-voice-zh').value) $('#tm-voice-zh').value = 'zh-CN-XiaoxiaoNeural';
   $('#tm-datadir').textContent = transCfg.dataDir || '';
+  const gHelper = getGlossaryHelper();
+  const styleEl = byId('tm-style');
+  if (styleEl) styleEl.value = gHelper.normalizeStyle(transCfg.translationStyle);
+  const cfgGlossary = (transCfg.glossary && typeof transCfg.glossary === 'object') ? transCfg.glossary : {};
+  glossaryDraft.global = typeof cfgGlossary.global === 'string' ? cfgGlossary.global : '';
+  glossaryDraft.byDir = Object.assign({}, (cfgGlossary.byDir && typeof cfgGlossary.byDir === 'object') ? cfgGlossary.byDir : {});
+  glossaryDraft.activeDir = !state.isWebLocalFile && state.currentFile ? gHelper.normalizeDirKey(dirOf(state.currentFile)) : '';
+  glossaryDraft.scope = 'global';
+  renderGlossaryScopeUI();
   toggleOpenAIBlock();
   renderEngineStatus(st.engine);
   const logEl = $('#tm-log');
@@ -250,10 +389,18 @@ export function closeTranslateSettings() {
 }
 
 export async function saveTranslateSettings() {
+  const gHelper = getGlossaryHelper();
   const prevCfg = runtimeCfg.trans;
   const oldTarget = (prevCfg && prevCfg.targetLang) || 'zh-CN';
   const oldSource = (prevCfg && prevCfg.sourceLang) || 'auto';
   const oldService = (prevCfg && prevCfg.service) || 'bing';
+  const oldModel = (prevCfg && prevCfg.openai && prevCfg.openai.model) || '';
+  const oldStyle = gHelper.normalizeStyle(prevCfg && prevCfg.translationStyle);
+  const curDir = !state.isWebLocalFile && state.currentFile ? dirOf(state.currentFile) : '';
+  const oldFp = gHelper.glossaryFingerprint(
+    oldStyle,
+    gHelper.resolveEffectiveGlossary(prevCfg && prevCfg.glossary, curDir).entries
+  );
   const hasKey = !!(prevCfg && prevCfg.openai && prevCfg.openai.hasKey);
   const typedKey = ($('#tm-key').value || '').trim();
 
@@ -266,6 +413,10 @@ export async function saveTranslateSettings() {
 
   const fbEl = $('#tm-pdf-fallback-google');
   const ttsEngineEl = $('#tm-tts-engine');
+  const styleEl = byId('tm-style');
+  const glossaryTextEl = byId('tm-glossary-text');
+  flushGlossaryEditor();
+
   const patch = {
     sourceLang: $('#tm-src-lang').value || 'auto',
     targetLang: $('#tm-tgt-lang').value || 'zh-CN',
@@ -276,6 +427,15 @@ export async function saveTranslateSettings() {
       voiceZh: $('#tm-voice-zh').value
     }
   };
+  if (styleEl) {
+    patch.translationStyle = gHelper.normalizeStyle(styleEl.value);
+  }
+  if (glossaryTextEl) {
+    patch.glossary = {
+      global: glossaryDraft.global,
+      byDir: Object.assign({}, glossaryDraft.byDir),
+    };
+  }
   if (ttsEngineEl) {
     patch.tts.engine = ttsEngineEl.value || 'auto';
   }
@@ -298,10 +458,21 @@ export async function saveTranslateSettings() {
     renderApiKeyState(runtimeCfg.trans.openai, false);
     runtimeCfg.tts = Object.assign({}, runtimeCfg.tts, patch.tts);
 
+    const newStyle = gHelper.normalizeStyle(
+      (runtimeCfg.trans && runtimeCfg.trans.translationStyle) || patch.translationStyle || oldStyle
+    );
+    const newGlossary = (runtimeCfg.trans && runtimeCfg.trans.glossary) || patch.glossary || (prevCfg && prevCfg.glossary);
+    const newFp = gHelper.glossaryFingerprint(
+      newStyle,
+      gHelper.resolveEffectiveGlossary(newGlossary, curDir).entries
+    );
     const changedLangOrSvc =
       patch.targetLang !== oldTarget ||
       patch.sourceLang !== oldSource ||
-      patch.service !== oldService;
+      patch.service !== oldService ||
+      openaiPatch.model !== oldModel ||
+      newStyle !== oldStyle ||
+      newFp !== oldFp;
     if (changedLangOrSvc) {
       if (typeof actions.stopTts === 'function') actions.stopTts();
       if (typeof actions.resetBilingualAfterConfigChange === 'function') {
@@ -512,6 +683,25 @@ export function initTranslate() {
   $('.tm-close').addEventListener('click', closeTranslateSettings);
   $('.tm-backdrop').addEventListener('click', closeTranslateSettings);
   $('#tm-service').addEventListener('change', toggleOpenAIBlock);
+  const styleEl = byId('tm-style');
+  if (styleEl && typeof styleEl.addEventListener === 'function') {
+    styleEl.addEventListener('change', updateStyleNote);
+  }
+  const scopeEl = byId('tm-glossary-scope');
+  if (scopeEl && typeof scopeEl.addEventListener === 'function') {
+    scopeEl.addEventListener('change', () => {
+      flushGlossaryEditor();
+      glossaryDraft.scope = scopeEl.value === 'dir' && glossaryDraft.activeDir ? 'dir' : 'global';
+      renderGlossaryScopeUI();
+    });
+  }
+  const glossaryTextEl = byId('tm-glossary-text');
+  if (glossaryTextEl && typeof glossaryTextEl.addEventListener === 'function') {
+    glossaryTextEl.addEventListener('input', () => {
+      flushGlossaryEditor();
+      renderGlossaryCount();
+    });
+  }
   $('#tm-save').addEventListener('click', saveTranslateSettings);
   const btnInstallPdf = $('#tm-install');
   if (btnInstallPdf) btnInstallPdf.addEventListener('click', () => startEngineInstall('pdf2zh'));

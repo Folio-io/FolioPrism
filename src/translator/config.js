@@ -7,6 +7,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
+const glossaryMod = require(path.join(__dirname, '..', 'shared', 'glossary'));
 
 function resolveDataBaseDir(platform, env, homeDir) {
   const plat = platform || process.platform;
@@ -25,6 +26,11 @@ const DEFAULT_CONFIG = {
   service: 'bing', // bing | google | openai
   targetLang: 'zh-CN',
   sourceLang: 'auto',
+  translationStyle: glossaryMod.DEFAULT_STYLE, // academic | technical | fluent
+  glossary: {
+    global: '',
+    byDir: {},
+  },
   openai: {
     baseUrl: 'https://api.deepseek.com/v1',
     apiKey: '',
@@ -203,7 +209,77 @@ function sanitizePatch(patch) {
     out.install = { indexUrl: install.indexUrl.trim() };
   }
 
+  if (glossaryMod.VALID_STYLES.has(patch.translationStyle)) {
+    out.translationStyle = patch.translationStyle;
+  }
+
+  const glossary = patch.glossary;
+  if (glossary && typeof glossary === 'object' && !Array.isArray(glossary)) {
+    const g = {};
+    if (typeof glossary.global === 'string') {
+      g.global = glossaryMod.clampUtf8Bytes(glossary.global, glossaryMod.GLOSSARY_MAX_BYTES);
+    }
+    if (glossary.byDir && typeof glossary.byDir === 'object' && !Array.isArray(glossary.byDir)) {
+      const dirs = {};
+      let nonEmptyCount = 0;
+      for (const k of Object.keys(glossary.byDir)) {
+        if (UNSAFE_KEYS.has(k)) continue;
+        const normKey = glossaryMod.normalizeDirKey(k);
+        if (!normKey || UNSAFE_KEYS.has(normKey)) continue;
+        const val = glossary.byDir[k];
+        if (typeof val !== 'string') continue;
+        const clamped = glossaryMod.clampUtf8Bytes(val, glossaryMod.GLOSSARY_MAX_BYTES);
+        if (!clamped.trim()) {
+          dirs[normKey] = '';
+        } else if (nonEmptyCount < glossaryMod.BY_DIR_MAX || Object.prototype.hasOwnProperty.call(dirs, normKey)) {
+          if (!Object.prototype.hasOwnProperty.call(dirs, normKey) || !dirs[normKey].trim()) nonEmptyCount++;
+          dirs[normKey] = clamped;
+        }
+      }
+      if (Object.keys(dirs).length) g.byDir = dirs;
+    }
+    if (Object.keys(g).length) out.glossary = g;
+  }
+
   return out;
+}
+
+function normalizeGlossaryState(cfg) {
+  if (!cfg || typeof cfg !== 'object') return cfg;
+  cfg.translationStyle = glossaryMod.normalizeStyle(cfg.translationStyle);
+  const rawG = cfg.glossary && typeof cfg.glossary === 'object' && !Array.isArray(cfg.glossary) ? cfg.glossary : {};
+  const globalText = typeof rawG.global === 'string'
+    ? glossaryMod.clampUtf8Bytes(rawG.global, glossaryMod.GLOSSARY_MAX_BYTES)
+    : '';
+  const cleanByDir = {};
+  const rawByDir = rawG.byDir && typeof rawG.byDir === 'object' && !Array.isArray(rawG.byDir) ? rawG.byDir : {};
+  const findCaseMatch = (obj, normKey) => {
+    if (!(/^[A-Za-z]:/.test(normKey) || /^\\\\/.test(normKey))) return null;
+    const low = normKey.toLowerCase();
+    return Object.keys(obj).find((k) => k.toLowerCase() === low) || null;
+  };
+  for (const k of Object.keys(rawByDir)) {
+    if (UNSAFE_KEYS.has(k)) continue;
+    const normKey = glossaryMod.normalizeDirKey(k);
+    if (!normKey || UNSAFE_KEYS.has(normKey)) continue;
+    const val = rawByDir[k];
+    if (typeof val !== 'string') continue;
+    const clamped = glossaryMod.clampUtf8Bytes(val, glossaryMod.GLOSSARY_MAX_BYTES);
+    const prevKey = Object.prototype.hasOwnProperty.call(cleanByDir, normKey)
+      ? normKey
+      : findCaseMatch(cleanByDir, normKey);
+    if (prevKey) delete cleanByDir[prevKey];
+    if (!clamped.trim()) continue;
+    cleanByDir[normKey] = clamped;
+  }
+  const keys = Object.keys(cleanByDir);
+  if (keys.length > glossaryMod.BY_DIR_MAX) {
+    for (const oldKey of keys.slice(0, keys.length - glossaryMod.BY_DIR_MAX)) {
+      delete cleanByDir[oldKey];
+    }
+  }
+  cfg.glossary = { global: globalText, byDir: cleanByDir };
+  return cfg;
 }
 
 function createConfig(opts) {
@@ -320,6 +396,7 @@ function createConfig(opts) {
     }
 
     keyMeta = nextMeta;
+    normalizeGlossaryState(merged);
     return { config: merged, migrated };
   }
 
@@ -406,6 +483,7 @@ function createConfig(opts) {
       clean.openai && Object.prototype.hasOwnProperty.call(clean.openai, 'apiKey')
     );
     config = deepMerge(config, clean);
+    normalizeGlossaryState(config);
 
     if (keyProvided) {
       const newKey = String(config.openai.apiKey || '').trim();
@@ -438,6 +516,11 @@ function createConfig(opts) {
       service: config.service,
       targetLang: config.targetLang,
       sourceLang: config.sourceLang,
+      translationStyle: glossaryMod.normalizeStyle(config.translationStyle),
+      glossary: {
+        global: (config.glossary && config.glossary.global) || '',
+        byDir: Object.assign({}, (config.glossary && config.glossary.byDir) || {}),
+      },
       // API Key 只在服务端使用：接口只告诉前端“有没有配”及存储方式，不回传明文
       openai: {
         baseUrl: config.openai.baseUrl,

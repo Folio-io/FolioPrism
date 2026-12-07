@@ -2,7 +2,7 @@
    FolioPrism（棱阅）—— 双语对照翻译引擎、语言探测与逐句切分
    ========================================================================== */
 
-import { $, $$, extOf, toast } from '../core/dom.js';
+import { $, $$, extOf, dirOf, toast } from '../core/dom.js';
 import { state, LS, runtimeCfg, actions } from '../core/state.js';
 import { apiPost } from '../core/api.js';
 import { DOM_NON_PROSE_SELECTOR, hasReadableProseBlocks } from '../renderers/prose.js';
@@ -91,6 +91,7 @@ export function clearBilingualDom() {
   bi.file = null;
   // 还原后的朗读按钮是 innerHTML 重建的，事件丢了，重新挂一遍
   if (typeof actions.enhanceTts === 'function') actions.enhanceTts();
+  if (typeof actions.onDocContentMutated === 'function') actions.onDocContentMutated();
 }
 
 function wrapSource(el) {
@@ -495,12 +496,14 @@ export async function translateCurrent(opts) {
 
   if (!missing.length) {
     updateBilingualButton(total, total);
+    if (typeof actions.onDocContentMutated === 'function') actions.onDocContentMutated();
     return;
   }
 
   const gen = ++bi.gen;
   bi.running = true;
   updateBilingualButton(done, total);
+  if (typeof actions.onDocContentMutated === 'function') actions.onDocContentMutated();
 
   let failed = 0;
   try {
@@ -508,7 +511,10 @@ export async function translateCurrent(opts) {
     for (let i = 0; i < missing.length; i += BATCH) {
       if (gen !== bi.gen) return;
       const part = missing.slice(i, i + BATCH);
-      const r = await apiPost('/api/translate', { texts: part });
+      const r = await apiPost('/api/translate', {
+        texts: part,
+        dir: state.isWebLocalFile ? '' : dirOf(file),
+      });
       const trs = (r && r.translations) || [];
       let got = 0;
       part.forEach((t, j) => {
@@ -529,6 +535,7 @@ export async function translateCurrent(opts) {
         if (u.zh) u.fill(u.zh);
       });
       updateBilingualButton(done, total);
+      if (typeof actions.onDocContentMutated === 'function') actions.onDocContentMutated();
     }
     if (gen === bi.gen) {
       if (failed) {
