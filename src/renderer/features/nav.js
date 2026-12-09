@@ -253,6 +253,8 @@ export function initNav() {
       else if (action === 'toggle-width') toggleWide();
       else if (action === 'translate-settings' && typeof actions.openTranslateSettings === 'function') {
         actions.openTranslateSettings(false);
+      } else if (action === 'open-onboarding' && typeof actions.openOnboardingGuide === 'function') {
+        actions.openOnboardingGuide({ force: true });
       }
     });
   }

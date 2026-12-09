@@ -98,6 +98,7 @@ export function attachPdfFlowController({
     const total = pageRecs.length;
     if (!total) return;
     const p = Math.max(1, Math.min(total, parseInt(pageNum, 10) || 1));
+    if (p !== flowCurrentPage && typeof actions.pushJumpPoint === 'function') actions.pushJumpPoint('PDF 第 ' + flowCurrentPage + ' 页');
     flowCurrentPage = p;
     syncFlowPageNav();
     const rec = pageRecs[p - 1];
