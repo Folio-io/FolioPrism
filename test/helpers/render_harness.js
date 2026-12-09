@@ -604,32 +604,9 @@ function createDomHarness(opts) {
     'wt-close': new MockElement('BUTTON', 'wt-close'),
     'wt-speak': new MockElement('BUTTON', 'wt-speak'),
     'btn-right-panel': new MockElement('BUTTON', 'btn-right-panel'),
-    'btn-nav-back': new MockElement('BUTTON', 'btn-nav-back'),
-    'btn-nav-forward': new MockElement('BUTTON', 'btn-nav-forward'),
   };
   fixedIds['btn-bilingual'].textContent = '双语';
   fixedIds['btn-right-panel'].hidden = true;
-  fixedIds['btn-nav-back'].disabled = true;
-  fixedIds['btn-nav-forward'].disabled = true;
-  const tabbar = new MockElement('NAV', 'tabbar');
-  tabbar.hidden = true;
-  const tabbarList = new MockElement('DIV', 'tabbar-list');
-  tabbar.appendChild(tabbarList);
-  fixedIds['tabbar'] = tabbar;
-  fixedIds['tabbar-list'] = tabbarList;
-  const onboardingBar = new MockElement('DIV', 'onboarding-bar');
-  onboardingBar.hidden = true;
-  onboardingBar.innerHTML =
-    '<span id="ob-progress">0/4</span>' +
-    '<span class="ob-step" data-ob-step="bilingual"><span class="ob-check">○</span>双语</span>' +
-    '<span class="ob-step" data-ob-step="highlight"><span class="ob-check">○</span>高亮</span>' +
-    '<span class="ob-step" data-ob-step="lookup"><span class="ob-check">○</span>查词</span>' +
-    '<span class="ob-step" data-ob-step="audio"><span class="ob-check">○</span>音频</span>' +
-    '<button id="ob-try-audio" type="button"></button>' +
-    '<button id="ob-back-guide" type="button" hidden></button>' +
-    '<button id="ob-open-settings" type="button"></button>' +
-    '<button id="ob-dismiss" type="button"></button>';
-  fixedIds['onboarding-bar'] = onboardingBar;
   fixedIds['tts-bar'].hidden = true;
   fixedIds['find-bar'].hidden = true;
   fixedIds['word-tip'].hidden = true;

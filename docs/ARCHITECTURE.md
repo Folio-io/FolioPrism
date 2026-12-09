@@ -30,11 +30,10 @@ src/
   shared/glossary.js   个人专业术语表与译文风格预设（UMD：解析、相关性过滤、提示词拼装与指纹计算）
   renderer/            纯前端原生 ES Modules，零构建步骤（严格单向分层 core/ ← renderers/ ← features/ ← app.js）
     index.html
-    app.js             薄调度入口：文件打开分流、标签/跳转历史装配、Web 本地 File API 预览、启动与 actions 桥接注册
+    app.js             薄调度入口：文件打开分流、Web 本地 File API 预览、启动与 actions 桥接注册
     core/              底座层（dom.js / api.js / libs.js / state.js / sanitize.js）
     renderers/         渲染层（prose.js / markdown.js / office.js / media.js / pdf-extract.js / pdf-flow.js / pdf.js）
-    features/          交互层（nav.js / lightbox.js / find.js / lookup.js / bilingual.js / settings.js / engine-installer.js / right-panel.js / companion-note.js / annotation-anchor.js / annotation-export.js / annotations.js / tabs.js / jump-history.js / onboarding.js / tts-webaudio.js / tts-audio.js / tts.js）
-    assets/onboarding/ 离线上手文档、示意图与演示音频
+    features/          交互层（nav.js / lightbox.js / find.js / lookup.js / bilingual.js / settings.js / right-panel.js / companion-note.js / annotation-anchor.js / annotation-export.js / annotations.js / tts-webaudio.js / tts-audio.js / tts.js）
     style.css
     vendor/            npm run setup 从 node_modules 复制，不入库
 ```
