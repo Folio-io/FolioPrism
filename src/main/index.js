@@ -472,6 +472,11 @@ function buildMenu() {
       label: '帮助',
       submenu: [
         {
+          label: '打开交互式上手指南',
+          click: () => sendViewAction('open-onboarding'),
+        },
+        { type: 'separator' },
+        {
           label: '检查更新…',
           click: () => {
             checkForUpdates();

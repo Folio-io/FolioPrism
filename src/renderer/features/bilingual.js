@@ -69,6 +69,7 @@ export function setBilingualMode(mode, opts) {
     toast('已关闭双语对照');
     return;
   }
+  if (typeof actions.notifyOnboardingStep === 'function') actions.notifyOnboardingStep('bilingual');
   translateCurrent(opts);
 }
 
