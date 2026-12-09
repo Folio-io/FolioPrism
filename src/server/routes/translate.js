@@ -9,6 +9,7 @@ const { sendJson, readJsonBody } = require('../http_utils');
 const { sendFile } = require('../files');
 
 const VALID_INSTALL_TARGETS = new Set(['all', 'pdf2zh', 'edge-tts', 'local-tts']);
+const VALID_TRANSLATE_SERVICES = new Set(['bing', 'google', 'openai']);
 
 function createTranslateRoutes({ translator }) {
   return async function handleTranslateRoutes(req, res, parsed, pathname) {
@@ -58,6 +59,63 @@ function createTranslateRoutes({ translator }) {
         sendJson(res, 200, { translations });
       } catch (e) {
         sendJson(res, 502, { error: (e && e.message) || String(e) });
+      }
+      return true;
+    }
+
+    /* --- 翻译：连接测试（不读写缓存，支持临时 OpenAI 覆盖） --- */
+    if (pathname === '/api/translate/test' && req.method === 'POST') {
+      let body;
+      try {
+        body = await readJsonBody(req);
+      } catch (e) {
+        sendJson(res, 400, { ok: false, error: (e && e.message) || '请求体不是合法 JSON' });
+        return true;
+      }
+      if (body === null || typeof body !== 'object' || Array.isArray(body)) {
+        sendJson(res, 400, { ok: false, error: '请求体必须是 JSON 对象' });
+        return true;
+      }
+      const hasService = Object.prototype.hasOwnProperty.call(body, 'service') && body.service !== undefined && body.service !== '';
+      const rawService = hasService
+        ? body.service
+        : ((translator.publicConfig && translator.publicConfig().service) || 'bing');
+      if (typeof rawService !== 'string' || !VALID_TRANSLATE_SERVICES.has(rawService)) {
+        sendJson(res, 400, { ok: false, error: '无效的翻译服务：' + String(rawService) });
+        return true;
+      }
+      const service = rawService;
+      const target = typeof body.target === 'string' && body.target.trim()
+        ? body.target.trim().slice(0, 32)
+        : 'zh-CN';
+      let openaiOverride;
+      if (body.openai && typeof body.openai === 'object' && !Array.isArray(body.openai)) {
+        const o = {};
+        if (typeof body.openai.baseUrl === 'string') o.baseUrl = body.openai.baseUrl.trim();
+        if (typeof body.openai.model === 'string') o.model = body.openai.model.trim();
+        if (typeof body.openai.apiKey === 'string') o.apiKey = body.openai.apiKey.trim();
+        if (Object.keys(o).length) openaiOverride = o;
+      }
+      const t0 = Date.now();
+      try {
+        const translations = await translator.translateTexts(['Hello, FolioPrism.'], {
+          service,
+          target,
+          noCache: true,
+          openaiOverride,
+        });
+        sendJson(res, 200, {
+          ok: true,
+          service,
+          target,
+          sample: (Array.isArray(translations) && translations[0]) || '',
+          ms: Math.max(0, Date.now() - t0),
+        });
+      } catch (e) {
+        sendJson(res, 502, {
+          ok: false,
+          error: (e && e.message) || String(e),
+        });
       }
       return true;
     }

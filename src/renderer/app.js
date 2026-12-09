@@ -33,13 +33,31 @@ import {
   updateProgress, onScroll, openLightbox, initLightbox
 } from './features/lightbox.js';
 import { clearFind, initFind } from './features/find.js';
-import { hideWordTip, initWordTip, lookupTextAtRect } from './features/lookup.js';
+import { hideWordTip, initWordTip, lookupTextAtRect, syncWordTipVocabButton } from './features/lookup.js';
+import { initVocab, hasVocabWord, toggleVocabWord, touchVocabLookup, onVocabDocChanged, getVocabState } from './features/vocab.js';
+import { initWorkspace, onActiveFileChanged, syncCurrentFileStar, toggleFavorite, setOutlineListTab, getWorkspaceState } from './features/workspace.js';
 import {
   bi, resetBilingual, resetBilingualAfterConfigChange, setBilingualMode,
   localeForText, targetLang, shouldSkipTranslation, guessDocLang,
   detectDocLanguage, splitSentences, setTranslatedNodeText, translateCurrent
 } from './features/bilingual.js';
-import { openTranslateSettings, initTranslate } from './features/settings.js';
+import {
+  openTranslateSettings, initTranslate, setSettingsTab, applyProviderPreset,
+  testTranslateConnection, appendGlossaryTerm
+} from './features/settings.js';
+import {
+  initTabs, loadPersistedTabs, setTabsForBoot, captureActiveTabSnapshot,
+  registerTabForFile, activateTab, closeTab, reopenLastClosedTab, reorderTab,
+  applyTabSnapshot, getTabsState, getCachedText, setCachedText, invalidateCachedText
+} from './features/tabs.js';
+import {
+  initJumpHistory, pushJumpPoint, applyJumpLocation, jumpBack, jumpForward,
+  getJumpHistoryState, clearJumpHistory
+} from './features/jump-history.js';
+import {
+  initOnboarding, shouldAutoOpenOnboarding, openOnboardingGuide,
+  openOnboardingAudio, notifyOnboardingStep, hideOnboardingBar, getOnboardingState
+} from './features/onboarding.js';
 import {
   tts, ttsClean, splitLongPiece, splitTtsChunks, readableTranslationText
 } from './features/tts-audio.js';
@@ -73,15 +91,23 @@ function openPath(filePath) {
   return openFile(p);
 }
 
-async function openFile(filePath) {
+async function openFile(filePath, opts) {
+  const o = opts || {};
   await flushCompanionNote();
   // 快速连点两个文件时，只允许最后那次渲染结果落地；否则慢请求会把
   // 新文件的内容/state 覆盖掉，出现正文和面包屑串台
   const seq = nextOpenSeq();
+  if (state.currentFile && state.currentFile !== filePath) {
+    if (!o.fromTab) captureActiveTabSnapshot();
+    if (!o.fromTab && !o.restoreJump && !state.isWebLocalFile) {
+      pushJumpPoint(baseName(state.currentFile));
+    }
+  }
   // 切换文件前先记住上一个文件读到哪，回来时直接落回原处
   if (state.currentFile && !state.isWebLocalFile && state.currentFile !== filePath) {
     saveScroll(state.currentFile);
   }
+  hideOnboardingBar();
   stopTts();
   resetBilingual();
   // 前端译文缓存只按原文键控；按目录生效的术语表随目录变化，
@@ -110,15 +136,16 @@ async function openFile(filePath) {
 
   const ext = extOf(filePath);
   const kind = kindOf(filePath);
+  const useCache = Boolean(o.fromTab);
   const isAnnotatable = kind === 'markdown' || kind === 'html' || kind === 'docx' || kind === 'pdf';
   if (kind !== 'video' && kind !== 'audio') clearCompanionNoteView();
   if (!isAnnotatable) clearAnnotationsView();
   let ok = true;
   try {
     if (kind === 'markdown') {
-      await renderMarkdown(filePath, seq);
+      await renderMarkdown(filePath, seq, { useCache });
     } else if (kind === 'html') {
-      await renderHtml(filePath, seq);
+      await renderHtml(filePath, seq, { useCache });
     } else if (kind === 'docx') {
       await renderDocx(filePath, seq);
     } else if (kind === 'sheet') {
@@ -134,7 +161,7 @@ async function openFile(filePath) {
     } else if (kind === 'audio') {
       renderAudioFile(filePath);
     } else if (kind === 'text') {
-      await renderTextFile(filePath, seq);
+      await renderTextFile(filePath, seq, { useCache });
     } else {
       renderUnsupported(filePath, '暂不支持预览此格式', '无法识别的文件类型：' + (ext ? '.' + ext : (baseName(filePath) || '(无扩展名)')) + '。你可以下载后使用其他程序打开。');
     }
@@ -151,13 +178,26 @@ async function openFile(filePath) {
 
   if (seq !== getOpenSeq()) return false;
 
+  if (!o.skipTabRegister) {
+    registerTabForFile({ path: filePath, title: baseName(filePath), kind, isWebLocal: false });
+  }
+
+  let restoredByExtra = false;
+  if (ok && o.restoreJump) {
+    await applyJumpLocation(o.restoreJump);
+    restoredByExtra = true;
+  } else if (ok && o.tabSnapshot) {
+    restoredByExtra = await applyTabSnapshot(o.tabSnapshot, () => seq === getOpenSeq());
+  }
+  if (seq !== getOpenSeq()) return false;
+
   // 先落回上次的位置（正文已就位）。图片加载会让高度变化，随后再校正一次；
   // 但如果用户已经自己滚走了，就绝不把他拉回原处。
-  const restoredY = restoreScroll(filePath);
+  const restoredY = restoredByExtra ? (window.scrollY || 0) : restoreScroll(filePath);
 
   await settleImages();
   if (seq !== getOpenSeq()) return false;
-  if (Math.abs((window.scrollY || 0) - restoredY) < 2) restoreScroll(filePath);
+  if (!restoredByExtra && Math.abs((window.scrollY || 0) - restoredY) < 2) restoreScroll(filePath);
   updateStats();
   updateProgress();
   window.__reader.ready = true;
@@ -166,12 +206,14 @@ async function openFile(filePath) {
   if (ok) {
     try { localStorage.setItem(LS.lastFile, filePath); } catch (_) { /* ignore */ }
     if (isAnnotatable) loadAnnotationsForDoc({ filePath, docKind: kind, isLocal: false });
+    onActiveFileChanged();
+    onVocabDocChanged();
   } else {
     clearAnnotationsView();
   }
 
   // 记住双语模式：上一份文档是「双语/仅译文」，这份也直接用同样的模式
-  if (ok && state.translatable) {
+  if (ok && state.translatable && !(o.tabSnapshot && o.tabSnapshot.bilingualMode)) {
     let pref = 'off';
     try { pref = localStorage.getItem(LS.bilingual) || 'off'; } catch (_) { pref = 'off'; }
     if (pref === 'dual' || pref === 'zh') {
@@ -222,13 +264,16 @@ async function readLocalFileTextSmart(fileObj) {
 /**
  * 纯浏览器模式（Web 模式）下通过 <input type="file"> 或拖入 File 对象直接本地预览
  */
-async function openWebLocalFile(file) {
+async function openWebLocalFile(file, opts) {
   if (!file || typeof file.name !== 'string') return false;
+  const o = opts || {};
   await flushCompanionNote();
   const seq = nextOpenSeq();
+  if (state.currentFile && !o.fromTab) captureActiveTabSnapshot();
   if (state.currentFile && !state.isWebLocalFile) {
     saveScroll(state.currentFile);
   }
+  hideOnboardingBar();
   stopTts();
   resetBilingual();
   // 从磁盘文档切到 Web 本地文件时同样丢弃按目录生效的旧译文；
@@ -323,18 +368,82 @@ async function openWebLocalFile(file) {
   }
 
   if (seq !== getOpenSeq()) return false;
-  window.scrollTo({ top: 0, left: 0, behavior: 'instant' });
+  if (!o.skipTabRegister) {
+    registerTabForFile({ path: fileName, title: fileName, kind, isWebLocal: true, fileObj: file });
+  }
+  let restoredSnap = false;
+  if (ok && o.tabSnapshot) restoredSnap = await applyTabSnapshot(o.tabSnapshot, () => seq === getOpenSeq());
+  if (seq !== getOpenSeq()) return false;
+  if (!restoredSnap) window.scrollTo({ top: 0, left: 0, behavior: 'instant' });
   await settleImages();
   if (seq !== getOpenSeq()) return false;
   updateStats();
   updateProgress();
   window.__reader.ready = true;
+  if (ok) { onActiveFileChanged(); onVocabDocChanged(); }
   if (ok && isAnnotatable) {
     loadAnnotationsForDoc({ filePath: fileName, docKind: kind, isLocal: true });
   } else if (!ok) {
     clearAnnotationsView();
   }
   return ok;
+}
+
+async function resetViewForVirtual(vPath, crumbTitle) {
+  await flushCompanionNote();
+  const seq = nextOpenSeq();
+  stopTts();
+  resetBilingual();
+  cleanupActiveMedia();
+  document.body.classList.remove('pdf-view');
+  state.onPdfZoomChanged = null;
+  state.onPdfConfigChanged = null;
+  state.pdfFlow = null;
+  state.translatable = false;
+  state.docLang = '';
+  state.isWebLocalFile = true;
+  state.currentFile = vPath;
+  clearFind(true);
+  const crumb = $('#crumb');
+  if (crumb) {
+    crumb.innerHTML = '<span class="crumb-cur">' + escapeHtml(crumbTitle) + '</span><span class="crumb-dir"> — 内置离线演示</span>';
+    crumb.title = vPath;
+  }
+  return seq;
+}
+
+async function renderOnboardingGuide(markdownText, info) {
+  const meta = info || {};
+  const vPath = meta.virtualPath || '__onboarding__/welcome-guide.md';
+  const seq = await resetViewForVirtual(vPath, 'FolioPrism 交互式上手指南');
+  clearCompanionNoteView();
+  renderMarkdownFromData({ path: 'FolioPrism 上手指南.md', size: String(markdownText || '').length, encoding: 'utf-8', text: markdownText || '' }, '', true);
+  if (meta.resolvedDiagramUrl) {
+    $$('#content img').forEach((img) => {
+      if (/guide-diagram\.svg/i.test(img.getAttribute('src') || '')) img.src = meta.resolvedDiagramUrl;
+    });
+  }
+  window.scrollTo({ top: 0, left: 0, behavior: 'instant' });
+  await settleImages();
+  if (seq !== getOpenSeq()) return false;
+  updateStats();
+  updateProgress();
+  window.__reader.ready = true;
+  loadAnnotationsForDoc({ filePath: vPath, docKind: 'markdown', isLocal: true });
+  return true;
+}
+
+async function renderOnboardingAudio(info) {
+  const meta = info || {};
+  const vPath = meta.virtualPath || '__onboarding__/demo-clip.wav';
+  await resetViewForVirtual(vPath, meta.title || '演示音频');
+  clearAnnotationsView();
+  renderAudioFile(vPath, meta.url || '/assets/assets/onboarding/demo-clip.wav', meta.title || 'FolioPrism 演示音频 · 支持 Alt+T 打点笔记');
+  window.scrollTo({ top: 0, left: 0, behavior: 'instant' });
+  updateStats();
+  updateProgress();
+  window.__reader.ready = true;
+  return true;
 }
 
 function setCrumb(filePath) {
@@ -388,16 +497,24 @@ async function boot() {
   initWordTip();
   initTts();
   initFind();
+  initTabs();
+  initJumpHistory();
+  initOnboarding();
+  initVocab();
+  initWorkspace();
   initVideoProgress();
   renderContinue();
 
   window.addEventListener('scroll', onScroll, { passive: true });
   window.addEventListener('resize', onScroll);
   window.addEventListener('beforeunload', () => {
+    captureActiveTabSnapshot();
     flushCompanionNote({ keepalive: true });
     if (state.currentFile && !state.isWebLocalFile) saveScroll(state.currentFile);
     revokeActiveBlobUrl();
   });
+
+  const bootSeq = getOpenSeq();
 
   // 启动时服务可能还在监听端口：失败自动重试 3 次，再给出可点击的重试按钮，
   // 而不是把页面永久停在“载入失败”。
@@ -442,9 +559,15 @@ async function boot() {
   syncRootState(lastRoot || state.config.defaultRoot);
   if (!state.currentFile) state.currentFile = launchFile || lastFile || '';
 
-  // 优先打开启动参数里的文件，否则回到上次读的文件；它不在了再退回默认文件
+  const persistedTabs = loadPersistedTabs();
+  if (persistedTabs.items.length) {
+    setTabsForBoot(persistedTabs.items, launchFile || persistedTabs.activePath || lastFile);
+  }
+  if (getOpenSeq() !== bootSeq) return;
+
+  // 优先打开启动参数里的文件，否则若为首次启动自动打开内置交互式上手指南，再回到上次读的文件或默认文件
   const fallback = state.config.defaultFile;
-  const target = launchFile || lastFile || fallback;
+  const target = launchFile || persistedTabs.activePath || lastFile || '';
   if (target) {
     let opened = await openFile(target);
     if (!opened && fallback && target !== fallback) {
@@ -455,6 +578,19 @@ async function boot() {
       try { localStorage.removeItem(LS.lastFile); } catch (_) { /* ignore */ }
       showWelcome();
     }
+  } else if (shouldAutoOpenOnboarding({ launchFile, lastFile })) {
+    const openedOb = await openOnboardingGuide({ auto: true });
+    if (!openedOb) {
+      if (fallback) {
+        const opened = await openFile(fallback);
+        if (!opened) showWelcome();
+      } else {
+        showWelcome();
+      }
+    }
+  } else if (fallback) {
+    const opened = await openFile(fallback);
+    if (!opened) showWelcome();
   } else {
     showWelcome();
   }
@@ -462,9 +598,12 @@ async function boot() {
 
 /** 没有可打开的文件时的首页；也用于清理失效的「上次阅读」 */
 function showWelcome() {
+  hideOnboardingBar();
   clearCompanionNoteView();
   clearAnnotationsView();
   clearRightPanel();
+  syncCurrentFileStar();
+  onVocabDocChanged();
   document.body.classList.remove('pdf-view');
   state.onPdfZoomChanged = null;
   state.onPdfConfigChanged = null;
@@ -477,7 +616,12 @@ function showWelcome() {
   }
   clearToc('打开文档后显示目录');
   $('#content').innerHTML = '<div class="welcome"><h1>FolioPrism <span class="brand-zh">棱阅</span></h1>' +
-    '<p class="muted">请通过顶部菜单「文件 → 打开文件…」（Ctrl+O）、拖拽文件到窗口，或从左侧「继续阅读」打开文档。</p></div>';
+    '<p class="muted">请通过顶部菜单「文件 → 打开文件…」（Ctrl+O）、拖拽文件到窗口，或从左侧「继续阅读」打开文档。</p>' +
+    '<div class="welcome-actions"><button id="btn-welcome-onboarding" type="button" class="btn btn-primary">打开交互式上手指南</button></div></div>';
+  const obBtn = $('#btn-welcome-onboarding');
+  if (obBtn && typeof obBtn.addEventListener === 'function') {
+    obBtn.addEventListener('click', () => openOnboardingGuide({ force: true }));
+  }
   window.__reader.ready = true;
   updateStats();
 }
@@ -487,9 +631,43 @@ window.__reader = {
   stats: null,
   state: state,
   formats: formats,
-  openFile: function (p) { return openFile(p); },
-  openLocalFile: function (file) { return openWebLocalFile(file); },
-  reload: function () { return state.currentFile && !state.isWebLocalFile ? openFile(state.currentFile) : Promise.resolve(); },
+  openFile: function (p, opts) { return openFile(p, opts); },
+  openLocalFile: function (file, opts) { return openWebLocalFile(file, opts); },
+  reload: function () {
+    if (state.currentFile && !state.isWebLocalFile) {
+      invalidateCachedText(state.currentFile);
+      return openFile(state.currentFile);
+    }
+    return Promise.resolve();
+  },
+  tabs: {
+    state: getTabsState,
+    activate: activateTab,
+    close: closeTab,
+    reopen: reopenLastClosedTab,
+    reorder: reorderTab
+  },
+  jumpHistory: {
+    state: getJumpHistoryState,
+    push: pushJumpPoint,
+    back: jumpBack,
+    forward: jumpForward,
+    clear: clearJumpHistory
+  },
+  vocab: { state: getVocabState, toggle: toggleVocabWord, has: hasVocabWord },
+  workspace: { state: getWorkspaceState, toggleFavorite, setOutlineListTab },
+  onboarding: {
+    state: getOnboardingState,
+    open: openOnboardingGuide,
+    openAudio: openOnboardingAudio,
+    notifyStep: notifyOnboardingStep
+  },
+  settings: {
+    setTab: setSettingsTab,
+    applyPreset: applyProviderPreset,
+    testConnection: testTranslateConnection,
+    appendGlossaryTerm
+  },
   setRoot: function (p) { return setRoot(p); },
   refreshStats: updateStats,
   bilingual: {
@@ -548,7 +726,20 @@ registerActions({
   toggleCompanionNote,
   lookupSelection: lookupTextAtRect,
   speakOne,
-  onDocContentMutated
+  onDocContentMutated,
+  showWelcome,
+  pushJumpPoint,
+  getCachedText,
+  setCachedText,
+  openOnboardingGuide,
+  renderOnboardingGuide,
+  renderOnboardingAudio,
+  notifyOnboardingStep,
+  hasVocabWord,
+  toggleVocabWord,
+  touchVocabLookup,
+  syncWordTipVocabButton,
+  appendGlossaryTerm
 });
 
 if (document.readyState === 'loading') {

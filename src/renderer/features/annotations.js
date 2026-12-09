@@ -215,6 +215,7 @@ function createAnnotationFromBuilt(built, color, noteText) {
   paintHighlights();
   renderOutline();
   persistAnnotations();
+  if (typeof actions.notifyOnboardingStep === 'function') actions.notifyOnboardingStep('highlight');
   return item;
 }
 
@@ -255,6 +256,7 @@ function ensureOutlineUi() {
 
 async function jumpToAnnotation(item) {
   if (!item) return;
+  if (typeof actions.pushJumpPoint === 'function') actions.pushJumpPoint('批注跳转');
   anno.activeId = item.id;
 
   if (anno.docKind === 'pdf' && state.pdfFlow && !state.pdfFlow.active && typeof state.pdfFlow.toggle === 'function') {

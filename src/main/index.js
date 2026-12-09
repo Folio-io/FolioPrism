@@ -156,6 +156,26 @@ async function pickFile(startDir) {
   return chosen;
 }
 
+/** 选单个文件夹（菜单「打开文件夹…」与工作区添加） */
+async function pickDirectory(startDir) {
+  const defaultPath = resolveDialogStartDir(startDir);
+  const opts = {
+    title: '选择要打开的文件夹',
+    defaultPath,
+    buttonLabel: '选择文件夹',
+    properties: ['openDirectory'],
+  };
+  const r = mainWindow
+    ? await dialog.showOpenDialog(mainWindow, opts)
+    : await dialog.showOpenDialog(opts);
+
+  if (!r || r.canceled || !r.filePaths || !r.filePaths.length) return null;
+  const chosen = r.filePaths[0];
+  currentRoot = chosen;
+  lastDialogDir = chosen;
+  return chosen;
+}
+
 /** 读取 Windows「文本大小」辅助功能缩放比例（100% -> 1.0），非 Windows 或读取失败回退 1 */
 function readSystemTextScale() {
   if (process.platform !== 'win32') return Promise.resolve(1);
@@ -181,6 +201,7 @@ function readSystemTextScale() {
 
 function registerIpc() {
   ipcMain.handle('reader:pick-file', (_e, startDir) => pickFile(startDir));
+  ipcMain.handle('reader:pick-dir', (_e, startDir) => pickDirectory(startDir));
   ipcMain.handle('reader:system-text-scale', () => readSystemTextScale());
   ipcMain.handle('reader:set-current-root', (_e, dir) => {
     const d = String(dir || '').trim();
@@ -216,6 +237,16 @@ async function menuOpenFile() {
   const file = await pickFile(currentRoot || lastDialogDir || null);
   if (!file) return;
   openFileInRenderer(file);
+}
+
+/** 菜单里点「打开文件夹…」：选完把目录路径推给渲染进程 */
+async function menuOpenFolder() {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  const dir = await pickDirectory(currentRoot || lastDialogDir || null);
+  if (!dir || !mainWindow || mainWindow.isDestroyed()) return;
+  if (mainWindow.isMinimized()) mainWindow.restore();
+  mainWindow.focus();
+  mainWindow.webContents.send('reader:open-folder', dir);
 }
 
 /** 把「视图」菜单里的阅读控制动作转发给渲染进程 */
@@ -446,6 +477,7 @@ function buildMenu() {
       label: '文件',
       submenu: [
         { label: '打开文件…', accelerator: 'CmdOrCtrl+O', click: menuOpenFile },
+        { label: '打开文件夹…', accelerator: 'CmdOrCtrl+Shift+O', click: menuOpenFolder },
         { type: 'separator' },
         { label: '退出', role: 'quit' },
       ],
@@ -471,6 +503,11 @@ function buildMenu() {
     {
       label: '帮助',
       submenu: [
+        {
+          label: '打开交互式上手指南',
+          click: () => sendViewAction('open-onboarding'),
+        },
+        { type: 'separator' },
         {
           label: '检查更新…',
           click: () => {

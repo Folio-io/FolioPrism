@@ -398,19 +398,35 @@ function createEngines({ configStore }) {
     return (LANGS[b] && LANGS[b].name) || b || '目标语言';
   }
 
-  async function openaiTranslateBatch(texts, target, ctx) {
-    const o = configStore.getConfig().openai;
-    const keyMeta = configStore.getKeyMeta();
-    if (!o.apiKey) {
-      if (keyMeta.storage === 'locked') {
-        throw new Error('当前 API Key 由桌面端系统加密保存，纯浏览器模式无法解密；请改用桌面端或在「翻译设置」中重新填写');
+  async function openaiTranslateBatch(texts, target, ctx, openaiOverride) {
+    const saved = configStore.getConfig().openai || {};
+    const ov = openaiOverride && typeof openaiOverride === 'object' ? openaiOverride : null;
+    const base = String(
+      (ov && typeof ov.baseUrl === 'string' && ov.baseUrl.trim()) ||
+      saved.baseUrl ||
+      'https://api.deepseek.com/v1'
+    ).replace(/\/+$/, '');
+    const model =
+      (ov && typeof ov.model === 'string' && ov.model.trim()) ||
+      saved.model ||
+      'deepseek-chat';
+    const ovKey = ov && typeof ov.apiKey === 'string' ? ov.apiKey.trim() : '';
+    const isLoopback = /^https?:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?(?:\/|$)/i.test(base);
+    let apiKey = ovKey || saved.apiKey || '';
+    if (!apiKey) {
+      if (isLoopback) {
+        apiKey = 'ollama';
+      } else {
+        const keyMeta = configStore.getKeyMeta();
+        if (keyMeta.storage === 'locked') {
+          throw new Error('当前 API Key 由桌面端系统加密保存，纯浏览器模式无法解密；请改用桌面端或在「翻译设置」中重新填写');
+        }
+        if (keyMeta.storage === 'unreadable') {
+          throw new Error('已保存的加密 API Key 无法解密（可能更换了系统用户或设备），请在「翻译设置」里重新填写');
+        }
+        throw new Error('还没有填写 API Key，请在「翻译设置」里配置');
       }
-      if (keyMeta.storage === 'unreadable') {
-        throw new Error('已保存的加密 API Key 无法解密（可能更换了系统用户或设备），请在「翻译设置」里重新填写');
-      }
-      throw new Error('还没有填写 API Key，请在「翻译设置」里配置');
     }
-    const base = String(o.baseUrl || 'https://api.deepseek.com/v1').replace(/\/+$/, '');
     const tname = targetLanguageName(target);
     const styleSpec = glossaryMod.TRANSLATION_STYLES[glossaryMod.normalizeStyle(ctx && ctx.style)];
     const matched = ctx && ctx.eff ? glossaryMod.filterRelevantTerms(ctx.eff.entries, texts, 40) : [];
@@ -421,7 +437,7 @@ function createEngines({ configStore }) {
       '4) ' + styleSpec.prompt +
       glossaryMod.buildPromptAppendix(matched);
     const body = JSON.stringify({
-      model: o.model || 'deepseek-chat',
+      model,
       temperature: 0.2,
       messages: [
         { role: 'system', content: sys },
@@ -434,7 +450,7 @@ function createEngines({ configStore }) {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          Authorization: 'Bearer ' + o.apiKey,
+          Authorization: 'Bearer ' + apiKey,
         },
         body,
         timeout: 120000,
@@ -461,18 +477,21 @@ function createEngines({ configStore }) {
   /**
    * 翻译一组文本，保持顺序。
    * @param {string[]} texts
-   * @param {{service?:string,target?:string}} [opts]
+   * @param {{service?:string,target?:string,dir?:string,noCache?:boolean,openaiOverride?:{baseUrl?:string,apiKey?:string,model?:string}}} [opts]
    * @returns {Promise<string[]>}
    */
   async function translateTexts(texts, opts) {
     const cfg = configStore.getConfig();
     const list = Array.isArray(texts) ? texts.map((t) => String(t == null ? '' : t)) : [];
     const o = opts || {};
+    const noCache = Boolean(o.noCache);
+    const openaiOverride = o.openaiOverride && typeof o.openaiOverride === 'object' ? o.openaiOverride : null;
     const wanted = o.service || cfg.service;
     const service = wanted === 'openai' || wanted === 'google' || wanted === 'bing' ? wanted : 'bing';
     const target = o.target || cfg.targetLang || 'zh-CN';
     const ctx = effectiveGlossary(o.dir);
-    const model = (cfg.openai && cfg.openai.model) || '';
+    const model = (openaiOverride && typeof openaiOverride.model === 'string' && openaiOverride.model.trim()) ||
+      (cfg.openai && cfg.openai.model) || '';
     const out = new Array(list.length);
     const pending = [];
 
@@ -482,8 +501,8 @@ function createEngines({ configStore }) {
         out[i] = t;
         return;
       }
-      const k = cacheKey(service, target, text, { model, style: ctx.style, glossaryHash: ctx.glossaryHash });
-      if (textCache.has(k)) out[i] = textCache.get(k);
+      const k = noCache ? '' : cacheKey(service, target, text, { model, style: ctx.style, glossaryHash: ctx.glossaryHash });
+      if (!noCache && textCache.has(k)) out[i] = textCache.get(k);
       else pending.push({ i, text, k });
     });
 
@@ -507,14 +526,14 @@ function createEngines({ configStore }) {
         for (const g of groups) {
           let arr;
           try {
-            arr = await openaiTranslateBatch(g.map((p) => p.text), target, ctx);
+            arr = await openaiTranslateBatch(g.map((p) => p.text), target, ctx, openaiOverride);
           } catch (e) {
             if (g.length === 1) throw e;
             // 整批失败时退化成逐条，尽量不让整页翻译挂掉
             arr = [];
             for (const p of g) {
               try {
-                const one = await openaiTranslateBatch([p.text], target, ctx);
+                const one = await openaiTranslateBatch([p.text], target, ctx, openaiOverride);
                 arr.push(one[0]);
               } catch (e2) {
                 arr.push('');
@@ -524,7 +543,7 @@ function createEngines({ configStore }) {
           g.forEach((p, j) => {
             const tr = arr[j] || '';
             out[p.i] = tr || p.text;
-            if (tr) {
+            if (tr && !noCache) {
               textCache.set(p.k, tr);
             }
           });
@@ -559,7 +578,7 @@ function createEngines({ configStore }) {
             return;
           }
           out[p.i] = tr || p.text;
-          if (tr) textCache.set(p.k, tr);
+          if (tr && !noCache) textCache.set(p.k, tr);
         });
         if (failed && failed === pending.length) {
           const sample = res.find((r) => r && typeof r === 'object' && r.error);
@@ -574,7 +593,7 @@ function createEngines({ configStore }) {
           );
         }
       }
-      scheduleCacheSave();
+      if (!noCache) scheduleCacheSave();
     }
 
     return out;

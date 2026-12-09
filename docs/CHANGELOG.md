@@ -2,6 +2,58 @@
 
 FolioPrism（棱阅）的版本改动记录。每个版本对应一个 GitHub Release。
 
+## Unreleased（P1 生词本与多工作区接线 · 进行中）
+
+在 1.11.0 基础上补完 P1 梯队余下两项高频体验功能，并补齐前后端接线与单元测试（P1.1 多标签与跳转历史、P1.4 离线引导与设置分层已随 1.11.0 完成）：
+
+### P1.2 划词生词本与 CSV / Anki 导出
+
+- 新增 `src/server/routes/vocab.js`（`GET/POST /api/vocab`，原子持久化至 `APP_DIR/vocab/vocab.json`）与 `src/renderer/features/vocab.js`。
+- 扩展 `src/renderer/features/right-panel.js` 支持 `#rp-tabs`（主工作区面板与生词本多标签共存），扩展 `src/renderer/features/lookup.js` 与 `index.html` 增加 `#wt-save-vocab` 查词收藏按钮与顶栏 `#btn-vocab-panel` 入口；支持掌握状态切换、按当前文档/学习状态过滤、一键升级至个人术语表及 CSV / Anki TSV 导出。
+
+### P1.3 收藏夹、书签置顶与多工作区切换
+
+- 新增 `src/renderer/features/workspace.js`，并在 `index.html` 左侧栏接入「大纲 / 工作区」双视图（`#sb-pane-outline` / `#sb-pane-files`）与「最近 / 收藏」列表切换（`#favorites-list`）、顶栏 `#btn-star-current` 收藏星标与工作区目录树（`#ws-select` / `#ws-tree`）。
+- 支持多工作区目录增删切换、同目录文件树懒加载（复用 `/api/browse`）、文件/目录星标固定与失效收藏提示；主进程与预加载新增原生目录选择及「打开文件夹…」菜单（`reader:pick-dir` / `reader:open-folder`）。
+
+### P1 接线与验证
+
+- 补齐 `src/renderer/app.js` 的初始化、文件切换与 actions 桥接（生词收录 / 查词计数 / 查词浮层收藏按钮同步），`src/renderer/core/state.js` 增加生词本、收藏夹、工作区与侧栏视图持久化键。
+- 新增 `test/vocab_and_workspace.test.js` 并接入 `npm test`，覆盖生词本规范化/增删/掌握/筛选/CSV 与 Anki 导出、`/api/vocab` 鉴权与持久化、收藏夹与工作区目录树；`test/security_and_architecture.test.js` 将 `routes/vocab.js` 纳入零依赖分层校验。
+
+## 1.11.0（2026-12-09）
+
+完成 P1 阅读工作流增强：多标签页与跨文档跳转历史、离线交互式上手引导、翻译设置三组重构（服务商预设 / 连接测试 / 引擎安装）、悬停查词完整例句，并让 Markdown / HTML / 文本读取结果按标签缓存。
+
+### P1.1 多标签页与跳转历史
+
+- 新增 `src/renderer/features/tabs.js`：单活动文档容器 + 每标签快照（滚动比例、双语模式、PDF 流式页面/视图/粒度、媒体播放时间），切换标签时恢复原位；解析后的正文数据进入按文件路径键控的 LRU 文本缓存（Windows 路径大小写与斜杠归一化去重），并通过 `localStorage` 持久化标签会话，启动时恢复上次打开的标签。
+- 标签栏支持拖拽排序、中键关闭、`Ctrl+Tab` 循环切换、`Ctrl+W` 关闭、`Ctrl+Shift+T` 重开最近关闭、`Ctrl+1…9` 直达；关闭最后一个标签回到欢迎页；「重新载入」会先失效该文件的文本缓存再重读。
+- 新增 `src/renderer/features/jump-history.js`：统一记录目录点击、页内锚点、内部文档链接、批注大纲跳转、查找大幅滚动与 PDF 流式翻页，支持顶栏后退/前进、`Alt+←/→`、macOS `Cmd+[ / ]` 与鼠标侧键；同一文档与跨文档跳转均可回退，重复目标自动合并。
+- 扩展 `src/renderer/renderers/markdown.js`（Markdown / HTML / 纯文本）：标签切换命中缓存时跳过 `/api/read`，从缓存数据直接重渲染。
+
+### P1.4 离线交互式上手引导
+
+- 新增 `src/renderer/features/onboarding.js` 与 `src/renderer/assets/onboarding/`（`welcome-guide.md` / `guide-diagram.svg` / `demo-clip.wav`）：首次启动自动打开离线演示文档，顶部引导条按「双语对照 → 划词高亮 → 悬停查词 → 朗读/音频打点」四步点亮，完成后写入版本标记不再自动弹出。
+- 演示文档与音频通过 `__onboarding__/` 虚拟路径复用现有阅读器，不写入用户目录；新增「体验音频打点」「翻译设置」「跳过」等引导操作，并在「帮助 → 打开交互式上手指南」保留手动入口；欢迎页新增「打开交互式上手指南」按钮。
+
+### 翻译设置重构与引擎安装
+
+- 设置弹窗拆成「快速翻译 / 术语与语音 / 引擎与高级」三个标签页；快速翻译页新增 DeepSeek / OpenAI / 本地 Ollama 一键预设、通道说明与「测试连接」按钮，测试失败给出可读错误且不污染译文缓存。
+- 新增 `src/renderer/features/engine-installer.js`，集中渲染 PDF / 语音引擎状态、安装进度轮询与安装按钮禁用；设置页与阅读页状态保持同步。
+- 后端新增 `POST /api/translate/test`（临时 OpenAI 覆盖、`noCache`、样例译文与耗时）；`src/translator/engines.js` 支持请求级 `openaiOverride` 与 `noCache`，本地回环地址（Ollama）无 Key 时自动使用占位 Key；设置页支持清除已保存 Key。
+
+### 查词与阅读细节
+
+- 扩展 `src/renderer/features/lookup.js`：悬停/划词查词会从所属段落提取完整例句（跳过译文与按钮，超长按单词居中截断到 280 字符），浮层 12 秒无操作自动隐藏。
+- 划词高亮、双语切换与朗读分别触发引导步骤；批注跳转、查找跳转与 PDF 翻页接入跳转历史。
+- 样式新增标签栏、顶栏前进/后退、引导条、设置标签页与服务商预设等明暗双主题样式。
+
+### 验证
+
+- 新增 `test/tabs_and_jump_history.test.js`、`test/onboarding_and_settings_tabs.test.js` 并接入 `npm test`，全量 15 套单元测试 148 项全部通过（0 失败 / 0 跳过）；`test/glossary_and_style.test.js` 覆盖跨目录译文缓存回归。
+- `npm run verify` 结果与发布产物校验见本次 Release 说明；版本号同步至 `1.11.0`：`package.json`、`package-lock.json`、`installer/FolioPrism.iss` 与 `llms.txt`。
+
 ## 1.10.0（2026-12-07）
 
 完成 P0 伴读工作台闭环：文档与 PDF 流式双语原位高亮批注及 Markdown 导出、本地音视频同屏时间戳伴读笔记与截帧、个人专业术语表与译文风格预设，并引入共享右侧工作区面板。

@@ -13,6 +13,9 @@ contextBridge.exposeInMainWorld('readerNative', {
   /** 弹出原生文件选择框，返回选中的绝对路径；取消返回 null */
   pickFile: (startDir) => ipcRenderer.invoke('reader:pick-file', String(startDir || '')),
 
+  /** 弹出原生目录选择框，返回选中的绝对路径；取消返回 null */
+  pickDirectory: (startDir) => ipcRenderer.invoke('reader:pick-dir', String(startDir || '')),
+
   /** 同步当前文件所在目录到主进程，作为下次原生文件对话框的默认目录 */
   setCurrentRoot: (dir) => ipcRenderer.invoke('reader:set-current-root', String(dir || '')),
 
@@ -46,6 +49,15 @@ contextBridge.exposeInMainWorld('readerNative', {
     const handler = (_e, filePath) => cb(filePath);
     ipcRenderer.on('reader:open-file', handler);
     return () => ipcRenderer.removeListener('reader:open-file', handler);
+  },
+
+  /**
+   * 菜单「打开文件夹…」触发的目录选择通知。返回取消订阅函数。
+   */
+  onOpenFolder: (cb) => {
+    const handler = (_e, dir) => cb(dir);
+    ipcRenderer.on('reader:open-folder', handler);
+    return () => ipcRenderer.removeListener('reader:open-folder', handler);
   },
 
   /**
