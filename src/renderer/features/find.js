@@ -4,7 +4,6 @@
    ========================================================================== */
 
 import { $, toast } from '../core/dom.js';
-import { actions } from '../core/state.js';
 import { DOM_UI_CHROME_SELECTOR } from '../renderers/prose.js';
 
 const FIND_EXCLUDE_SELECTOR =
@@ -92,11 +91,8 @@ function updateFindCount() {
 function scrollToFindRange(r) {
   if (!r) return;
   const rect = r.getBoundingClientRect();
-  const top = Math.max(0, window.scrollY + rect.top - window.innerHeight * 0.35);
-  if (Math.abs(top - (window.scrollY || 0)) > (window.innerHeight || 800) * 0.5) {
-    if (typeof actions.pushJumpPoint === 'function') actions.pushJumpPoint('文档查找');
-  }
-  window.scrollTo({ top, behavior: 'smooth' });
+  const top = window.scrollY + rect.top - window.innerHeight * 0.35;
+  window.scrollTo({ top: Math.max(0, top), behavior: 'smooth' });
 }
 
 export function jumpFind(delta) {

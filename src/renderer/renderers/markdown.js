@@ -18,9 +18,7 @@ import {
  * 保证正文仍具备语义结构、目录大纲、代码复制与朗读能力，且天然免疫 XSS。
  */
 export function renderMarkdownFallback(text) {
-  const frag = typeof document.createDocumentFragment === 'function'
-    ? document.createDocumentFragment()
-    : document.createElement('div');
+  const frag = document.createDocumentFragment();
   const lines = String(text == null ? '' : text).replace(/\r\n?/g, '\n').split('\n');
   let para = [];
   let listEl = null;
@@ -202,14 +200,9 @@ export function renderMarkdownFromData(data, filePath, isLocalPreview) {
   }
 }
 
-export async function renderMarkdown(filePath, seq, opts) {
-  const useCache = Boolean(opts && opts.useCache);
-  let data = useCache && typeof actions.getCachedText === 'function' ? actions.getCachedText(filePath) : null;
-  if (!data) {
-    data = await api('/api/read', { path: filePath });
-    if (seq !== getOpenSeq()) return;
-    if (typeof actions.setCachedText === 'function') actions.setCachedText(filePath, data);
-  }
+export async function renderMarkdown(filePath, seq) {
+  const data = await api('/api/read', { path: filePath });
+  if (seq !== getOpenSeq()) return;
   renderMarkdownFromData(data, filePath, false);
 }
 
@@ -303,15 +296,10 @@ export function renderHtmlFromData(data, filePath, isLocalPreview) {
   }
 }
 
-export async function renderHtml(filePath, seq, opts) {
+export async function renderHtml(filePath, seq) {
   if (seq !== getOpenSeq()) return;
-  const useCache = Boolean(opts && opts.useCache);
-  let data = useCache && typeof actions.getCachedText === 'function' ? actions.getCachedText(filePath) : null;
-  if (!data) {
-    data = await api('/api/read', { path: filePath });
-    if (seq !== getOpenSeq()) return;
-    if (typeof actions.setCachedText === 'function') actions.setCachedText(filePath, data);
-  }
+  const data = await api('/api/read', { path: filePath });
+  if (seq !== getOpenSeq()) return;
   renderHtmlFromData(data, filePath, false);
 }
 
@@ -355,13 +343,8 @@ export function renderTextFromData(data, filePath) {
   clearToc();
 }
 
-export async function renderTextFile(filePath, seq, opts) {
-  const useCache = Boolean(opts && opts.useCache);
-  let data = useCache && typeof actions.getCachedText === 'function' ? actions.getCachedText(filePath) : null;
-  if (!data) {
-    data = await api('/api/read', { path: filePath });
-    if (seq !== getOpenSeq()) return;
-    if (typeof actions.setCachedText === 'function') actions.setCachedText(filePath, data);
-  }
+export async function renderTextFile(filePath, seq) {
+  const data = await api('/api/read', { path: filePath });
+  if (seq !== getOpenSeq()) return;
   renderTextFromData(data, filePath);
 }

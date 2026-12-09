@@ -3,7 +3,7 @@
    ========================================================================== */
 
 import { $, $$, extOf, toast } from '../core/dom.js';
-import { state, pdfPagesCache, actions } from '../core/state.js';
+import { state, pdfPagesCache } from '../core/state.js';
 import { DOM_NON_PROSE_SELECTOR, hasReadableProseBlocks } from '../renderers/prose.js';
 import { loadPdfPagesCached, loadPdfTextCached } from '../renderers/pdf-extract.js';
 import {
@@ -50,7 +50,6 @@ export function enhanceTts() {
 export async function speakOne(text, el, opts) {
   const q = ttsClean(text);
   if (!q) return;
-  if (typeof actions.notifyOnboardingStep === 'function') actions.notifyOnboardingStep('audio');
   const langHint = (opts && opts.lang) || '';
   const triggerAt = performance.now();
   const chunks = splitTtsChunks(q);

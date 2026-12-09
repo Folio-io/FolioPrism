@@ -153,13 +153,7 @@ export function fixLinks(filePath) {
       a.title = '已阻止不安全的链接：' + href.slice(0, 80);
       return;
     }
-    if (!href) return;
-    if (href.charAt(0) === '#') {
-      a.addEventListener('click', () => {
-        if (typeof actions.pushJumpPoint === 'function') actions.pushJumpPoint((a.textContent || href).trim());
-      });
-      return;
-    }
+    if (!href || href.charAt(0) === '#') return;
     if (!filePath) return;
 
     const hashAt = href.indexOf('#');
@@ -172,7 +166,6 @@ export function fixLinks(filePath) {
     a.classList.add('internal-link');
     a.addEventListener('click', (ev) => {
       ev.preventDefault();
-      if (typeof actions.pushJumpPoint === 'function') actions.pushJumpPoint((a.textContent || rawPath).trim());
       if (typeof actions.openFile !== 'function') return;
       actions.openFile(target).then((ok) => {
         if (!ok) {
@@ -353,7 +346,6 @@ export function buildToc() {
     a.className = 'lv' + Math.min(4, Number(h.tagName.slice(1)));
     a.addEventListener('click', (ev) => {
       ev.preventDefault();
-      if (typeof actions.pushJumpPoint === 'function') actions.pushJumpPoint((h.textContent || '').trim());
       h.scrollIntoView({ behavior: 'smooth', block: 'start' });
       history.replaceState(null, '', '#' + id);
     });
