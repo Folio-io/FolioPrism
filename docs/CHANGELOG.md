@@ -2,6 +2,25 @@
 
 FolioPrism（棱阅）的版本改动记录。每个版本对应一个 GitHub Release。
 
+## Unreleased（P1 生词本与多工作区接线 · 进行中）
+
+在 1.11.0 基础上补完 P1 梯队余下两项高频体验功能，并补齐前后端接线与单元测试（P1.1 多标签与跳转历史、P1.4 离线引导与设置分层已随 1.11.0 完成）：
+
+### P1.2 划词生词本与 CSV / Anki 导出
+
+- 新增 `src/server/routes/vocab.js`（`GET/POST /api/vocab`，原子持久化至 `APP_DIR/vocab/vocab.json`）与 `src/renderer/features/vocab.js`。
+- 扩展 `src/renderer/features/right-panel.js` 支持 `#rp-tabs`（主工作区面板与生词本多标签共存），扩展 `src/renderer/features/lookup.js` 与 `index.html` 增加 `#wt-save-vocab` 查词收藏按钮与顶栏 `#btn-vocab-panel` 入口；支持掌握状态切换、按当前文档/学习状态过滤、一键升级至个人术语表及 CSV / Anki TSV 导出。
+
+### P1.3 收藏夹、书签置顶与多工作区切换
+
+- 新增 `src/renderer/features/workspace.js`，并在 `index.html` 左侧栏接入「大纲 / 工作区」双视图（`#sb-pane-outline` / `#sb-pane-files`）与「最近 / 收藏」列表切换（`#favorites-list`）、顶栏 `#btn-star-current` 收藏星标与工作区目录树（`#ws-select` / `#ws-tree`）。
+- 支持多工作区目录增删切换、同目录文件树懒加载（复用 `/api/browse`）、文件/目录星标固定与失效收藏提示；主进程与预加载新增原生目录选择及「打开文件夹…」菜单（`reader:pick-dir` / `reader:open-folder`）。
+
+### P1 接线与验证
+
+- 补齐 `src/renderer/app.js` 的初始化、文件切换与 actions 桥接（生词收录 / 查词计数 / 查词浮层收藏按钮同步），`src/renderer/core/state.js` 增加生词本、收藏夹、工作区与侧栏视图持久化键。
+- 新增 `test/vocab_and_workspace.test.js` 并接入 `npm test`，覆盖生词本规范化/增删/掌握/筛选/CSV 与 Anki 导出、`/api/vocab` 鉴权与持久化、收藏夹与工作区目录树；`test/security_and_architecture.test.js` 将 `routes/vocab.js` 纳入零依赖分层校验。
+
 ## 1.11.0（2026-12-09）
 
 完成 P1 阅读工作流增强：多标签页与跨文档跳转历史、离线交互式上手引导、翻译设置三组重构（服务商预设 / 连接测试 / 引擎安装）、悬停查词完整例句，并让 Markdown / HTML / 文本读取结果按标签缓存。

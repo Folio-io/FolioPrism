@@ -33,7 +33,9 @@ import {
   updateProgress, onScroll, openLightbox, initLightbox
 } from './features/lightbox.js';
 import { clearFind, initFind } from './features/find.js';
-import { hideWordTip, initWordTip, lookupTextAtRect } from './features/lookup.js';
+import { hideWordTip, initWordTip, lookupTextAtRect, syncWordTipVocabButton } from './features/lookup.js';
+import { initVocab, hasVocabWord, toggleVocabWord, touchVocabLookup, onVocabDocChanged, getVocabState } from './features/vocab.js';
+import { initWorkspace, onActiveFileChanged, syncCurrentFileStar, toggleFavorite, setOutlineListTab, getWorkspaceState } from './features/workspace.js';
 import {
   bi, resetBilingual, resetBilingualAfterConfigChange, setBilingualMode,
   localeForText, targetLang, shouldSkipTranslation, guessDocLang,
@@ -204,6 +206,8 @@ async function openFile(filePath, opts) {
   if (ok) {
     try { localStorage.setItem(LS.lastFile, filePath); } catch (_) { /* ignore */ }
     if (isAnnotatable) loadAnnotationsForDoc({ filePath, docKind: kind, isLocal: false });
+    onActiveFileChanged();
+    onVocabDocChanged();
   } else {
     clearAnnotationsView();
   }
@@ -376,6 +380,7 @@ async function openWebLocalFile(file, opts) {
   updateStats();
   updateProgress();
   window.__reader.ready = true;
+  if (ok) { onActiveFileChanged(); onVocabDocChanged(); }
   if (ok && isAnnotatable) {
     loadAnnotationsForDoc({ filePath: fileName, docKind: kind, isLocal: true });
   } else if (!ok) {
@@ -495,6 +500,8 @@ async function boot() {
   initTabs();
   initJumpHistory();
   initOnboarding();
+  initVocab();
+  initWorkspace();
   initVideoProgress();
   renderContinue();
 
@@ -595,6 +602,8 @@ function showWelcome() {
   clearCompanionNoteView();
   clearAnnotationsView();
   clearRightPanel();
+  syncCurrentFileStar();
+  onVocabDocChanged();
   document.body.classList.remove('pdf-view');
   state.onPdfZoomChanged = null;
   state.onPdfConfigChanged = null;
@@ -645,6 +654,8 @@ window.__reader = {
     forward: jumpForward,
     clear: clearJumpHistory
   },
+  vocab: { state: getVocabState, toggle: toggleVocabWord, has: hasVocabWord },
+  workspace: { state: getWorkspaceState, toggleFavorite, setOutlineListTab },
   onboarding: {
     state: getOnboardingState,
     open: openOnboardingGuide,
@@ -655,7 +666,7 @@ window.__reader = {
     setTab: setSettingsTab,
     applyPreset: applyProviderPreset,
     testConnection: testTranslateConnection,
-    appendGlossaryTerm: appendGlossaryTerm
+    appendGlossaryTerm
   },
   setRoot: function (p) { return setRoot(p); },
   refreshStats: updateStats,
@@ -724,6 +735,10 @@ registerActions({
   renderOnboardingGuide,
   renderOnboardingAudio,
   notifyOnboardingStep,
+  hasVocabWord,
+  toggleVocabWord,
+  touchVocabLookup,
+  syncWordTipVocabButton,
   appendGlossaryTerm
 });
 

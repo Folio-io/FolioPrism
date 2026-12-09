@@ -50,7 +50,9 @@
   <div class="tb-group tb-right">
     <button id="btn-read" class="btn btn-icon" title="朗读全文（Edge 神经语音，可暂停和调语速）" aria-label="朗读全文">🔊 朗读</button>
     <button id="btn-bilingual" class="btn btn-icon" title="逐句双语对照：原文 + 译文（点击切换 双语 / 仅译文 / 关闭）" aria-label="切换双语对照">双语</button>
+    <button id="btn-star-current" type="button" class="btn btn-icon" hidden title="加入收藏" aria-label="加入收藏" aria-pressed="false">☆</button>
     <button id="btn-right-panel" type="button" class="btn btn-icon" hidden title="打开侧栏" aria-label="打开侧栏" aria-expanded="false">笔记</button>
+    <button id="btn-vocab-panel" type="button" class="btn btn-icon" title="打开生词本" aria-label="打开生词本" aria-expanded="false">生词本</button>
     <button id="btn-theme" class="btn btn-icon" title="切换主题" aria-label="切换主题">主题</button>
   </div>
 </header>
@@ -88,16 +90,47 @@
 
 <main id="layout">
   <aside id="sidebar">
-    <div id="continue" class="continue"></div>
-    <section class="toc-section" aria-label="文档目录">
-      <div class="side-head toc-head">
-        <button id="btn-toc" type="button" class="btn btn-mini toc-toggle-btn" title="收起目录栏" aria-label="收起目录栏" aria-expanded="true">
-          <span class="toc-btn-label">目录</span>
-          <span class="toc-btn-ico" aria-hidden="true">«</span>
-        </button>
+    <div class="sb-tabs" role="tablist" aria-label="侧栏视图">
+      <button type="button" class="sb-tab active" role="tab" aria-selected="true" data-sb-tab="outline">大纲</button>
+      <button type="button" class="sb-tab" role="tab" aria-selected="false" data-sb-tab="files">工作区</button>
+    </div>
+    <div id="sb-pane-outline" class="sb-pane">
+      <div class="olist-tabs" role="tablist" aria-label="阅读列表">
+        <button type="button" class="olist-tab active" role="tab" aria-selected="true" data-olist-tab="recent">最近</button>
+        <button type="button" class="olist-tab" role="tab" aria-selected="false" data-olist-tab="favorites">收藏</button>
       </div>
-      <nav id="toc"></nav>
-    </section>
+      <div id="continue" class="continue"></div>
+      <div id="favorites-list" class="favorites-list" hidden></div>
+      <section class="toc-section" aria-label="文档目录">
+        <div class="side-head toc-head">
+          <button id="btn-toc" type="button" class="btn btn-mini toc-toggle-btn" title="收起目录栏" aria-label="收起目录栏" aria-expanded="true">
+            <span class="toc-btn-label">目录</span>
+            <span class="toc-btn-ico" aria-hidden="true">«</span>
+          </button>
+        </div>
+        <nav id="toc"></nav>
+      </section>
+    </div>
+    <div id="sb-pane-files" class="sb-pane" hidden>
+      <div class="ws-bar">
+        <select id="ws-select" class="ws-select" aria-label="选择工作区"></select>
+        <button id="ws-add-btn" type="button" class="btn btn-mini" title="添加工作区目录">＋</button>
+        <button id="ws-pin-cur-btn" type="button" class="btn btn-mini" title="将当前浏览目录设为工作区">钉住</button>
+        <button id="ws-remove-btn" type="button" class="btn btn-mini" title="移除当前工作区">－</button>
+      </div>
+      <div class="ws-toolbar">
+        <button id="ws-up-btn" type="button" class="btn btn-mini" title="上一级目录" aria-label="上一级目录">↑</button>
+        <button id="ws-refresh-btn" type="button" class="btn btn-mini" title="刷新目录" aria-label="刷新目录">↻</button>
+        <button id="ws-drives-btn" type="button" class="btn btn-mini" title="此电脑盘符" aria-label="此电脑">盘符</button>
+        <label class="ws-show-all-lbl"><input id="ws-show-all" type="checkbox"> <span>全部</span></label>
+      </div>
+      <div id="ws-cur-path" class="ws-cur-path path-mono"></div>
+      <div id="ws-path-bar" class="ws-path-bar" hidden>
+        <input id="ws-path-input" type="text" class="ws-path-input" placeholder="输入目录路径…" aria-label="目录路径">
+        <button id="ws-path-go" type="button" class="btn btn-mini">前往</button>
+      </div>
+      <div id="ws-tree" class="ws-tree"></div>
+    </div>
   </aside>
 
   <article id="content">
@@ -109,6 +142,7 @@
 
   <aside id="right-panel" hidden aria-label="伴读与批注侧栏">
     <div id="rp-resizer" class="rp-resizer" aria-hidden="true"></div>
+    <div id="rp-tabs" class="rp-tabs" role="tablist" aria-label="右侧面板视图" hidden></div>
     <div class="rp-head">
       <span id="rp-title" class="rp-title"></span>
       <div id="rp-actions" class="rp-actions"></div>
@@ -135,6 +169,7 @@
   <div class="wt-head">
     <span id="wt-word"></span>
     <span id="wt-phonetic"></span>
+    <button id="wt-save-vocab" type="button" class="btn btn-mini wt-vocab-btn" title="加入生词本" aria-pressed="false">+ 生词本</button>
     <button id="wt-speak" type="button" title="朗读单词">🔊</button>
     <button id="wt-close" type="button" title="关闭">×</button>
   </div>

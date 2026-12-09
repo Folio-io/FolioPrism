@@ -42,7 +42,13 @@ export const LS = {
   rightPanelWidth: 'media-reader/rightPanelWidth',
   annotations: 'media-reader/annotations',
   tabs: 'media-reader/tabs',
-  onboarded: 'media-reader/onboarded'
+  onboarded: 'media-reader/onboarded',
+  vocab: 'media-reader/vocab',
+  favorites: 'media-reader/favorites',
+  workspaces: 'media-reader/workspaces',
+  activeWorkspace: 'media-reader/activeWorkspace',
+  sidebarTab: 'media-reader/sidebarTab',
+  outlineListTab: 'media-reader/outlineListTab'
 };
 
 export const FONT_STEPS = [16, 17, 18, 20, 22];
