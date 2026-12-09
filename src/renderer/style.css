@@ -246,7 +246,7 @@ body.rp-resizing .rp-resizer { background: color-mix(in srgb, var(--accent) 28%,
 }
 
 #continue:empty { display: none; margin-bottom: 0; }
-#continue:not(:empty) + .toc-section {
+#continue:not(:empty) ~ .toc-section {
   padding-top: 12px;
   border-top: 1px solid var(--border-soft);
 }
@@ -1795,7 +1795,8 @@ body.trans-zh .bi-en.has-trans { display: none; }
 .fav-empty { padding: 12px 6px; font-size: 12px; color: var(--text-faint); line-height: 1.5; }
 
 #sb-pane-files { padding: 6px 8px; display: flex; flex-direction: column; gap: 6px; }
-#sb-pane-files[hidden], .favorites-list[hidden], #sb-pane-outline[hidden] { display: none; }
+#sb-pane-files[hidden], .favorites-list[hidden], #sb-pane-outline[hidden],
+.rp-tabs[hidden], .ws-path-bar[hidden] { display: none; }
 .ws-bar, .ws-toolbar, .ws-path-bar { display: flex; align-items: center; gap: 4px; }
 .ws-select, .ws-path-input {
   flex: 1;
