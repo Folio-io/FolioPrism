@@ -6,6 +6,7 @@
 **本地优先的多媒体文档阅读与双语伴读工作台。**
 
 ![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11-0078D4?style=flat-square)
+![Version](https://img.shields.io/badge/Version-1.12.0-blue?style=flat-square)
 ![Electron](https://img.shields.io/badge/Electron-44%2B-47848F?style=flat-square)
 ![Node.js](https://img.shields.io/badge/Node.js-20%2B%20(22%20LTS)-339933?style=flat-square)
 ![Architecture](https://img.shields.io/badge/Server-Zero--Dependency%20HTTP-orange?style=flat-square)
@@ -47,7 +48,7 @@
 - **Bilingual Reading & Smart Dictionary**
   - Sentence-level inline translation with a 3-state toggle (**Bilingual / Translation Only / Off**) persisted across files across **19 languages**.
   - **Translation Backends**: Out-of-the-box Bing Web Translate (default) and Google Translate (multi-endpoint failover), plus customizable **OpenAI-compatible APIs** (DeepSeek, GPT, local Ollama, etc.) tuned for academic papers.
-  - **2-Second Hover / Selection Lookup**: Uses `Intl.Segmenter` for accurate word boundaries (including CJK), querying Youdao Dictionary (with a phonetic transcription for EN→ZH) or falling back to your translation engine, with instant pronunciation.
+  - **2-Second Hover / Selection Lookup**: Uses `Intl.Segmenter` for accurate word boundaries (including CJK), querying Youdao Dictionary (with a phonetic transcription for EN→ZH) or falling back to your translation engine, with instant pronunciation. After a selection lookup the tip stays **locked**: hover over it to pause the 12-second auto-hide, a 300 ms grace period lets you move between words without flicker, text inside the tip can be selected and copied, and every entry has one-click pronunciation plus a **Save to Vocabulary** button.
 
 <p align="center"><img src="assets/original-vs-bilingual.png" alt="Original vs bilingual" width="920"></p>
 <p align="center"><img src="assets/hover-lookup.png" alt="Hover lookup" width="920"></p>
@@ -62,6 +63,8 @@
 - **Thoughtful Reading Experience**
   - **Non-Destructive Find (`Ctrl+F` / `F3`)**: Powered by the CSS Custom Highlight API (`CSS.highlights`), skipping translation blocks so layout, TTS highlights, and scroll state stay untouched.
   - **Continuity**: Proportional scroll position memory (up to 200 files), *Continue Reading* list, Light/Dark themes, adjustable font sizes, and reading-width toggle.
+  - **Unified Local State & Hot Reload**: Theme, font, tabs, scroll positions, bilingual mode, vocabulary, favorites and workspaces — 21 state keys — are transparently mirrored to `state.json` in the data directory, so the Electron window, Web mode and different ports no longer lose your setup. On window focus or tab switch a lightweight `mtime:size` fingerprint detects external edits and hot-reloads the open document without losing scroll position, bilingual mode or annotation anchors.
+  - **Portable Mode & Local Backups**: Set `FOLIOPRISM_PORTABLE_DIR` (or place a `portable.flag` at the repository root) to keep config, state, vocabulary, annotations and caches inside one folder. Daily auto-backups keep the latest five snapshots, with API-key ciphertext and machine-specific tool paths stripped.
   - **Clean Menu & Left-Sidebar Outline**: Desktop mode puts **Open File** (`Ctrl+O`) under the top **File** menu and reading font size / width / translation settings under the **View** menu (standalone Web mode provides compact top-bar **Open File** and **View** dropdown controls). The left sidebar focuses on *Continue Reading* and a collapsible document **Table of Contents**, removing full-disk folder tree navigation.
   - **Desktop Integration**: Single-instance window, drag-and-drop file opening, Windows *"Open with"* & Default Apps registration (without hijacking existing defaults), and CLI file arguments.
 
@@ -153,12 +156,15 @@ src/
   main/index.js     Electron main process: window lifecycle, menu, native dialogs, file associations
   preload/index.js  Minimal contextBridge IPC surface (window.readerNative)
   server/index.js   Zero-dependency HTTP server: file browsing, smart encoding, range streaming, auth
+  server/fingerprint.js  Path hashing, file sample hashes and mtime:size change fingerprints
   translator/index.js  Text/PDF translation, hover dictionary, Edge TTS, cache pruning, uv installer
   shared/formats.js Shared UMD format registry (extensions, dotfiles, extensionless names, dialog filters)
   shared/pdf_layout.js  UMD PDF page-layout reconstruction for the flow reader (PDF.js text items → ordered blocks)
   renderer/
     index.html      App shell & translation/TTS/find UI
     app.js          Renderers (Markdown/HTML/DOCX/XLSX/PDF/Media), bilingual engine, TTS, Lightbox
+    core/           Base layer (state, API helpers, DOM, sanitize, libs, state-sync bridge)
+    features/       Interaction layer (tabs, jump history, lookup, annotations, vocab, workspace, auto-reload, settings…)
     style.css       Light/dark themes & responsive reader styling
     vendor/         Local browser libraries generated by `npm run setup`
 scripts/
@@ -180,6 +186,8 @@ See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for the layering and dependen
 
 All runtime data is stored in the user's local AppData directory (keeping the app directory read-only safe):
 - `%LOCALAPPDATA%\folioprism\config.json` — Translation backend, languages, OpenAI settings, TTS voices/rate
+- `%LOCALAPPDATA%\folioprism\state.json` — UI state mirrored from `localStorage` (theme, tabs, scroll positions, bilingual mode, vocab, favorites, workspaces…)
+- `%LOCALAPPDATA%\folioprism\backups\` — Rotating daily backups of state, vocab, annotations and non-secret config (last 5 kept)
 - `%LOCALAPPDATA%\folioprism\text-cache.json` — Text & dictionary lookup cache (capped at 4,000 entries)
 - `%LOCALAPPDATA%\folioprism\cache\pdf\` — Translated PDF outputs (auto-pruned after 90 days / 2 GB)
 - `%LOCALAPPDATA%\folioprism\cache\tts\` — Synthesized MP3 cache (auto-pruned after 30 days / 500 MB)
@@ -238,7 +246,7 @@ Released under the [MIT License](LICENSE). You are free to use, modify, distribu
 - **双语精读与悬停查词**
   - **逐句双语对照**：支持 **19 种语言**，提供「双语 / 仅译文 / 关闭」三态一键切换，偏好跨文件自动记忆。
   - **多翻译引擎**：默认开箱即用 Bing 免费翻译（兼容国内网络）与 Google 翻译（多域名自动容灾互备）；支持配置 **OpenAI 兼容接口**（DeepSeek、GPT、本地 Ollama 等），内置面向学术论文的提示词优化。
-  - **悬停 / 划词 2 秒自动查词**：基于 `Intl.Segmenter` 实现中/日/英/泰等多语种分词，英译中优先调用有道词典（带音标与词性释义），并支持一键单词发音。
+  - **悬停 / 划词 2 秒自动查词**：基于 `Intl.Segmenter` 实现中/日/英/泰等多语种分词，英译中优先调用有道词典（带音标与词性释义），并支持一键单词发音。划词查词后浮层进入**锁定模式**：悬停其上可暂停 12 秒自动隐藏，词与词之间留 300 ms 宽限避免闪烁，浮层内文本可拖选复制，每条释义都带一键发音与「加入生词本」按钮。
 
 <p align="center"><img src="assets/original-vs-bilingual.png" alt="原文与双语对照" width="920"></p>
 <p align="center"><img src="assets/hover-lookup.png" alt="悬停查词" width="920"></p>
@@ -253,6 +261,8 @@ Released under the [MIT License](LICENSE). You are free to use, modify, distribu
 - **沉浸式阅读辅助**
   - **无损文档内查找（`Ctrl+F` / `F3`）**：基于 `CSS Custom Highlight API`（`CSS.highlights`）实现，不修改 DOM 结构，不破坏双语排版与朗读高亮，自动跳过译文块。
   - **阅读连续性**：按滚动比例记忆每篇文档的阅读位置（最多 200 篇，并在首屏图片加载沉降后精准恢复）、*继续阅读* 列表、明暗主题切换、字号与阅读宽度调节。
+  - **统一本地状态与热重载**：主题、字号、标签页、滚动位置、双语模式、生词本、收藏夹与工作区等 21 个状态键透明镜像到数据目录的 `state.json`，Electron 窗口、Web 模式与不同端口之间切换不再丢失状态。窗口重新聚焦或切换标签时，按 `mtime:size` 指纹探测磁盘外部修改并自动无感重载，保留滚动位置、双语模式与批注锚点。
+  - **便携模式与本地备份**：设置 `FOLIOPRISM_PORTABLE_DIR`（或在仓库根放置 `portable.flag`）即可把配置、状态、生词本、批注与缓存收进同一目录；每日自动备份保留最近 5 份，导出时自动剥离 API Key 密文与本机工具路径。
   - **简洁菜单与左侧目录栏**：桌面端将**打开文件**（`Ctrl+O`）整合进顶部菜单栏「文件」，将**字号调节（A+ / A-）、阅读宽度、翻译设置**整合进「视图」菜单（纯浏览器 Web 模式在顶栏提供「打开文件」与「视图 ▾」下拉菜单，并支持 `File API` 本地预览）。左侧边栏保留**继续阅读**与可收起/展开的**文档目录**，不再展示全盘文件夹树。
   - **桌面与 Web 双栖**：支持单实例运行、拖放文件打开、Windows「打开方式 / 默认应用列表 / 命令行传参」直接打开（安装包可选注册 `HKCU` 文件关联而不强行篡改现有默认程序）。
 
@@ -344,12 +354,15 @@ src/
   main/index.js     Electron 主进程：窗口管理、菜单、原生文件/文件夹对话框、文件关联
   preload/index.js  contextBridge 暴露的最小 IPC 接口（window.readerNative）
   server/index.js   零依赖本地 HTTP 服务：目录浏览、编码识别、Range 流媒体、鉴权与安全边界
+  server/fingerprint.js  路径哈希、文件头尾采样哈希与 mtime:size 变更指纹
   translator/index.js  文本/PDF 翻译、悬停查词、Edge TTS 合成、缓存清理、uv 一键安装
   shared/formats.js 前后端共享的统一格式注册表（UMD）
   shared/pdf_layout.js  流式阅读的 PDF 版面重建（PDF.js 文本项 → 按阅读顺序的段落块）
   renderer/
     index.html      前端骨架与翻译/朗读/查找面板
     app.js          多格式渲染、双语引擎、TTS 控制、灯箱与阅读辅助逻辑
+    core/           底座层（状态、API、DOM、消毒、库加载、状态同步桥）
+    features/       交互层（标签页、跳转历史、查词、批注、生词本、工作区、热重载、设置…）
     style.css       明暗主题与排版样式
     vendor/         由 `npm run setup` 生成的本地浏览器依赖
 scripts/
@@ -371,6 +384,8 @@ build/              应用图标（icon.ico）
 
 配置与缓存均写入用户本地目录，不污染程序安装目录：
 - `%LOCALAPPDATA%\folioprism\config.json`：翻译服务、语言、OpenAI 接口、TTS 音色与语速设置
+- `%LOCALAPPDATA%\folioprism\state.json`：由 `localStorage` 镜像的界面状态（主题、标签页、滚动位置、双语模式、生词本、收藏夹、工作区等）
+- `%LOCALAPPDATA%\folioprism\backups\`：按日轮转的本地状态、生词本、批注与非敏感配置备份（保留最近 5 份）
 - `%LOCALAPPDATA%\folioprism\text-cache.json`：文本翻译与查词缓存（上限 4,000 条）
 - `%LOCALAPPDATA%\folioprism\cache\pdf\`：PDF 翻译输出缓存（90 天 / 2 GB 自动淘汰）
 - `%LOCALAPPDATA%\folioprism\cache\tts\`：TTS 合成音频缓存（30 天 / 500 MB 自动淘汰）

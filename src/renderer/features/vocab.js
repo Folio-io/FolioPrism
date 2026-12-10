@@ -62,13 +62,22 @@ function normalizeEntry(raw) {
   const sourceFile = typeof raw.sourceFile === 'string' && !raw.sourceFile.includes('\0') ? raw.sourceFile.slice(0, 1024) : '';
   const sourceName = String(raw.sourceName || (sourceFile ? baseName(sourceFile) : '') || '').trim().slice(0, 256);
   const sourceDir = typeof raw.sourceDir === 'string' && !raw.sourceDir.includes('\0') ? raw.sourceDir.slice(0, 1024) : '';
+  // 服务端补全的文件采样哈希与工作区相对路径必须原样往返，
+  // 否则每次整表保存都会丢掉哈希，文件移动/改名后无法自愈来源路径。
+  const sourceSampleHash = typeof raw.sourceSampleHash === 'string' && /^[0-9a-f]{64}$/i.test(raw.sourceSampleHash.trim())
+    ? raw.sourceSampleHash.trim().toLowerCase()
+    : '';
+  const sourceRelPath = typeof raw.sourceRelPath === 'string' && !raw.sourceRelPath.includes('\0')
+    ? raw.sourceRelPath.slice(0, 1024)
+    : '';
   const idRaw = typeof raw.id === 'string' ? raw.id.trim().slice(0, 100) : '';
   const id = idRaw && !UNSAFE_IDS.has(idRaw) ? idRaw : ('vocab-' + now + '-' + Math.random().toString(36).slice(2, 7));
   return {
     id, word, normalizedWord: key,
     phonetic: String(raw.phonetic == null ? '' : raw.phonetic).trim().slice(0, 120),
     meanings: sanitizeMeanings(raw.meanings), context: clampContext(raw.context || '', MAX_CONTEXT_LEN),
-    sourceFile, sourceName, sourceDir, mastered: Boolean(raw.mastered), lookupCount, createdAt, updatedAt,
+    sourceFile, sourceName, sourceDir, sourceSampleHash, sourceRelPath,
+    mastered: Boolean(raw.mastered), lookupCount, createdAt, updatedAt,
   };
 }
 

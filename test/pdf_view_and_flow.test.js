@@ -45,6 +45,8 @@ test('body.pdf-view toggles on PDF open and clears on non-PDF open; stepFont & s
 
 test('clicking 重新翻译 after PDF translation sends force=true and busts iframe version', async () => {
   const { sandbox, content, postCalls } = createPdfDomHarness({ cachedOnFirst: true });
+  // 打开文件时 app.js 还会发 /api/vocab/relocate 做生词路径自愈；这里只统计 PDF 翻译请求。
+  const translateCalls = () => postCalls.filter((c) => c.pathname === '/api/pdf-translate');
   await new Promise((r) => setTimeout(r, 30));
 
   await sandbox.__reader.openFile('D:\\papers\\paper.pdf');
@@ -54,9 +56,9 @@ test('clicking 重新翻译 after PDF translation sends force=true and busts ifr
   // 首次点击「双语翻译」：force 应为 false，命中缓存后按钮变为「重新翻译」
   transBtn.click();
   await new Promise((r) => setTimeout(r, 30));
-  assert.equal(postCalls.length, 1);
-  assert.equal(postCalls[0].pathname, '/api/pdf-translate');
-  assert.equal(postCalls[0].body.force, false);
+  assert.equal(translateCalls().length, 1);
+  assert.equal(translateCalls()[0].pathname, '/api/pdf-translate');
+  assert.equal(translateCalls()[0].body.force, false);
   assert.equal(transBtn.textContent, '重新翻译');
 
   const dualBefore = content.querySelector('.pdf-frame[data-frame="dual"]');
@@ -65,9 +67,9 @@ test('clicking 重新翻译 after PDF translation sends force=true and busts ifr
   // 再次点击「重新翻译」：必须传 force: true 并刷新译文 iframe URL
   transBtn.click();
   await new Promise((r) => setTimeout(r, 40));
-  assert.equal(postCalls.length, 2);
-  assert.equal(postCalls[1].pathname, '/api/pdf-translate');
-  assert.equal(postCalls[1].body.force, true);
+  assert.equal(translateCalls().length, 2);
+  assert.equal(translateCalls()[1].pathname, '/api/pdf-translate');
+  assert.equal(translateCalls()[1].body.force, true);
 
   const dualAfter = content.querySelector('.pdf-frame[data-frame="dual"]');
   assert.ok(dualAfter && dualAfter.src.includes('_t='), 're-translated dual iframe must carry cache-busting _t param');

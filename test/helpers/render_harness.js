@@ -369,14 +369,31 @@ function createDomHarness(opts) {
       if (idx >= 0) this.parentNode.childNodes.splice(idx, 1);
       this.parentNode = null;
     }
-    addEventListener(ev, fn) {
-      (this.listeners[ev] = this.listeners[ev] || []).push(fn);
+    addEventListener(ev, fn, opts) {
+      if (typeof fn !== 'function') return;
+      const capture = typeof opts === 'boolean' ? opts : Boolean(opts && opts.capture);
+      const once = Boolean(opts && typeof opts === 'object' && opts.once);
+      (this.listeners[ev] = this.listeners[ev] || []).push({ fn, capture, once });
+    }
+    removeEventListener(ev, fn, opts) {
+      const capture = typeof opts === 'boolean' ? opts : Boolean(opts && opts.capture);
+      const list = this.listeners[ev];
+      if (!list) return;
+      this.listeners[ev] = list.filter((item) => item.fn !== fn || item.capture !== capture);
+    }
+    contains(other) {
+      let cur = other || null;
+      while (cur) {
+        if (cur === this) return true;
+        cur = cur.parentNode;
+      }
+      return false;
     }
     dispatchEvent(ev) {
-      (this.listeners[ev.type] || []).forEach((fn) => fn(ev));
+      return dispatchElementEvent(this, ev);
     }
     click() {
-      this.dispatchEvent({ type: 'click', preventDefault() {}, stopPropagation() {} });
+      this.dispatchEvent({ type: 'click', target: this, preventDefault() {}, stopPropagation() {} });
     }
     focus() {}
     select() {}
@@ -596,17 +613,54 @@ function createDomHarness(opts) {
     'find-prev': new MockElement('BUTTON', 'find-prev'),
     'find-next': new MockElement('BUTTON', 'find-next'),
     'find-close': new MockElement('BUTTON', 'find-close'),
-    'word-tip': new MockElement('DIV', 'word-tip'),
-    'wt-word': new MockElement('SPAN', 'wt-word'),
-    'wt-phonetic': new MockElement('SPAN', 'wt-phonetic'),
-    'wt-defs': new MockElement('DIV', 'wt-defs'),
-    'wt-foot': new MockElement('DIV', 'wt-foot'),
-    'wt-close': new MockElement('BUTTON', 'wt-close'),
-    'wt-speak': new MockElement('BUTTON', 'wt-speak'),
+    'word-tip': null,
+    'wt-word': null,
+    'wt-phonetic': null,
+    'wt-save-vocab': null,
+    'wt-speak': null,
+    'wt-close': null,
+    'wt-defs': null,
+    'wt-foot': null,
     'btn-right-panel': new MockElement('BUTTON', 'btn-right-panel'),
+    'btn-vocab-panel': new MockElement('BUTTON', 'btn-vocab-panel'),
     'btn-nav-back': new MockElement('BUTTON', 'btn-nav-back'),
     'btn-nav-forward': new MockElement('BUTTON', 'btn-nav-forward'),
   };
+  const wordTip = new MockElement('DIV', 'word-tip');
+  wordTip.hidden = true;
+  const wtHead = new MockElement('DIV');
+  wtHead.className = 'wt-head';
+  const wtWord = new MockElement('SPAN', 'wt-word');
+  const wtPhonetic = new MockElement('SPAN', 'wt-phonetic');
+  const wtSaveVocab = new MockElement('BUTTON', 'wt-save-vocab');
+  wtSaveVocab.type = 'button';
+  wtSaveVocab.className = 'btn btn-mini wt-vocab-btn';
+  wtSaveVocab.textContent = '+ 生词本';
+  wtSaveVocab.setAttribute('aria-pressed', 'false');
+  const wtSpeak = new MockElement('BUTTON', 'wt-speak');
+  wtSpeak.type = 'button';
+  const wtClose = new MockElement('BUTTON', 'wt-close');
+  wtClose.type = 'button';
+  wtHead.appendChild(wtWord);
+  wtHead.appendChild(wtPhonetic);
+  wtHead.appendChild(wtSaveVocab);
+  wtHead.appendChild(wtSpeak);
+  wtHead.appendChild(wtClose);
+  const wtDefs = new MockElement('DIV', 'wt-defs');
+  wtDefs.className = 'wt-defs';
+  const wtFoot = new MockElement('DIV', 'wt-foot');
+  wtFoot.className = 'wt-foot';
+  wordTip.appendChild(wtHead);
+  wordTip.appendChild(wtDefs);
+  wordTip.appendChild(wtFoot);
+  fixedIds['word-tip'] = wordTip;
+  fixedIds['wt-word'] = wtWord;
+  fixedIds['wt-phonetic'] = wtPhonetic;
+  fixedIds['wt-save-vocab'] = wtSaveVocab;
+  fixedIds['wt-speak'] = wtSpeak;
+  fixedIds['wt-close'] = wtClose;
+  fixedIds['wt-defs'] = wtDefs;
+  fixedIds['wt-foot'] = wtFoot;
   fixedIds['btn-bilingual'].textContent = '双语';
   fixedIds['btn-right-panel'].hidden = true;
   fixedIds['btn-nav-back'].disabled = true;
@@ -632,11 +686,11 @@ function createDomHarness(opts) {
   fixedIds['onboarding-bar'] = onboardingBar;
   fixedIds['tts-bar'].hidden = true;
   fixedIds['find-bar'].hidden = true;
-  fixedIds['word-tip'].hidden = true;
   const rightPanel = new MockElement('ASIDE', 'right-panel');
   rightPanel.hidden = true;
   rightPanel.innerHTML =
     '<div id="rp-resizer" class="rp-resizer"></div>' +
+    '<div id="rp-tabs" class="rp-tabs" hidden></div>' +
     '<div class="rp-head"><span id="rp-title" class="rp-title"></span><div id="rp-actions" class="rp-actions"></div><button id="rp-close" type="button">×</button></div>' +
     '<div id="rp-body" class="rp-body"></div>';
   fixedIds['right-panel'] = rightPanel;
@@ -680,7 +734,9 @@ function createDomHarness(opts) {
   });
   lightbox.appendChild(new MockElement('IMG', 'lb-img'));
   fixedIds.lightbox = lightbox;
-  Object.values(fixedIds).forEach((el) => body.appendChild(el));
+  Object.values(fixedIds).forEach((el) => {
+    if (el && !el.parentNode) body.appendChild(el);
+  });
 
   const fallbackBySelector = new Map();
   function queryInDoc(selList) {
@@ -736,9 +792,17 @@ function createDomHarness(opts) {
   const translateMap = o.translateMap || {};
   const dictMap = o.dictMap || {};
   const appConfig = Object.assign({ sourceLang: 'auto', targetLang: 'zh-CN', tts: {} }, o.config || {});
-  const sandboxSetTimeout = o.fastTimers
-    ? (fn, ms, ...args) => setTimeout(fn, ms >= 2000 ? 15 : ms, ...args)
-    : setTimeout;
+  const timersOpt = o.timers && typeof o.timers === 'object' ? o.timers : null;
+  const sandboxSetTimeout = timersOpt && typeof timersOpt.setTimeout === 'function'
+    ? timersOpt.setTimeout
+    : (o.fastTimers ? (fn, ms, ...args) => setTimeout(fn, ms >= 2000 ? 15 : ms, ...args) : setTimeout);
+  const sandboxClearTimeout = timersOpt && typeof timersOpt.clearTimeout === 'function'
+    ? timersOpt.clearTimeout
+    : clearTimeout;
+  const nowFn = timersOpt && typeof timersOpt.now === 'function' ? timersOpt.now : null;
+  const sandboxRaf = timersOpt && typeof timersOpt.requestAnimationFrame === 'function'
+    ? timersOpt.requestAnimationFrame
+    : (fn) => sandboxSetTimeout(fn, 0);
 
   class FakeAudio {
     constructor(src) {
@@ -759,24 +823,107 @@ function createDomHarness(opts) {
     }
   }
 
+  const NON_BUBBLING_EVENTS = new Set([
+    'scroll', 'mouseenter', 'mouseleave', 'focus', 'blur', 'load', 'error', 'loadedmetadata', 'timeupdate', 'pause', 'ended',
+  ]);
   const docListeners = new Map();
   const winListeners = new Map();
-  const addListenerMap = (map, type, fn) => {
+  const addListenerMap = (map, type, fn, opts) => {
+    if (typeof fn !== 'function') return;
+    const capture = typeof opts === 'boolean' ? opts : Boolean(opts && opts.capture);
+    const once = Boolean(opts && typeof opts === 'object' && opts.once);
     if (!map.has(type)) map.set(type, []);
-    map.get(type).push(fn);
+    map.get(type).push({ fn, capture, once });
+  };
+  const removeListenerMap = (map, type, fn, opts) => {
+    const capture = typeof opts === 'boolean' ? opts : Boolean(opts && opts.capture);
+    const list = map.get(type);
+    if (!list) return;
+    map.set(type, list.filter((item) => item.fn !== fn || item.capture !== capture));
+  };
+  const invokeListenerList = (list, targetOwner, evType, e, phaseFilter) => {
+    if (!list || !list.length) return;
+    for (const item of list.slice()) {
+      if (phaseFilter === 'capture' && !item.capture) continue;
+      if (phaseFilter === 'bubble' && item.capture) continue;
+      if (item.once) {
+        const idx = list.indexOf(item);
+        if (idx >= 0) list.splice(idx, 1);
+      }
+      e.currentTarget = targetOwner;
+      item.fn(e);
+    }
   };
   const dispatchListenerMap = (map, type, ev) => {
     const list = map.get(type) || [];
-    const e = Object.assign({ type, defaultPrevented: false, preventDefault() { this.defaultPrevented = true; }, stopPropagation() {} }, ev || {});
-    for (const fn of list.slice()) fn(e);
+    const origPrevent = ev && ev.preventDefault;
+    const origStop = ev && ev.stopPropagation;
+    const e = Object.assign({ type, defaultPrevented: false }, ev || {});
+    e.preventDefault = () => {
+      e.defaultPrevented = true;
+      if (typeof origPrevent === 'function') origPrevent.call(e);
+    };
+    e.stopPropagation = () => {
+      e._stopped = true;
+      if (typeof origStop === 'function') origStop.call(e);
+    };
+    invokeListenerList(list, null, type, e, null);
     return e;
   };
+  function dispatchElementEvent(targetEl, ev) {
+    const evType = ev && ev.type;
+    if (!evType) return ev;
+    const origPrevent = ev.preventDefault;
+    const origStop = ev.stopPropagation;
+    const e = Object.assign(
+      {
+        type: evType,
+        target: (ev && ev.target) || targetEl,
+        defaultPrevented: false,
+        bubbles: !NON_BUBBLING_EVENTS.has(evType),
+      },
+      ev || {}
+    );
+    e.preventDefault = () => {
+      e.defaultPrevented = true;
+      if (typeof origPrevent === 'function') origPrevent.call(e);
+    };
+    e.stopPropagation = () => {
+      e._stopped = true;
+      if (typeof origStop === 'function') origStop.call(e);
+    };
+    const chain = [];
+    let cur = targetEl;
+    while (cur) {
+      chain.push(cur);
+      cur = cur.parentNode;
+    }
+    const connectedToDoc = chain[chain.length - 1] === rootDoc;
+    if (connectedToDoc) {
+      invokeListenerList(docListeners.get(evType), sandbox.document, evType, e, 'capture');
+    }
+    for (let i = chain.length - 1; i >= 1 && !e._stopped; i--) {
+      invokeListenerList(chain[i].listeners[evType], chain[i], evType, e, 'capture');
+    }
+    if (!e._stopped) {
+      invokeListenerList(targetEl.listeners[evType], targetEl, evType, e, null);
+    }
+    if (e.bubbles && !e._stopped) {
+      for (let i = 1; i < chain.length && !e._stopped; i++) {
+        invokeListenerList(chain[i].listeners[evType], chain[i], evType, e, 'bubble');
+      }
+      if (connectedToDoc && !e._stopped) {
+        invokeListenerList(docListeners.get(evType), sandbox.document, evType, e, 'bubble');
+      }
+    }
+    return e;
+  }
 
   const sandbox = {
     console,
     setTimeout: sandboxSetTimeout,
-    clearTimeout,
-    requestAnimationFrame: (fn) => setTimeout(fn, 0),
+    clearTimeout: sandboxClearTimeout,
+    requestAnimationFrame: sandboxRaf,
     URL: MockURL,
     TextDecoder,
     Uint8Array,
@@ -801,7 +948,7 @@ function createDomHarness(opts) {
     Highlight: class MockHighlight {
       constructor(...ranges) { this.ranges = ranges; }
     },
-    performance: { now: () => Date.now() },
+    performance: { now: () => (nowFn ? nowFn() : Date.now()) },
     localStorage: {
       _m: new Map(),
       getItem(k) { return this._m.has(k) ? this._m.get(k) : null; },
@@ -859,7 +1006,8 @@ function createDomHarness(opts) {
       },
       caretRangeFromPoint: o.caretRangeFromPoint || null,
       activeElement: null,
-      addEventListener: (type, fn) => addListenerMap(docListeners, type, fn),
+      addEventListener: (type, fn, opts) => addListenerMap(docListeners, type, fn, opts),
+      removeEventListener: (type, fn, opts) => removeListenerMap(docListeners, type, fn, opts),
       dispatchEvent: (ev) => dispatchListenerMap(docListeners, ev && ev.type, ev),
     },
     fetch: async (url, init) => {
@@ -1016,11 +1164,23 @@ function createDomHarness(opts) {
     vm.runInNewContext(xlsxCode, sandbox, { filename: xlsxPath });
   }
 
+  if (nowFn) {
+    sandbox.Date = class MockDate extends Date {
+      constructor(...args) {
+        if (args.length === 0) super(nowFn());
+        else super(...args);
+      }
+      static now() {
+        return nowFn();
+      }
+    };
+  }
   sandbox.window = sandbox;
   sandbox.innerWidth = 1280;
   sandbox.innerHeight = 800;
   sandbox.scrollY = 0;
-  sandbox.window.addEventListener = (type, fn) => addListenerMap(winListeners, type, fn);
+  sandbox.window.addEventListener = (type, fn, opts) => addListenerMap(winListeners, type, fn, opts);
+  sandbox.window.removeEventListener = (type, fn, opts) => removeListenerMap(winListeners, type, fn, opts);
   sandbox.window.dispatchEvent = (ev) => dispatchListenerMap(winListeners, ev && ev.type, ev);
   sandbox.window.scrollTo = () => {};
 
@@ -1034,9 +1194,18 @@ function createDomHarness(opts) {
     toc: fixedIds.toc,
     toastBox: fixedIds.toast,
     lightbox: fixedIds.lightbox,
+    wordTip: fixedIds['word-tip'],
+    wtWord: fixedIds['wt-word'],
+    wtPhonetic: fixedIds['wt-phonetic'],
+    wtSaveVocab: fixedIds['wt-save-vocab'],
+    wtSpeak: fixedIds['wt-speak'],
+    wtClose: fixedIds['wt-close'],
+    wtDefs: fixedIds['wt-defs'],
+    wtFoot: fixedIds['wt-foot'],
     btnBilingual: fixedIds['btn-bilingual'],
     btnRead: fixedIds['btn-read'],
     btnRightPanel: fixedIds['btn-right-panel'],
+    btnVocabPanel: fixedIds['btn-vocab-panel'],
     rightPanel: fixedIds['right-panel'],
     selectionBar: fixedIds['selection-bar'],
     annoCard: fixedIds['anno-card'],

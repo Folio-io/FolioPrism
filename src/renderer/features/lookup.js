@@ -5,13 +5,33 @@
 import { $, baseName, dirOf } from '../core/dom.js';
 import { state, actions } from '../core/state.js';
 import { api } from '../core/api.js';
-import { DOM_NON_PROSE_BASE } from '../renderers/prose.js';
+import { DOM_NON_PROSE_BASE, DOM_UI_CHROME_SELECTOR } from '../renderers/prose.js';
 
 const CONTEXT_BLOCK_SEL = 'p, li, td, th, blockquote, figcaption, h1, h2, h3, h4, .pdf-flow-src-text, .bi-en, .trans-src-text, div';
 const CONTEXT_SKIP_CLS = ['tts-block-btn', 'bi-zh', 'trans-block', 'pdf-block-trans-btn'];
 const SENT_BOUNDARY_RE = /[.!?。！？;；\n]/;
+const HOVER_DELAY_MS = 2000;
+const GRACE_DELAY_MS = 300;
+const KEEPALIVE_MS = 12000;
 
-export const wordTip = { timer: null, hideTimer: null, current: '', context: '', seq: 0, data: null };
+export const wordTip = {
+  timer: null,
+  hideTimer: null,
+  graceTimer: null,
+  current: '',
+  pendingWord: '',
+  shownWord: '',
+  context: '',
+  seq: 0,
+  data: null,
+  locked: false,
+  pendingLocked: false,
+  pointerInTip: false,
+  draggingInTip: false,
+  hideRemainingMs: KEEPALIVE_MS,
+  hideDeadline: 0,
+  graceCandidate: null,
+};
 
 function byId(id) {
   if (typeof document === 'undefined') return null;
@@ -19,8 +39,67 @@ function byId(id) {
   const el = $('#' + id);
   return el && el.id === id ? el : null;
 }
-function clearPendingHover() { clearTimeout(wordTip.timer); wordTip.timer = null; wordTip.current = ''; }
-function resetHideTimer() { clearTimeout(wordTip.hideTimer); wordTip.hideTimer = setTimeout(hideWordTip, 12000); }
+function getTipEl() {
+  return byId('word-tip') || $('#word-tip');
+}
+function asElement(node) {
+  if (!node) return null;
+  return node.nodeType === 1 ? node : (node.parentElement || null);
+}
+function clearPendingHover() {
+  clearTimeout(wordTip.timer);
+  wordTip.timer = null;
+  wordTip.pendingWord = '';
+  wordTip.pendingLocked = false;
+  wordTip.current = wordTip.shownWord || '';
+}
+function clearGraceTimer() {
+  clearTimeout(wordTip.graceTimer);
+  wordTip.graceTimer = null;
+  wordTip.graceCandidate = null;
+}
+function clearHideTimer() {
+  clearTimeout(wordTip.hideTimer);
+  wordTip.hideTimer = null;
+  wordTip.hideDeadline = 0;
+}
+function pauseHideTimer() {
+  if (wordTip.hideTimer) {
+    if (wordTip.hideDeadline > 0) {
+      wordTip.hideRemainingMs = Math.max(0, wordTip.hideDeadline - Date.now());
+    }
+    clearTimeout(wordTip.hideTimer);
+    wordTip.hideTimer = null;
+  }
+  wordTip.hideDeadline = 0;
+}
+function resumeHideTimer() {
+  clearHideTimer();
+  const tip = getTipEl();
+  if (!tip || tip.hidden || wordTip.locked || wordTip.pointerInTip || wordTip.draggingInTip) return;
+  if (wordTip.hideRemainingMs <= 0) {
+    hideWordTip();
+    return;
+  }
+  const wait = wordTip.hideRemainingMs;
+  wordTip.hideDeadline = Date.now() + wait;
+  wordTip.hideTimer = setTimeout(() => {
+    wordTip.hideTimer = null;
+    wordTip.hideDeadline = 0;
+    hideWordTip();
+  }, wait);
+}
+export function resetWordTipKeepalive() {
+  wordTip.hideRemainingMs = KEEPALIVE_MS;
+  clearHideTimer();
+  const tip = getTipEl();
+  if (tip && !tip.hidden && !wordTip.locked && !wordTip.pointerInTip && !wordTip.draggingInTip) {
+    resumeHideTimer();
+  }
+}
+export function isWordTipDragging() {
+  return Boolean(wordTip.draggingInTip);
+}
 
 function findContextBlock(node) {
   const el = node && node.nodeType === 3 ? node.parentElement : (node && node.nodeType === 1 ? node : null);
@@ -128,11 +207,21 @@ function contextFromSelection() {
 }
 
 export function hideWordTip() {
-  clearPendingHover();
-  clearTimeout(wordTip.hideTimer);
-  wordTip.hideTimer = null;
+  clearTimeout(wordTip.timer);
+  wordTip.timer = null;
+  clearHideTimer();
+  clearGraceTimer();
+  wordTip.pendingWord = '';
+  wordTip.shownWord = '';
+  wordTip.current = '';
+  wordTip.context = '';
+  wordTip.locked = false;
+  wordTip.pendingLocked = false;
+  wordTip.pointerInTip = false;
+  wordTip.draggingInTip = false;
+  wordTip.hideRemainingMs = KEEPALIVE_MS;
   wordTip.seq++;
-  const tip = $('#word-tip');
+  const tip = getTipEl();
   if (tip) tip.hidden = true;
 }
 
@@ -153,7 +242,7 @@ export function wordAtPoint(x, y) {
   if (!range || !range.startContainer || range.startContainer.nodeType !== 3) return null;
   const node = range.startContainer;
   const el = node.parentElement;
-  if (!el || !el.closest('#content') || el.closest('code') || el.closest(DOM_NON_PROSE_BASE)) return null;
+  if (!el || el.closest('#word-tip') || !el.closest('#content') || el.closest('code') || el.closest(DOM_NON_PROSE_BASE)) return null;
   if (el.closest('.pdf-wrap') && !el.closest('.pdf-flow-src-text, .bi-en')) return null;
 
   const text = node.nodeValue || '';
@@ -188,14 +277,22 @@ export function wordAtPoint(x, y) {
   return { word, rect, context: extractSentenceContext(node, start, end) };
 }
 
-function showWordTip(data, rect) {
-  const tip = $('#word-tip');
+function showWordTip(data, rect, opts) {
+  const tip = getTipEl();
+  clearGraceTimer();
+  clearTimeout(wordTip.timer);
+  wordTip.timer = null;
+  wordTip.locked = Boolean(opts && opts.locked);
+  wordTip.pendingLocked = false;
   wordTip.data = data;
-  $('#wt-word').textContent = data.word || '';
-  $('#wt-phonetic').textContent = data.phonetic ? '/' + data.phonetic + '/' : '';
+  wordTip.shownWord = (opts && opts.queryWord) || (data && data.word) || wordTip.current || '';
+  wordTip.current = wordTip.shownWord;
+  wordTip.pendingWord = '';
+  $('#wt-word').textContent = (data && data.word) || '';
+  $('#wt-phonetic').textContent = data && data.phonetic ? '/' + data.phonetic + '/' : '';
   const defs = $('#wt-defs');
   defs.innerHTML = '';
-  const meanings = (data.meanings || []).filter(Boolean);
+  const meanings = (data && Array.isArray(data.meanings) ? data.meanings : []).filter(Boolean);
   for (const m of meanings.length ? meanings : ['没有查到释义']) {
     const d = document.createElement('div');
     d.className = meanings.length ? 'wt-def' : 'wt-loading';
@@ -211,6 +308,7 @@ function showWordTip(data, rect) {
   tip.hidden = false;
   if (typeof actions.notifyOnboardingStep === 'function') actions.notifyOnboardingStep('lookup');
   requestAnimationFrame(() => {
+    if (tip.hidden) return;
     const w = tip.offsetWidth, h = tip.offsetHeight;
     const left = Math.max(8, Math.min(rect.left + rect.width / 2 - w / 2, window.innerWidth - w - 8));
     let top = rect.bottom + 8;
@@ -218,73 +316,206 @@ function showWordTip(data, rect) {
     tip.style.left = left + 'px';
     tip.style.top = top + 'px';
   });
-  resetHideTimer();
+  wordTip.hideRemainingMs = KEEPALIVE_MS;
+  clearHideTimer();
+  if (!wordTip.locked && !wordTip.pointerInTip && !wordTip.draggingInTip) {
+    resumeHideTimer();
+  }
 }
 
-async function lookupWord(text, rect, seq, context) {
+async function lookupWord(text, rect, seq, context, opts) {
   try {
     const dir = state.isWebLocalFile ? '' : dirOf(state.currentFile || '');
     const data = await api('/api/dict', dir ? { word: text, dir } : { word: text });
     if (seq !== wordTip.seq) return;
     wordTip.context = typeof context === 'string' ? context : '';
-    showWordTip(data, rect);
-  } catch (_) { if (seq === wordTip.seq) hideWordTip(); }
+    showWordTip(data, rect, { locked: Boolean(opts && opts.locked), queryWord: text });
+  } catch (_) {
+    if (seq === wordTip.seq) hideWordTip();
+  }
 }
 
 export function lookupTextAtRect(text, rect, context) {
   const q = String(text || '').replace(/\s+/g, ' ').trim();
   if (!q) return;
-  clearTimeout(wordTip.timer); wordTip.timer = null;
+  clearTimeout(wordTip.timer);
+  wordTip.timer = null;
+  clearHideTimer();
+  clearGraceTimer();
+  wordTip.locked = true;
+  wordTip.pendingLocked = true;
+  wordTip.pendingWord = q;
   wordTip.current = q;
   const ctx = typeof context === 'string' ? context : contextFromSelection();
   wordTip.context = ctx;
   const seq = ++wordTip.seq;
   const r = rect && typeof rect.left === 'number'
-    ? rect : { left: window.innerWidth / 2 - 40, right: window.innerWidth / 2 + 40, top: 80, bottom: 100, width: 80, height: 20 };
-  lookupWord(q, r, seq, ctx);
+    ? rect
+    : { left: window.innerWidth / 2 - 40, right: window.innerWidth / 2 + 40, top: 80, bottom: 100, width: 80, height: 20 };
+  lookupWord(q, r, seq, ctx, { locked: true });
 }
 
-function scheduleWord(text, rect, context) {
-  if (!text || state.selectionBarOpen || (wordTip.current === text && wordTip.timer)) return;
+function scheduleWord(text, rect, context, opts) {
+  const locked = Boolean(opts && opts.locked);
+  if (!text || state.selectionBarOpen) return;
+  if (!locked && wordTip.pendingWord === text && wordTip.timer && !wordTip.pendingLocked) return;
+  if (locked && wordTip.pendingLocked && wordTip.pendingWord === text && wordTip.timer) return;
   clearTimeout(wordTip.timer);
+  wordTip.timer = null;
+  wordTip.pendingLocked = locked;
+  wordTip.pendingWord = text;
   wordTip.current = text;
   wordTip.context = typeof context === 'string' ? context : '';
   const seq = ++wordTip.seq;
   wordTip.timer = setTimeout(() => {
     wordTip.timer = null;
-    if (!state.selectionBarOpen) lookupWord(text, rect, seq, wordTip.context);
-  }, 2000);
+    if (state.selectionBarOpen) {
+      wordTip.pendingLocked = false;
+      wordTip.pendingWord = '';
+      wordTip.current = wordTip.shownWord || '';
+      return;
+    }
+    lookupWord(text, rect, seq, wordTip.context, { locked });
+  }, HOVER_DELAY_MS);
+}
+
+function isValidContentSelectionNode(node, contentEl) {
+  const el = asElement(node);
+  if (!el || !contentEl || typeof el.closest !== 'function') return false;
+  if (el !== contentEl && el.closest('#content') !== contentEl) return false;
+  if (el.closest('#word-tip') || el.closest(DOM_UI_CHROME_SELECTOR)) return false;
+  return true;
+}
+
+function finishTipDrag() {
+  if (!wordTip.draggingInTip) return;
+  wordTip.draggingInTip = false;
+  const tip = getTipEl();
+  if (tip && !tip.hidden && !wordTip.locked && !wordTip.pointerInTip) {
+    resumeHideTimer();
+  }
+}
+
+function onGraceExpire() {
+  wordTip.graceTimer = null;
+  const cand = wordTip.graceCandidate;
+  wordTip.graceCandidate = null;
+  const tip = getTipEl();
+  if (!tip || tip.hidden || wordTip.locked || wordTip.pointerInTip || wordTip.draggingInTip) return;
+  hideWordTip();
+  if (cand && cand.word && !state.selectionBarOpen) {
+    scheduleWord(cand.word, cand.rect, cand.context, { locked: false });
+  }
 }
 
 export function initWordTip() {
   const content = $('#content');
+  const tip = getTipEl();
+
   content.addEventListener('mousemove', (e) => {
-    if (state.selectionBarOpen) { clearPendingHover(); return; }
+    if (state.selectionBarOpen) {
+      if (!wordTip.pendingLocked) clearPendingHover();
+      return;
+    }
+    if (wordTip.draggingInTip) {
+      if (e && typeof e.buttons === 'number' && e.buttons === 0) finishTipDrag();
+      return;
+    }
+    if (wordTip.locked || wordTip.pendingLocked || wordTip.pointerInTip) return;
     const hit = wordAtPoint(e.clientX, e.clientY);
+    const tipVisible = Boolean(tip && !tip.hidden);
+    if (tipVisible) {
+      if (!hit) {
+        clearPendingHover();
+        if (wordTip.graceTimer) wordTip.graceCandidate = null;
+        return;
+      }
+      if (hit.word === wordTip.shownWord) {
+        clearGraceTimer();
+        return;
+      }
+      clearPendingHover();
+      wordTip.graceCandidate = hit;
+      if (!wordTip.graceTimer) {
+        wordTip.graceTimer = setTimeout(onGraceExpire, GRACE_DELAY_MS);
+      }
+      return;
+    }
     if (!hit) { clearPendingHover(); return; }
-    if (hit.word !== wordTip.current) {
-      if (!$('#word-tip').hidden) hideWordTip();
-      scheduleWord(hit.word, hit.rect, hit.context);
+    if (hit.word !== wordTip.pendingWord) {
+      scheduleWord(hit.word, hit.rect, hit.context, { locked: false });
     }
   });
-  content.addEventListener('mouseleave', clearPendingHover);
-  content.addEventListener('mouseup', () => {
-    if (state.selectionBarOpen) return;
-    const sel = window.getSelection();
+  content.addEventListener('mouseleave', () => {
+    if (!wordTip.pendingLocked) clearPendingHover();
+    wordTip.graceCandidate = null;
+  });
+  content.addEventListener('mouseup', (e) => {
+    if (state.selectionBarOpen || wordTip.draggingInTip) return;
+    const targetEl = asElement(e && e.target);
+    if (targetEl && typeof targetEl.closest === 'function' && targetEl.closest('#word-tip')) return;
+    const sel = typeof window !== 'undefined' && typeof window.getSelection === 'function' ? window.getSelection() : null;
     if (!sel || sel.isCollapsed) return;
+    if (typeof sel.rangeCount === 'number' && sel.rangeCount === 0) return;
+    let range = null;
+    try { range = typeof sel.getRangeAt === 'function' ? sel.getRangeAt(0) : null; } catch (_) { range = null; }
+    if (range && (range.startContainer || range.endContainer)) {
+      if (!range.startContainer || !range.endContainer) return;
+      if (!isValidContentSelectionNode(range.startContainer, content)) return;
+      if (!isValidContentSelectionNode(range.endContainer, content)) return;
+    }
     const text = sel.toString().replace(/\s+/g, ' ').trim();
     if (!text || text.length > 80) return;
     let rect = null;
-    try { rect = sel.getRangeAt(0).getBoundingClientRect(); } catch (_) { rect = null; }
+    try { rect = range && typeof range.getBoundingClientRect === 'function' ? range.getBoundingClientRect() : null; } catch (_) { rect = null; }
     if (!rect || (!rect.width && !rect.height)) return;
-    scheduleWord(text, rect, contextFromSelection());
+    scheduleWord(text, rect, contextFromSelection(), { locked: true });
   });
-  document.addEventListener('mousedown', (e) => {
-    if (!e.target || !e.target.closest || !e.target.closest('#word-tip')) hideWordTip();
-  });
-  window.addEventListener('scroll', hideWordTip, { passive: true });
-  $('#wt-close').addEventListener('click', hideWordTip);
+  content.addEventListener('scroll', (e) => {
+    const targetEl = asElement(e && e.target);
+    if (targetEl && typeof targetEl.closest === 'function' && targetEl.closest('#word-tip')) return;
+    hideWordTip();
+  }, { capture: true, passive: true });
 
+  if (tip && typeof tip.addEventListener === 'function') {
+    tip.addEventListener('mouseenter', () => {
+      wordTip.pointerInTip = true;
+      clearGraceTimer();
+      if (!wordTip.pendingLocked) clearPendingHover();
+      pauseHideTimer();
+    });
+    tip.addEventListener('mouseleave', () => {
+      wordTip.pointerInTip = false;
+      resumeHideTimer();
+    });
+    tip.addEventListener('mousedown', (e) => {
+      if (e && typeof e.button === 'number' && e.button !== 0) return;
+      wordTip.draggingInTip = true;
+      clearGraceTimer();
+      if (!wordTip.pendingLocked) clearPendingHover();
+      pauseHideTimer();
+    });
+  }
+
+  document.addEventListener('mouseup', finishTipDrag);
+  document.addEventListener('mousedown', (e) => {
+    const targetEl = asElement(e && e.target);
+    if (!targetEl || !targetEl.closest || !targetEl.closest('#word-tip')) hideWordTip();
+  });
+  document.addEventListener('keydown', (e) => {
+    if (e && e.key === 'Escape') hideWordTip();
+  });
+  window.addEventListener('blur', finishTipDrag);
+  window.addEventListener('scroll', hideWordTip, { passive: true });
+
+  const closeBtn = byId('wt-close') || $('#wt-close');
+  if (closeBtn && typeof closeBtn.addEventListener === 'function') {
+    closeBtn.addEventListener('click', hideWordTip);
+  }
+  const speakBtn = byId('wt-speak');
+  if (speakBtn && typeof speakBtn.addEventListener === 'function') {
+    speakBtn.addEventListener('click', resetWordTipKeepalive);
+  }
   const saveBtn = byId('wt-save-vocab');
   if (saveBtn && typeof saveBtn.addEventListener === 'function') {
     saveBtn.addEventListener('click', () => {
@@ -299,7 +530,7 @@ export function initWordTip() {
         sourceDir: state.isWebLocalFile ? '' : dirOf(state.currentFile || ''),
       });
       syncWordTipVocabButton();
-      resetHideTimer();
+      resetWordTipKeepalive();
     });
   }
 }

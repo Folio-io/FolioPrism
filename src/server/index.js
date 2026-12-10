@@ -24,6 +24,7 @@ const { createTranslateRoutes } = require('./routes/translate');
 const { createCompanionRoutes } = require('./routes/companion');
 const { createAnnotationRoutes } = require('./routes/annotations');
 const { createVocabRoutes } = require('./routes/vocab');
+const { createStateRoutes } = require('./routes/state');
 
 const __dir = __dirname;
 /** 仓库根目录（开发时是工作区根，打包后是 app.asar 根） */
@@ -129,6 +130,7 @@ const handleTranslateRoutes = createTranslateRoutes({ translator });
 const handleCompanionRoutes = createCompanionRoutes();
 const handleAnnotationRoutes = createAnnotationRoutes({ appDir: translator.APP_DIR });
 const handleVocabRoutes = createVocabRoutes({ appDir: translator.APP_DIR });
+const handleStateRoutes = createStateRoutes({ appDir: translator.APP_DIR, translator });
 
 async function handleRequest(req, res) {
   const parsed = new URL(req.url, 'http://localhost');
@@ -141,6 +143,7 @@ async function handleRequest(req, res) {
   if (await handleCompanionRoutes(req, res, parsed, pathname)) return;
   if (await handleAnnotationRoutes(req, res, parsed, pathname)) return;
   if (await handleVocabRoutes(req, res, parsed, pathname)) return;
+  if (await handleStateRoutes(req, res, parsed, pathname)) return;
 
   return sendJson(res, 404, { error: 'not found', url: req.url });
 }
@@ -220,6 +223,9 @@ process.on('unhandledRejection', (e) => {
 
 function onReady(port, openBrowser) {
   ACTUAL_PORT = port;
+  if (typeof handleStateRoutes.createAutoBackupIfDue === 'function') {
+    handleStateRoutes.createAutoBackupIfDue().catch(() => {});
+  }
   const localUrl = 'http://localhost:' + port + '/?token=' + auth.getToken();
   console.log('阅读器已启动: ' + localUrl);
   console.log('默认目录:', ROOT);

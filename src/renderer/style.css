@@ -1142,9 +1142,11 @@ body.trans-zh .bi-en.has-trans { display: none; }
   box-shadow: var(--shadow-lg);
   font-size: 13px;
   line-height: 1.6;
+  user-select: text;
 }
 #word-tip[hidden] { display: none; }
-.wt-head { display: flex; align-items: baseline; gap: 8px; }
+.wt-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+#wt-save-vocab, #wt-speak, #wt-close { user-select: none; }
 #wt-word { font-weight: 700; font-size: 16px; color: var(--accent); }
 #wt-phonetic { font-family: var(--font-mono); font-size: 12px; color: var(--text-faint); }
 #wt-close {

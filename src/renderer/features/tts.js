@@ -13,7 +13,7 @@ import {
 } from './tts-audio.js';
 import { bi, targetLang, detectDocLanguage, splitSentences } from './bilingual.js';
 import { loadTranslateStatus } from './settings.js';
-import { wordTip } from './lookup.js';
+import { wordTip, resetWordTipKeepalive } from './lookup.js';
 
 let ttsLoadToken = 0;
 
@@ -441,6 +441,7 @@ export function initTts() {
   });
 
   $('#wt-speak').addEventListener('click', () => {
+    resetWordTipKeepalive();
     const word = (wordTip.data && wordTip.data.word) || $('#wt-word').textContent;
     if (word) speakOne(word, null);
   });
