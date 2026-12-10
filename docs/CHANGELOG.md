@@ -2,6 +2,32 @@
 
 FolioPrism（棱阅）的版本改动记录。每个版本对应一个 GitHub Release。
 
+## 1.12.1（2026-12-10）
+
+修复悬停查词与划词查词偶尔特别慢、静默失灵的问题：查词请求改用短超时并可在浮层关闭时取消，请求发起即显示 Loading，失败可见可重试，超过 80 字的划词自动改走翻译接口。浮层状态机（`locked` / `pendingLocked` / `GRACE_DELAY_MS` / `pointerInTip` / `draggingInTip`）与既有单测行为保持不变。
+
+### 查词后端（`src/translator/engines.js`）
+
+- 有道查词超时由 8000ms 缩短到 3000ms、重试由 2 次改为 1 次，避免慢请求卡住整次查词。
+- 有道仅用于英文单词或 2 词以内短语（长度 ≤ 32、目标语言为中文）；3 词及以上英文短语直接走翻译接口。
+- 查词翻译回退传入短超时（Bing / Google 5000ms、OpenAI 10000ms，重试 1 次）；`translateTexts` 的 `timeout` / `retries` 贯通到 Bing / Google / OpenAI 各引擎，不传时保持原有默认值，不影响整篇长文翻译。
+- 译文与原词去空白、忽略大小写后相同时视为未翻译，不再写入文本缓存，避免脏缓存让「失灵」结果反复出现。
+- `/api/dict` 对超过 80 字符仍返回 `bad-request`（400），校验保持不变。
+
+### 查词浮层（`src/renderer/features/lookup.js`）
+
+- 发起网络请求前立即显示 `#word-tip` 的 Loading 态（保留锁定状态），慢请求不再让界面无反馈、锁死悬停。
+- 查询失败时在浮层内显示失败原因与「重试」按钮，不再静默隐藏。
+- 每次新查词或关闭浮层时用 `AbortController` 取消旧请求；被取消的请求不会回写浮层。
+- `Intl.Segmenter` 实例按语言缓存复用；光标落在单词右边缘的空白 / 标点时回退取前一个词；例句提取延迟到真正查词时执行。
+- 划词超过 80 字符时不再请求 `/api/dict`（避免必报 400），改走 `/api/translate`，超过 500 字时截断前 500 字并在脚注注明。
+- `src/renderer/core/api.js` 的 `api()` / `apiPost()` 支持可选 `AbortSignal` 并原样抛出 `AbortError`。
+
+### 验证
+
+- 全量 18 套单元测试 170 项全部通过（0 失败 / 0 跳过），含 `test/word_tip_hover_lock.test.js` R1~R5、`test/formats_unit.test.js` 与 `test/tts_backend_worker.test.js` 的 `/api/dict` >80 字符返回 400、`test/glossary_and_style.test.js` 的查词短超时 / 跳过有道 / 防脏缓存用例。
+- 版本号同步至 `1.12.1`：`package.json`、`package-lock.json`、`installer/FolioPrism.iss`、`llms.txt` 与 `README.md`。
+
 ## 1.12.0（2026-12-10）
 
 统一本地状态与阅读现场的持久化：21 个前端状态键透明镜像到服务端 `state.json`，窗口重新聚焦或切换标签时按 `mtime:size` 指纹探测外部修改并无感热重载；重写悬停查词浮层的锁定 / 宽限 / 拖拽交互，并补齐便携数据目录、本地状态备份与生词来源路径自愈。

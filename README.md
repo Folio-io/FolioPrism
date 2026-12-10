@@ -6,7 +6,7 @@
 **本地优先的多媒体文档阅读与双语伴读工作台。**
 
 ![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11-0078D4?style=flat-square)
-![Version](https://img.shields.io/badge/Version-1.12.0-blue?style=flat-square)
+![Version](https://img.shields.io/badge/Version-1.12.1-blue?style=flat-square)
 ![Electron](https://img.shields.io/badge/Electron-44%2B-47848F?style=flat-square)
 ![Node.js](https://img.shields.io/badge/Node.js-20%2B%20(22%20LTS)-339933?style=flat-square)
 ![Architecture](https://img.shields.io/badge/Server-Zero--Dependency%20HTTP-orange?style=flat-square)
