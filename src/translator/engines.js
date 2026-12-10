@@ -216,10 +216,12 @@ function createEngines({ configStore }) {
   // translate.googleapis.com 最容易 429，translate.google.com 和 clients5 通常还能用。
   let googleHostIdx = 0;
 
+  const posInt = (v, d) => (Number.isFinite(v) && v > 0 ? v : d);
+
   async function googleTranslate(text, target, opts) {
     const o = opts || {};
-    const timeout = Number.isFinite(o.timeout) && o.timeout > 0 ? o.timeout : 30000;
-    const retries = Number.isFinite(o.retries) && o.retries > 0 ? o.retries : 2;
+    const timeout = posInt(o.timeout, 30000);
+    const retries = posInt(o.retries, 2);
     const chunks = splitLong(text, 1800);
     const out = [];
     for (const chunk of chunks) {
@@ -262,12 +264,14 @@ function createEngines({ configStore }) {
     pending: null,
   };
 
-  async function bingAuth(force) {
+  async function bingAuth(force, opts) {
     const now = Date.now();
     if (!force && bing.token && now < bing.expires) return bing;
     if (bing.pending) return bing.pending;
+    const timeout = posInt(opts && opts.timeout, 30000);
     bing.pending = (async () => {
       const r = await requestFull('https://www.bing.com/translator', {
+        timeout,
         headers: {
           'User-Agent': BING_UA,
           Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
@@ -329,8 +333,9 @@ function createEngines({ configStore }) {
     return h;
   }
 
-  async function bingTranslateOnce(text, target) {
-    const a = await bingAuth(false);
+  async function bingTranslateOnce(text, target, opts) {
+    const a = await bingAuth(false, opts);
+    const timeout = posInt(opts && opts.timeout, 30000);
     const form = new URLSearchParams({
       fromLang: 'auto-detect',
       to: bingLang(target),
@@ -348,7 +353,7 @@ function createEngines({ configStore }) {
         method: 'POST',
         headers: bingPostHeaders(a, form),
         body: form,
-        timeout: 30000,
+        timeout,
       }
     );
     if (r.status !== 200) throw new Error('Bing 翻译请求失败（HTTP ' + r.status + '）');
@@ -366,16 +371,17 @@ function createEngines({ configStore }) {
     return tr;
   }
 
-  async function bingTranslate(text, target) {
+  async function bingTranslate(text, target, opts) {
+    const maxAttempts = posInt(opts && opts.retries, 2);
     const chunks = splitLong(text, 900);
     const out = [];
     for (const chunk of chunks) {
       let tr = '';
       let lastErr = null;
-      for (let attempt = 0; attempt < 2; attempt++) {
+      for (let attempt = 0; attempt < maxAttempts; attempt++) {
         try {
-          if (attempt > 0) await bingAuth(true);
-          tr = await bingTranslateOnce(chunk, target);
+          if (attempt > 0) await bingAuth(true, opts);
+          tr = await bingTranslateOnce(chunk, target, opts);
           break;
         } catch (e) {
           lastErr = e;
@@ -398,7 +404,9 @@ function createEngines({ configStore }) {
     return (LANGS[b] && LANGS[b].name) || b || '目标语言';
   }
 
-  async function openaiTranslateBatch(texts, target, ctx, openaiOverride) {
+  async function openaiTranslateBatch(texts, target, ctx, openaiOverride, opts) {
+    const timeout = posInt(opts && opts.timeout, 120000);
+    const retries = posInt(opts && opts.retries, 2);
     const saved = configStore.getConfig().openai || {};
     const ov = openaiOverride && typeof openaiOverride === 'object' ? openaiOverride : null;
     const base = String(
@@ -453,9 +461,9 @@ function createEngines({ configStore }) {
           Authorization: 'Bearer ' + apiKey,
         },
         body,
-        timeout: 120000,
+        timeout,
       },
-      2
+      retries
     );
     let data;
     try {
@@ -477,7 +485,7 @@ function createEngines({ configStore }) {
   /**
    * 翻译一组文本，保持顺序。
    * @param {string[]} texts
-   * @param {{service?:string,target?:string,dir?:string,noCache?:boolean,openaiOverride?:{baseUrl?:string,apiKey?:string,model?:string}}} [opts]
+   * @param {{service?:string,target?:string,dir?:string,noCache?:boolean,timeout?:number,retries?:number,openaiOverride?:{baseUrl?:string,apiKey?:string,model?:string}}} [opts]
    * @returns {Promise<string[]>}
    */
   async function translateTexts(texts, opts) {
@@ -485,6 +493,10 @@ function createEngines({ configStore }) {
     const list = Array.isArray(texts) ? texts.map((t) => String(t == null ? '' : t)) : [];
     const o = opts || {};
     const noCache = Boolean(o.noCache);
+    const netOpts = {};
+    if (Number.isFinite(o.timeout) && o.timeout > 0) netOpts.timeout = o.timeout;
+    if (Number.isFinite(o.retries) && o.retries > 0) netOpts.retries = o.retries;
+    const passNet = netOpts.timeout !== undefined || netOpts.retries !== undefined ? netOpts : undefined;
     const openaiOverride = o.openaiOverride && typeof o.openaiOverride === 'object' ? o.openaiOverride : null;
     const wanted = o.service || cfg.service;
     const service = wanted === 'openai' || wanted === 'google' || wanted === 'bing' ? wanted : 'bing';
@@ -526,14 +538,14 @@ function createEngines({ configStore }) {
         for (const g of groups) {
           let arr;
           try {
-            arr = await openaiTranslateBatch(g.map((p) => p.text), target, ctx, openaiOverride);
+            arr = await openaiTranslateBatch(g.map((p) => p.text), target, ctx, openaiOverride, passNet);
           } catch (e) {
             if (g.length === 1) throw e;
             // 整批失败时退化成逐条，尽量不让整页翻译挂掉
             arr = [];
             for (const p of g) {
               try {
-                const one = await openaiTranslateBatch([p.text], target, ctx, openaiOverride);
+                const one = await openaiTranslateBatch([p.text], target, ctx, openaiOverride, passNet);
                 arr.push(one[0]);
               } catch (e2) {
                 arr.push('');
@@ -550,11 +562,15 @@ function createEngines({ configStore }) {
         }
       } else {
         const allowGoogleFallback = !(cfg.pdf && cfg.pdf.fallbackToGoogle === false);
-        const primary = service === 'bing' ? bingTranslate : googleTranslate;
+        const googleFallbackTimeout = netOpts.timeout ? Math.min(6000, netOpts.timeout) : 6000;
+        const primary =
+          service === 'bing'
+            ? (t, tgt) => bingTranslate(t, tgt, passNet)
+            : (t, tgt) => googleTranslate(t, tgt, passNet);
         const secondary =
           service === 'bing'
-            ? (allowGoogleFallback ? (t, tgt) => googleTranslate(t, tgt, { timeout: 6000, retries: 1 }) : null)
-            : bingTranslate;
+            ? (allowGoogleFallback ? (t, tgt) => googleTranslate(t, tgt, { timeout: googleFallbackTimeout, retries: 1 }) : null)
+            : (t, tgt) => bingTranslate(t, tgt, passNet);
         let failed = 0;
         const res = await mapLimit(pending, 3, async (p) => {
           try {
@@ -608,10 +624,10 @@ function createEngines({ configStore }) {
     const body = await requestRetry(
       url,
       {
-        timeout: 8000,
+        timeout: 3000,
         headers: { 'User-Agent': BING_UA, Accept: 'application/json,text/plain,*/*' },
       },
-      2
+      1
     );
     const data = JSON.parse(body);
     const ec = data && data.ec;
@@ -672,8 +688,8 @@ function createEngines({ configStore }) {
     }
 
     let result = null;
-    // 有道是英汉词典：只有译文是中文时才用它，其他目标语言走翻译接口
-    if (/^zh/i.test(cfg.targetLang) && /^[A-Za-z][A-Za-z'’\- ]{0,60}$/.test(q)) {
+    // 有道仅查英文单词或 2 词以内短语，且目标语言为中文；3 词及以上短语直接走翻译接口
+    if (/^zh/i.test(cfg.targetLang) && q.length <= 32 && q.split(' ').length <= 2 && /^[A-Za-z][A-Za-z'’\- ]*$/.test(q)) {
       try {
         const y = await youdaoLookup(q);
         if (y) {
@@ -684,8 +700,16 @@ function createEngines({ configStore }) {
       }
     }
 
+    let skipCache = false;
     if (!result) {
-      const tr = await translateTexts([q], { dir: o.dir });
+      const tr = await translateTexts([q], {
+        dir: o.dir,
+        timeout: svc === 'openai' ? 10000 : 5000,
+        retries: 1,
+        noCache: true,
+      });
+      const rawTr = String(tr[0] || '').trim();
+      if (!rawTr || rawTr.toLowerCase() === q.toLowerCase()) skipCache = true;
       result = {
         word: q,
         phonetic: '',
@@ -694,8 +718,10 @@ function createEngines({ configStore }) {
       };
     }
 
-    textCache.set(key, JSON.stringify(result));
-    scheduleCacheSave();
+    if (!skipCache) {
+      textCache.set(key, JSON.stringify(result));
+      scheduleCacheSave();
+    }
     return result;
   }
 

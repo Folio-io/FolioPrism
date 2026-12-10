@@ -4,7 +4,7 @@
 
 import { $, baseName, dirOf } from '../core/dom.js';
 import { state, actions } from '../core/state.js';
-import { api } from '../core/api.js';
+import { api, apiPost } from '../core/api.js';
 import { DOM_NON_PROSE_BASE, DOM_UI_CHROME_SELECTOR } from '../renderers/prose.js';
 
 const CONTEXT_BLOCK_SEL = 'p, li, td, th, blockquote, figcaption, h1, h2, h3, h4, .pdf-flow-src-text, .bi-en, .trans-src-text, div';
@@ -13,11 +13,15 @@ const SENT_BOUNDARY_RE = /[.!?。！？;；\n]/;
 const HOVER_DELAY_MS = 2000;
 const GRACE_DELAY_MS = 300;
 const KEEPALIVE_MS = 12000;
+const segmenterCache = new Map();
+let lastMoveX = NaN;
+let lastMoveY = NaN;
 
 export const wordTip = {
   timer: null,
   hideTimer: null,
   graceTimer: null,
+  abortCtrl: null,
   current: '',
   pendingWord: '',
   shownWord: '',
@@ -32,6 +36,48 @@ export const wordTip = {
   hideDeadline: 0,
   graceCandidate: null,
 };
+
+function getWordSegmenter(locale) {
+  const key = locale || 'en';
+  let seg = segmenterCache.get(key);
+  if (!seg) {
+    seg = new Intl.Segmenter(key, { granularity: 'word' });
+    segmenterCache.set(key, seg);
+  }
+  return seg;
+}
+function abortActiveLookup() {
+  if (wordTip.abortCtrl) {
+    try { wordTip.abortCtrl.abort(); } catch (_) { /* ignore */ }
+    wordTip.abortCtrl = null;
+  }
+}
+function resetLastMove() {
+  lastMoveX = NaN;
+  lastMoveY = NaN;
+}
+function resolveContext(contextOrGetter) {
+  if (typeof contextOrGetter === 'function') {
+    try { return String(contextOrGetter() || ''); } catch (_) { return ''; }
+  }
+  return typeof contextOrGetter === 'string' ? contextOrGetter : '';
+}
+function displayWordTitle(text) {
+  const s = String(text || '');
+  return s.length > 40 ? s.slice(0, 40) + '…' : s;
+}
+function positionWordTip(tip, rect) {
+  if (!tip || !rect || typeof requestAnimationFrame !== 'function') return;
+  requestAnimationFrame(() => {
+    if (tip.hidden) return;
+    const w = tip.offsetWidth, h = tip.offsetHeight;
+    const left = Math.max(8, Math.min(rect.left + rect.width / 2 - w / 2, window.innerWidth - w - 8));
+    let top = rect.bottom + 8;
+    if (top + h > window.innerHeight - 8) top = Math.max(8, rect.top - h - 8);
+    tip.style.left = left + 'px';
+    tip.style.top = top + 'px';
+  });
+}
 
 function byId(id) {
   if (typeof document === 'undefined') return null;
@@ -207,6 +253,8 @@ function contextFromSelection() {
 }
 
 export function hideWordTip() {
+  abortActiveLookup();
+  resetLastMove();
   clearTimeout(wordTip.timer);
   wordTip.timer = null;
   clearHideTimer();
@@ -250,13 +298,27 @@ export function wordAtPoint(x, y) {
   let start = -1, end = -1, word = '';
   try {
     const locale = typeof actions.localeForText === 'function' ? actions.localeForText(text) : 'en';
-    for (const part of new Intl.Segmenter(locale, { granularity: 'word' }).segment(text)) {
+    const seg = getWordSegmenter(locale);
+    let hitPart = null;
+    let prevPart = null;
+    for (const part of seg.segment(text)) {
       if (part.index <= off && off < part.index + part.segment.length) {
-        if (!part.isWordLike) return null;
-        start = part.index; end = part.index + part.segment.length; word = part.segment;
+        hitPart = part;
         break;
       }
+      prevPart = part;
     }
+    let chosen = hitPart && hitPart.isWordLike ? hitPart : null;
+    if (!chosen && off > 0) {
+      const backOff = off - 1;
+      if (prevPart && prevPart.index <= backOff && backOff < prevPart.index + prevPart.segment.length && prevPart.isWordLike) {
+        chosen = prevPart;
+      }
+    }
+    if (!chosen) return null;
+    start = chosen.index;
+    end = chosen.index + chosen.segment.length;
+    word = chosen.segment;
   } catch (_) { /* 无 Intl.Segmenter 时走正则兜底 */ }
 
   if (start < 0) {
@@ -274,7 +336,91 @@ export function wordAtPoint(x, y) {
   r.setStart(node, start); r.setEnd(node, end);
   const rect = r.getBoundingClientRect();
   if (!rect || (!rect.width && !rect.height)) return null;
-  return { word, rect, context: extractSentenceContext(node, start, end) };
+  return { word, rect, getContext: () => extractSentenceContext(node, start, end) };
+}
+
+function showWordTipLoading(word, rect, opts) {
+  const tip = getTipEl();
+  if (!tip) return;
+  clearGraceTimer();
+  clearTimeout(wordTip.timer);
+  wordTip.timer = null;
+  clearHideTimer();
+  const locked = Boolean(opts && opts.locked);
+  wordTip.locked = locked;
+  wordTip.pendingLocked = locked;
+  wordTip.data = null;
+  wordTip.shownWord = word || '';
+  wordTip.current = wordTip.shownWord;
+  wordTip.pendingWord = '';
+  const wordEl = $('#wt-word');
+  if (wordEl) wordEl.textContent = displayWordTitle(word);
+  const phoneticEl = $('#wt-phonetic');
+  if (phoneticEl) phoneticEl.textContent = '';
+  const defs = $('#wt-defs');
+  if (defs) {
+    defs.innerHTML = '';
+    const d = document.createElement('div');
+    d.className = 'wt-loading';
+    d.textContent = '正在查询…';
+    defs.appendChild(d);
+  }
+  const foot = $('#wt-foot');
+  if (foot) foot.textContent = '正在查询…';
+  syncWordTipVocabButton();
+  tip.hidden = false;
+  positionWordTip(tip, rect);
+}
+
+function showWordTipError(word, rect, message, onRetry, opts) {
+  const tip = getTipEl();
+  if (!tip) return;
+  clearGraceTimer();
+  clearTimeout(wordTip.timer);
+  wordTip.timer = null;
+  const locked = Boolean(opts && opts.locked);
+  wordTip.locked = locked;
+  wordTip.pendingLocked = false;
+  wordTip.data = null;
+  wordTip.shownWord = word || '';
+  wordTip.current = wordTip.shownWord;
+  wordTip.pendingWord = '';
+  const wordEl = $('#wt-word');
+  if (wordEl) wordEl.textContent = displayWordTitle(word);
+  const phoneticEl = $('#wt-phonetic');
+  if (phoneticEl) phoneticEl.textContent = '';
+  const defs = $('#wt-defs');
+  if (defs) {
+    defs.innerHTML = '';
+    const errEl = document.createElement('div');
+    errEl.className = 'wt-def wt-error';
+    errEl.textContent = message || '查询失败，请稍后重试';
+    defs.appendChild(errEl);
+    if (typeof onRetry === 'function') {
+      const row = document.createElement('div');
+      row.className = 'wt-error-actions';
+      const retryBtn = document.createElement('button');
+      retryBtn.type = 'button';
+      retryBtn.className = 'btn btn-mini wt-retry-btn';
+      retryBtn.textContent = '重试';
+      retryBtn.addEventListener('click', (ev) => {
+        if (ev && typeof ev.stopPropagation === 'function') ev.stopPropagation();
+        onRetry();
+      });
+      row.appendChild(retryBtn);
+      defs.appendChild(row);
+    }
+  }
+  const foot = $('#wt-foot');
+  if (foot) foot.textContent = '查询失败 · 可点击重试或按 Esc 关闭';
+  syncWordTipVocabButton();
+  tip.hidden = false;
+  positionWordTip(tip, rect);
+  wordTip.hideRemainingMs = KEEPALIVE_MS;
+  clearHideTimer();
+  if (!wordTip.locked && !wordTip.pointerInTip && !wordTip.draggingInTip) {
+    resumeHideTimer();
+  }
 }
 
 function showWordTip(data, rect, opts) {
@@ -300,22 +446,15 @@ function showWordTip(data, rect, opts) {
     defs.appendChild(d);
   }
   const srcLabel = data.source === 'glossary' ? '个人术语表' : data.source === 'youdao' ? '有道词典' : '机器翻译';
-  $('#wt-foot').textContent = srcLabel + ' · 悬停 / 选中 2 秒自动查词';
+  const truncHint = opts && opts.truncated ? ' · 已截断前 500 字' : '';
+  $('#wt-foot').textContent = srcLabel + truncHint + ' · 悬停 / 选中 2 秒自动查词';
   if (typeof actions.touchVocabLookup === 'function' && typeof actions.hasVocabWord === 'function' && actions.hasVocabWord(data.word)) {
     actions.touchVocabLookup(data.word);
   }
   syncWordTipVocabButton();
   tip.hidden = false;
   if (typeof actions.notifyOnboardingStep === 'function') actions.notifyOnboardingStep('lookup');
-  requestAnimationFrame(() => {
-    if (tip.hidden) return;
-    const w = tip.offsetWidth, h = tip.offsetHeight;
-    const left = Math.max(8, Math.min(rect.left + rect.width / 2 - w / 2, window.innerWidth - w - 8));
-    let top = rect.bottom + 8;
-    if (top + h > window.innerHeight - 8) top = Math.max(8, rect.top - h - 8);
-    tip.style.left = left + 'px';
-    tip.style.top = top + 'px';
-  });
+  positionWordTip(tip, rect);
   wordTip.hideRemainingMs = KEEPALIVE_MS;
   clearHideTimer();
   if (!wordTip.locked && !wordTip.pointerInTip && !wordTip.draggingInTip) {
@@ -323,15 +462,55 @@ function showWordTip(data, rect, opts) {
   }
 }
 
-async function lookupWord(text, rect, seq, context, opts) {
+async function lookupWord(text, rect, seq, contextOrGetter, opts) {
+  const o = opts || {};
+  const locked = Boolean(o.locked);
+  const resolvedContext = resolveContext(contextOrGetter);
+  abortActiveLookup();
+  const ctrl = typeof AbortController === 'function' ? new AbortController() : null;
+  wordTip.abortCtrl = ctrl;
+  const signal = ctrl ? ctrl.signal : undefined;
+  wordTip.context = resolvedContext;
+  showWordTipLoading(text, rect, { locked });
   try {
     const dir = state.isWebLocalFile ? '' : dirOf(state.currentFile || '');
-    const data = await api('/api/dict', dir ? { word: text, dir } : { word: text });
+    let data;
+    let truncated = false;
+    if (text.length > 80) {
+      truncated = text.length > 500;
+      const res = await apiPost(
+        '/api/translate',
+        { texts: [text.slice(0, 500)], dir },
+        signal ? { signal } : undefined
+      );
+      const translated = (res && Array.isArray(res.translations) && res.translations[0]) || '';
+      data = {
+        word: displayWordTitle(text),
+        phonetic: '',
+        meanings: translated ? [translated] : [],
+        source: 'translate',
+      };
+    } else {
+      data = await api('/api/dict', dir ? { word: text, dir } : { word: text }, signal ? { signal } : undefined);
+    }
     if (seq !== wordTip.seq) return;
-    wordTip.context = typeof context === 'string' ? context : '';
-    showWordTip(data, rect, { locked: Boolean(opts && opts.locked), queryWord: text });
-  } catch (_) {
-    if (seq === wordTip.seq) hideWordTip();
+    wordTip.context = resolvedContext;
+    showWordTip(data, rect, { locked, queryWord: text, truncated });
+  } catch (e) {
+    if ((e && e.name === 'AbortError') || seq !== wordTip.seq) return;
+    const message = (e && e.message) ? e.message : '查询失败，请稍后重试';
+    showWordTipError(
+      text,
+      rect,
+      message,
+      () => {
+        const retrySeq = ++wordTip.seq;
+        lookupWord(text, rect, retrySeq, resolvedContext, { locked });
+      },
+      { locked }
+    );
+  } finally {
+    if (ctrl && wordTip.abortCtrl === ctrl) wordTip.abortCtrl = null;
   }
 }
 
@@ -355,17 +534,18 @@ export function lookupTextAtRect(text, rect, context) {
   lookupWord(q, r, seq, ctx, { locked: true });
 }
 
-function scheduleWord(text, rect, context, opts) {
+function scheduleWord(text, rect, contextOrGetter, opts) {
   const locked = Boolean(opts && opts.locked);
   if (!text || state.selectionBarOpen) return;
   if (!locked && wordTip.pendingWord === text && wordTip.timer && !wordTip.pendingLocked) return;
   if (locked && wordTip.pendingLocked && wordTip.pendingWord === text && wordTip.timer) return;
+  abortActiveLookup();
   clearTimeout(wordTip.timer);
   wordTip.timer = null;
   wordTip.pendingLocked = locked;
   wordTip.pendingWord = text;
   wordTip.current = text;
-  wordTip.context = typeof context === 'string' ? context : '';
+  wordTip.context = typeof contextOrGetter === 'string' ? contextOrGetter : '';
   const seq = ++wordTip.seq;
   wordTip.timer = setTimeout(() => {
     wordTip.timer = null;
@@ -375,7 +555,7 @@ function scheduleWord(text, rect, context, opts) {
       wordTip.current = wordTip.shownWord || '';
       return;
     }
-    lookupWord(text, rect, seq, wordTip.context, { locked });
+    lookupWord(text, rect, seq, contextOrGetter, { locked });
   }, HOVER_DELAY_MS);
 }
 
@@ -404,7 +584,7 @@ function onGraceExpire() {
   if (!tip || tip.hidden || wordTip.locked || wordTip.pointerInTip || wordTip.draggingInTip) return;
   hideWordTip();
   if (cand && cand.word && !state.selectionBarOpen) {
-    scheduleWord(cand.word, cand.rect, cand.context, { locked: false });
+    scheduleWord(cand.word, cand.rect, cand.getContext || cand.context, { locked: false });
   }
 }
 
@@ -414,6 +594,7 @@ export function initWordTip() {
 
   content.addEventListener('mousemove', (e) => {
     if (state.selectionBarOpen) {
+      resetLastMove();
       if (!wordTip.pendingLocked) clearPendingHover();
       return;
     }
@@ -422,7 +603,15 @@ export function initWordTip() {
       return;
     }
     if (wordTip.locked || wordTip.pendingLocked || wordTip.pointerInTip) return;
+    const hasCoords = Boolean(e && typeof e.clientX === 'number' && typeof e.clientY === 'number');
+    if (hasCoords && e.clientX === lastMoveX && e.clientY === lastMoveY) return;
     const hit = wordAtPoint(e.clientX, e.clientY);
+    if (hit && hasCoords) {
+      lastMoveX = e.clientX;
+      lastMoveY = e.clientY;
+    } else {
+      resetLastMove();
+    }
     const tipVisible = Boolean(tip && !tip.hidden);
     if (tipVisible) {
       if (!hit) {
@@ -443,10 +632,11 @@ export function initWordTip() {
     }
     if (!hit) { clearPendingHover(); return; }
     if (hit.word !== wordTip.pendingWord) {
-      scheduleWord(hit.word, hit.rect, hit.context, { locked: false });
+      scheduleWord(hit.word, hit.rect, hit.getContext || hit.context, { locked: false });
     }
   });
   content.addEventListener('mouseleave', () => {
+    resetLastMove();
     if (!wordTip.pendingLocked) clearPendingHover();
     wordTip.graceCandidate = null;
   });
@@ -479,12 +669,14 @@ export function initWordTip() {
 
   if (tip && typeof tip.addEventListener === 'function') {
     tip.addEventListener('mouseenter', () => {
+      resetLastMove();
       wordTip.pointerInTip = true;
       clearGraceTimer();
       if (!wordTip.pendingLocked) clearPendingHover();
       pauseHideTimer();
     });
     tip.addEventListener('mouseleave', () => {
+      resetLastMove();
       wordTip.pointerInTip = false;
       resumeHideTimer();
     });

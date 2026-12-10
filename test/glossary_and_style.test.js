@@ -1133,6 +1133,145 @@ test('translator/engines: OpenAI prompt injection/style, cacheKey isolation, dir
   });
 });
 
+test('translator/engines: dictLookup short timeouts, >2-word phrase skips Youdao, and untranslated result skips cache', async () => {
+  await withIsolatedEnv(async () => {
+    const origHttpModule = require.cache[HTTP_PATH];
+    const realHttp = require(HTTP_PATH);
+    const youdaoCalls = [];
+    const bingAuthCalls = [];
+    const bingPostCalls = [];
+    const googleCalls = [];
+    const openaiCalls = [];
+    let bingMode = 'ok';
+    let bingReply = '大语言模型';
+
+    require.cache[HTTP_PATH] = {
+      id: HTTP_PATH,
+      filename: HTTP_PATH,
+      loaded: true,
+      exports: Object.assign({}, realHttp, {
+        requestRetry: async (urlStr, opts, times) => {
+          const u = String(urlStr);
+          if (u.includes('dict.youdao.com')) {
+            youdaoCalls.push({ url: u, timeout: opts && opts.timeout, times });
+            return JSON.stringify({
+              ec: { word: [{ usphone: 'ˈnjʊərəl', trs: [{ tr: [{ l: { i: ['神经网络'] } }] }] }] },
+            });
+          }
+          if (u.includes('translate.google') || u.includes('clients5.google')) {
+            googleCalls.push({ url: u, timeout: opts && opts.timeout, times });
+            return JSON.stringify([[['谷歌短语译文', 'en']]]);
+          }
+          if (u.includes('/chat/completions')) {
+            openaiCalls.push({ url: u, timeout: opts && opts.timeout, times });
+            return JSON.stringify({ choices: [{ message: { content: '["模型短语译文"]' } }] });
+          }
+          throw new Error('unexpected url: ' + u);
+        },
+        requestFull: async (urlStr, opts) => {
+          const u = String(urlStr);
+          if (u.includes('bing.com/translator')) {
+            bingAuthCalls.push({ timeout: opts && opts.timeout });
+            return {
+              status: 200,
+              url: 'https://www.bing.com/translator',
+              cookies: ['c=1'],
+              headers: {},
+              body: '"ig":"IG1" data-iid="translator.1" params_AbusePreventionHelper = [123,"TOK1",',
+            };
+          }
+          if (u.includes('ttranslatev3')) {
+            bingPostCalls.push({ timeout: opts && opts.timeout });
+            if (bingMode === 'fail') throw new Error('bing simulated timeout');
+            return {
+              status: 200,
+              url: u,
+              headers: {},
+              body: JSON.stringify([{ translations: [{ text: bingReply }] }]),
+            };
+          }
+          return realHttp.requestFull(urlStr, opts);
+        },
+      }),
+    };
+
+    try {
+      const { createConfig } = require(CONFIG_PATH);
+      delete require.cache[ENGINES_PATH];
+      const { createEngines } = require(ENGINES_PATH);
+      const cfgStore = createConfig();
+      cfgStore.updateConfig({
+        service: 'bing',
+        targetLang: 'zh-CN',
+        pdf: { fallbackToGoogle: true },
+        openai: { baseUrl: 'https://api.example.test/v1', apiKey: 'sk-test', model: 'test-m' },
+      });
+      const engines = createEngines({ configStore: cfgStore });
+
+      // 1) 2-word English phrase uses Youdao with 3000ms timeout and 1 attempt
+      const twoWord = await engines.dictLookup('neural network');
+      assert.equal(twoWord.source, 'youdao');
+      assert.equal(youdaoCalls.length, 1);
+      assert.equal(youdaoCalls[0].timeout, 3000);
+      assert.equal(youdaoCalls[0].times, 1);
+
+      // 2) 3+ word English phrase skips Youdao and passes 5000ms / 1 retry to Bing;
+      //    when returned translation matches source (trim + case-insensitive), it is NOT cached
+      bingReply = '  LARGE LANGUAGE MODEL  ';
+      const sameRes = await engines.dictLookup('large language model');
+      assert.equal(youdaoCalls.length, 1, '3-word phrase must skip Youdao');
+      assert.equal(sameRes.source, 'translate');
+      assert.equal(bingAuthCalls[0].timeout, 5000);
+      assert.equal(bingPostCalls.length, 1);
+      assert.equal(bingPostCalls[0].timeout, 5000);
+      assert.equal(fs.existsSync(cfgStore.TEXT_CACHE_FILE), false, 'dirty untranslated result must not write cache file');
+
+      // Retrying same phrase re-fetches because untranslated result was not cached
+      bingReply = '大语言模型';
+      const okRes = await engines.dictLookup('large language model');
+      assert.equal(bingPostCalls.length, 2, 'second lookup must not hit dirty cache');
+      assert.deepEqual(okRes.meanings, ['大语言模型']);
+      // Third call now hits valid cache
+      const cachedRes = await engines.dictLookup('large language model');
+      assert.equal(bingPostCalls.length, 2, 'valid translation must be cached');
+      assert.deepEqual(cachedRes.meanings, ['大语言模型']);
+
+      // 3) 2-word phrase >32 chars skips Youdao; Bing failure with retries=1 falls back to Google with min(6000, 5000)=5000ms
+      bingMode = 'fail';
+      const postsBeforeFail = bingPostCalls.length;
+      const fallbackRes = await engines.dictLookup('supercalifragilistic expialidocious');
+      assert.equal(youdaoCalls.length, 1, '>32-char English phrase must skip Youdao');
+      assert.equal(bingPostCalls.length - postsBeforeFail, 1, 'dictLookup Bing retries must be 1');
+      assert.equal(googleCalls.length, 1);
+      assert.equal(googleCalls[0].timeout, 5000, 'Google fallback timeout must use min(6000, 5000)');
+      assert.equal(googleCalls[0].times, 1);
+      assert.deepEqual(fallbackRes.meanings, ['谷歌短语译文']);
+
+      // 4) OpenAI dictLookup uses 10000ms timeout and 1 retry
+      cfgStore.updateConfig({ service: 'openai' });
+      const oaRes = await engines.dictLookup('zero shot chain of thought');
+      assert.equal(openaiCalls.length, 1);
+      assert.equal(openaiCalls[0].timeout, 10000);
+      assert.equal(openaiCalls[0].times, 1);
+      assert.deepEqual(oaRes.meanings, ['模型短语译文']);
+
+      // 5) Full-article translateTexts without opts keeps original 30000ms timeout & 2 attempts
+      bingMode = 'ok';
+      bingReply = '长文翻译结果';
+      const authBeforeFull = bingAuthCalls.length;
+      const postBeforeFull = bingPostCalls.length;
+      const fullRes = await engines.translateTexts(['Long article sentence.'], { service: 'bing', noCache: true });
+      assert.deepEqual(fullRes, ['长文翻译结果']);
+      assert.equal(bingAuthCalls[authBeforeFull].timeout, 30000);
+      assert.equal(bingPostCalls[postBeforeFull].timeout, 30000);
+    } finally {
+      if (origHttpModule) require.cache[HTTP_PATH] = origHttpModule;
+      else delete require.cache[HTTP_PATH];
+      delete require.cache[ENGINES_PATH];
+    }
+  });
+});
+
 test('server/routes/translate: /api/translate and /api/dict pass dir through cleanly over live HTTP', async () => {
   await withIsolatedEnv(async ({ tmpRoot }) => {
     const docsDir = path.join(tmpRoot, 'docs');

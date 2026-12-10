@@ -647,3 +647,189 @@ test('R4: #wt-save-vocab reuses vocab + right-panel, resets keepalive, and no co
   await clock.advance(1);
   assert.equal(h.wordTip.hidden, true);
 });
+
+/* ========================================================================== */
+/* R5: 右边缘回退取词、超 80 字转翻译、Loading/失败重试与 AbortSignal             */
+/* ========================================================================== */
+
+test('R5: wordAtPoint falls back to previous word on right-edge space/punctuation and skips double-space gaps', async () => {
+  const ctx = setupWordHoverHarness({
+    mdText: 'Quantum  entanglement, alpha photons.',
+  });
+  const { h, clock, setHits } = ctx;
+  await clock.flushMicrotasks();
+  await h.sandbox.__reader.openFile(ctx.docPath);
+  await clock.flushMicrotasks();
+
+  const p = h.content.querySelector('p');
+  const textNode = p.firstChild;
+  assert.ok(textNode && textNode.nodeType === 3);
+
+  setHits([
+    // Right edge of "Quantum" -> offset lands on trailing space
+    { word: 'Quantum', textNode, x0: 10, x1: 50, y0: 100, y1: 120, offsetDelta: 'Quantum'.length },
+    // Second space in "Quantum  entanglement" -> must NOT hit "Quantum"
+    { word: 'Quantum', textNode, x0: 60, x1: 90, y0: 100, y1: 120, offsetDelta: 'Quantum'.length + 1 },
+    // Right edge of "entanglement" -> offset lands on trailing comma
+    { word: 'entanglement', textNode, x0: 110, x1: 150, y0: 100, y1: 120, offsetDelta: 'entanglement'.length },
+    // Space after comma -> must NOT hit "entanglement"
+    { word: 'entanglement', textNode, x0: 160, x1: 190, y0: 100, y1: 120, offsetDelta: 'entanglement'.length + 1 },
+    // Right edge of "photons" -> offset lands on trailing period
+    { word: 'photons', textNode, x0: 210, x1: 250, y0: 100, y1: 120, offsetDelta: 'photons'.length },
+  ]);
+
+  // 1) Space right after "Quantum" resolves to "Quantum"
+  h.content.dispatchEvent({ type: 'mousemove', clientX: 20, clientY: 110 });
+  await clock.advance(2000);
+  assert.equal(h.wordTip.hidden, false);
+  assert.equal(h.wtWord.textContent, 'quantum');
+  h.wtClose.click();
+
+  // 2) Second space in double-space gap returns null (no lookup)
+  const callsBeforeGap = h.dictCalls.length;
+  h.content.dispatchEvent({ type: 'mousemove', clientX: 70, clientY: 110 });
+  await clock.advance(2500);
+  assert.equal(h.wordTip.hidden, true);
+  assert.equal(h.dictCalls.length, callsBeforeGap, 'second space must not fall back to previous word');
+
+  // 3) Comma right after "entanglement" resolves to "entanglement"
+  h.content.dispatchEvent({ type: 'mousemove', clientX: 120, clientY: 110 });
+  await clock.advance(2000);
+  assert.equal(h.wordTip.hidden, false);
+  assert.equal(h.wtWord.textContent, 'entanglement');
+  // Save to vocab to verify lazy getContext still extracts the full sentence on lookup
+  h.wtSaveVocab.click();
+  const savedItem = h.sandbox.__reader.vocab.state().items.find((it) => it.word === 'entanglement');
+  assert.ok(savedItem && savedItem.context.includes('entanglement'), 'lazy getContext must populate sentence context');
+  h.wtClose.click();
+
+  // 4) Space after comma returns null (no lookup)
+  const callsAfterComma = h.dictCalls.length;
+  h.content.dispatchEvent({ type: 'mousemove', clientX: 170, clientY: 110 });
+  await clock.advance(2500);
+  assert.equal(h.wordTip.hidden, true);
+  assert.equal(h.dictCalls.length, callsAfterComma, 'space after comma must not trigger lookup');
+
+  // 5) Period right after "photons" resolves to "photons"
+  h.content.dispatchEvent({ type: 'mousemove', clientX: 220, clientY: 110 });
+  await clock.advance(2000);
+  assert.equal(h.wordTip.hidden, false);
+  assert.equal(h.wtWord.textContent, 'photon');
+});
+
+test('R5: lookupTextAtRect >80 chars uses /api/translate (truncating >500 chars), shows loading, aborts on close, and retries on error', async () => {
+  let failNextDict = false;
+  let holdNextDict = false;
+  let releaseDict = null;
+  const seenSignals = [];
+
+  const longPhrase =
+    'Quantum entanglement enables non-classical correlations across spatially separated photonic subsystems in modern optical experiments.';
+  assert.ok(longPhrase.length > 80 && longPhrase.length < 500);
+  const over500Phrase = (longPhrase + ' ').repeat(5).trim();
+  assert.ok(over500Phrase.length > 500);
+
+  const ctx = setupWordHoverHarness({
+    mdText: over500Phrase,
+    customFetch: async (u, init, jsonRes) => {
+      if (init && init.signal) seenSignals.push(init.signal);
+      if (u.pathname === '/api/dict') {
+        if (holdNextDict) {
+          holdNextDict = false;
+          return new Promise((resolve, reject) => {
+            if (init && init.signal) {
+              init.signal.addEventListener('abort', () => {
+                const err = new Error('aborted');
+                err.name = 'AbortError';
+                reject(err);
+              });
+            }
+            releaseDict = () =>
+              resolve(jsonRes(200, { word: 'Quantum', phonetic: 'ˈkwɒntəm', meanings: ['量子'], source: 'youdao' }));
+          });
+        }
+        if (failNextDict) {
+          failNextDict = false;
+          return jsonRes(502, { error: '翻译服务暂时不可用' });
+        }
+      }
+      return undefined;
+    },
+  });
+  const { h, clock } = ctx;
+  await clock.flushMicrotasks();
+  await h.sandbox.__reader.openFile(ctx.docPath);
+  await clock.flushMicrotasks();
+
+  const p = h.content.querySelector('p');
+  const textNode = p.firstChild;
+
+  // 1) >80 chars selection via #sb-lookup goes to /api/translate instead of /api/dict
+  const rLong = makeWordRange(h.sandbox.document, textNode, longPhrase);
+  setSelection(h.sandbox, rLong, longPhrase);
+  h.content.dispatchEvent({ type: 'mouseup', target: p });
+  h.sandbox.document.getElementById('sb-lookup').click();
+  await clock.flushMicrotasks();
+
+  assert.equal(h.dictCalls.length, 0, '>80 chars lookup must NOT call /api/dict');
+  assert.equal(h.translateRequests.length, 1, '>80 chars lookup must call /api/translate');
+  assert.deepEqual(h.translateRequests[0], [longPhrase]);
+  assert.equal(h.wordTip.hidden, false);
+  assert.equal(h.wtWord.textContent, longPhrase.slice(0, 40) + '…');
+  assert.ok(h.wtDefs.textContent.includes('译:' + longPhrase));
+  assert.equal(h.wtFoot.textContent.includes('500'), false);
+  h.wtClose.click();
+
+  // 2) >500 chars selection truncates payload to 500 chars and notes truncation in footer
+  const rOver = makeWordRange(h.sandbox.document, textNode, over500Phrase);
+  setSelection(h.sandbox, rOver, over500Phrase);
+  h.content.dispatchEvent({ type: 'mouseup', target: p });
+  h.sandbox.document.getElementById('sb-lookup').click();
+  await clock.flushMicrotasks();
+
+  assert.equal(h.dictCalls.length, 0);
+  assert.equal(h.translateRequests.length, 2);
+  assert.equal(h.translateRequests[1][0].length, 500);
+  assert.equal(h.translateRequests[1][0], over500Phrase.slice(0, 500));
+  assert.ok(h.wtFoot.textContent.includes('500'), 'footer must note 500-char truncation');
+  h.wtClose.click();
+
+  // 3) In-flight lookup immediately shows loading state and closing aborts AbortSignal
+  const rWord = makeWordRange(h.sandbox.document, textNode, 'Quantum');
+  setSelection(h.sandbox, rWord, 'Quantum');
+  holdNextDict = true;
+  h.content.dispatchEvent({ type: 'mouseup', target: p });
+  h.sandbox.document.getElementById('sb-lookup').click();
+
+  assert.equal(h.wordTip.hidden, false, 'loading state must show #word-tip immediately');
+  assert.equal(h.wtWord.textContent, 'Quantum');
+  assert.ok(h.wtDefs.textContent.includes('正在查询'));
+  const pendingSig = seenSignals[seenSignals.length - 1];
+  assert.ok(pendingSig && pendingSig.aborted === false);
+
+  h.wtClose.click();
+  assert.equal(pendingSig.aborted, true, 'hideWordTip must abort in-flight lookup signal');
+  assert.equal(h.wordTip.hidden, true);
+  if (releaseDict) releaseDict();
+  await clock.flushMicrotasks();
+  assert.equal(h.wordTip.hidden, true, 'aborted lookup must stay hidden');
+
+  // 4) Failed lookup shows visible error message and working Retry button instead of hiding
+  setSelection(h.sandbox, rWord, 'Quantum');
+  failNextDict = true;
+  h.content.dispatchEvent({ type: 'mouseup', target: p });
+  h.sandbox.document.getElementById('sb-lookup').click();
+  await clock.flushMicrotasks();
+
+  assert.equal(h.wordTip.hidden, false, 'failed lookup must NOT silently hide #word-tip');
+  assert.ok(h.wtDefs.textContent.includes('翻译服务暂时不可用'), 'error message must be visible');
+  const retryBtn = h.wtDefs.querySelector('.wt-retry-btn');
+  assert.ok(retryBtn, 'error view must render a Retry button');
+  assert.equal(retryBtn.textContent, '重试');
+
+  retryBtn.click();
+  await clock.flushMicrotasks();
+  assert.equal(h.wordTip.hidden, false);
+  assert.equal(h.wtWord.textContent, 'quantum');
+  assert.ok(h.wtDefs.textContent.includes('量子'), 'clicking Retry must re-fetch and render meanings');
+});

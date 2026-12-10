@@ -12,12 +12,14 @@ export function buildUrl(pathname, params) {
   return u;
 }
 
-export async function api(pathname, params) {
+export async function api(pathname, params, opts) {
   const u = buildUrl(pathname, params);
+  const fetchOpts = opts && opts.signal ? { signal: opts.signal } : undefined;
   let res;
   try {
-    res = await fetch(u.toString());
+    res = fetchOpts ? await fetch(u.toString(), fetchOpts) : await fetch(u.toString());
   } catch (e) {
+    if (e && e.name === 'AbortError') throw e;
     const err = new Error('网络请求失败：' + e.message);
     err.requestUrl = u.toString();
     throw err;
@@ -41,16 +43,19 @@ export async function api(pathname, params) {
   return res.json();
 }
 
-export async function apiPost(pathname, body) {
+export async function apiPost(pathname, body, opts) {
   const u = buildUrl(pathname);
+  const fetchOpts = {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body || {})
+  };
+  if (opts && opts.signal) fetchOpts.signal = opts.signal;
   let res;
   try {
-    res = await fetch(u.toString(), {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(body || {})
-    });
+    res = await fetch(u.toString(), fetchOpts);
   } catch (e) {
+    if (e && e.name === 'AbortError') throw e;
     const err = new Error('网络请求失败：' + e.message);
     err.requestUrl = u.toString();
     throw err;
