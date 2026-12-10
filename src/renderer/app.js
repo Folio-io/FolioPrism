@@ -9,7 +9,8 @@ import {
   state, LS, registerActions, getOpenSeq, nextOpenSeq,
   cleanupActiveMedia, revokeActiveBlobUrl, saveScroll, restoreScroll
 } from './core/state.js';
-import { api } from './core/api.js';
+import { api, apiPost } from './core/api.js';
+import { hydrateStateFromServer, installStateSyncBridge, flushStateSync, getStateSyncStats } from './core/state-sync.js';
 import { lib, ensureLib } from './core/libs.js';
 import { basicSanitize, sanitizeHtml } from './core/sanitize.js';
 import { clearToc, settleImages } from './renderers/prose.js';
@@ -33,8 +34,8 @@ import {
   updateProgress, onScroll, openLightbox, initLightbox
 } from './features/lightbox.js';
 import { clearFind, initFind } from './features/find.js';
-import { hideWordTip, initWordTip, lookupTextAtRect, syncWordTipVocabButton } from './features/lookup.js';
-import { initVocab, hasVocabWord, toggleVocabWord, touchVocabLookup, onVocabDocChanged, getVocabState } from './features/vocab.js';
+import { hideWordTip, initWordTip, lookupTextAtRect, syncWordTipVocabButton, isWordTipDragging } from './features/lookup.js';
+import { initVocab, hasVocabWord, toggleVocabWord, touchVocabLookup, onVocabDocChanged, getVocabState, loadVocab } from './features/vocab.js';
 import { initWorkspace, onActiveFileChanged, syncCurrentFileStar, toggleFavorite, setOutlineListTab, getWorkspaceState } from './features/workspace.js';
 import {
   bi, resetBilingual, resetBilingualAfterConfigChange, setBilingualMode,
@@ -50,6 +51,9 @@ import {
   registerTabForFile, activateTab, closeTab, reopenLastClosedTab, reorderTab,
   applyTabSnapshot, getTabsState, getCachedText, setCachedText, invalidateCachedText
 } from './features/tabs.js';
+import {
+  initAutoReload, recordFileFingerprint, checkCurrentFileForReload, checkTabFreshness
+} from './features/auto-reload.js';
 import {
   initJumpHistory, pushJumpPoint, applyJumpLocation, jumpBack, jumpForward,
   getJumpHistoryState, clearJumpHistory
@@ -136,7 +140,12 @@ async function openFile(filePath, opts) {
 
   const ext = extOf(filePath);
   const kind = kindOf(filePath);
-  const useCache = Boolean(o.fromTab);
+  let useCache = Boolean(o.fromTab && !o.fromAutoReload);
+  if (useCache) {
+    const changedOnDisk = await checkTabFreshness(filePath);
+    if (seq !== getOpenSeq()) return false;
+    if (changedOnDisk) useCache = false;
+  }
   const isAnnotatable = kind === 'markdown' || kind === 'html' || kind === 'docx' || kind === 'pdf';
   if (kind !== 'video' && kind !== 'audio') clearCompanionNoteView();
   if (!isAnnotatable) clearAnnotationsView();
@@ -208,6 +217,12 @@ async function openFile(filePath, opts) {
     if (isAnnotatable) loadAnnotationsForDoc({ filePath, docKind: kind, isLocal: false });
     onActiveFileChanged();
     onVocabDocChanged();
+    recordFileFingerprint(filePath);
+    // 文件被移动/改名后，服务端会按采样哈希把生词来源路径改到当前位置；
+    // 成功后必须回读生词本，否则下一次整表保存会把旧路径写回去。
+    apiPost('/api/vocab/relocate', { filePath })
+      .then((res) => { if (res && res.updated > 0) loadVocab(); })
+      .catch(() => {});
   } else {
     clearAnnotationsView();
   }
@@ -487,6 +502,8 @@ function updateStats() {
    ========================================================================== */
 
 async function boot() {
+  await hydrateStateFromServer();
+  installStateSyncBridge();
   initPrefs();
   initLightbox();
   initNav();
@@ -503,6 +520,7 @@ async function boot() {
   initVocab();
   initWorkspace();
   initVideoProgress();
+  initAutoReload();
   renderContinue();
 
   window.addEventListener('scroll', onScroll, { passive: true });
@@ -511,6 +529,7 @@ async function boot() {
     captureActiveTabSnapshot();
     flushCompanionNote({ keepalive: true });
     if (state.currentFile && !state.isWebLocalFile) saveScroll(state.currentFile);
+    flushStateSync({ keepalive: true });
     revokeActiveBlobUrl();
   });
 
@@ -628,6 +647,8 @@ function showWelcome() {
 
 window.__reader = {
   ready: false,
+  stateSync: { stats: getStateSyncStats, flush: flushStateSync },
+  autoReload: { check: checkCurrentFileForReload },
   stats: null,
   state: state,
   formats: formats,
@@ -703,6 +724,7 @@ registerActions({
   touchContinue,
   updateProgress,
   hideWordTip,
+  isWordTipDragging,
   enhanceTts,
   makeTtsButton,
   isTtsActive: () => tts.mode !== 'idle',

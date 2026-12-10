@@ -8,6 +8,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const formats = require('../../shared/formats');
 const { sendJson, mapLimit } = require('../http_utils');
+const { computeFileStatFingerprint } = require('../fingerprint');
 const {
   BINARY_READ_EXT,
   ASSET_EXT,
@@ -333,6 +334,22 @@ function createFileRoutes({ auth, getRoot, fallbackImageRoots }) {
         ref: rawRef,
         resolved: resolved || null,
       });
+      return true;
+    }
+
+    /* --- /api/file/stat（轻量磁盘变更指纹，不持有文件锁） --- */
+    if (pathname === '/api/file/stat') {
+      if (req.method !== 'GET' && req.method !== 'HEAD') {
+        sendJson(res, 405, { error: 'method not allowed' });
+        return true;
+      }
+      const p = parsed.searchParams.get('path') || '';
+      if (!p || p.indexOf('\0') >= 0) {
+        sendJson(res, 400, { error: 'missing path' });
+        return true;
+      }
+      const info = await computeFileStatFingerprint(p);
+      sendJson(res, 200, Object.assign({ path: p }, info));
       return true;
     }
 

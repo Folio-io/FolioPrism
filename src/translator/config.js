@@ -286,9 +286,15 @@ function createConfig(opts) {
   const o = opts || {};
   const onConfigChange = typeof o.onConfigChange === 'function' ? o.onConfigChange : null;
 
+  const envPortable = String(process.env.FOLIOPRISM_PORTABLE_DIR || '').trim();
+  const repoRoot = path.resolve(__dirname, '..', '..');
+  const flagPortable = !envPortable && fs.existsSync(path.join(repoRoot, 'portable.flag'))
+    ? path.join(repoRoot, 'data')
+    : '';
+  const portableDir = envPortable || flagPortable;
   const LOCAL_DIR = resolveDataBaseDir();
-  const APP_DIR = path.join(LOCAL_DIR, 'folioprism');
-  const LEGACY_APP_DIR = path.join(LOCAL_DIR, 'media-reader');
+  const APP_DIR = portableDir ? path.resolve(portableDir) : path.join(LOCAL_DIR, 'folioprism');
+  const LEGACY_APP_DIR = portableDir ? '' : path.join(LOCAL_DIR, 'media-reader');
 
   /**
    * 改名迁移：老用户的翻译设置、词典/文本缓存、PDF 与 TTS 缓存都在
@@ -296,7 +302,7 @@ function createConfig(opts) {
    * 迁移失败不阻塞启动，最坏情况是让用户重新配一次翻译服务。
    */
   try {
-    if (!fs.existsSync(APP_DIR) && fs.existsSync(LEGACY_APP_DIR)) {
+    if (LEGACY_APP_DIR && !fs.existsSync(APP_DIR) && fs.existsSync(LEGACY_APP_DIR)) {
       fs.cpSync(LEGACY_APP_DIR, APP_DIR, { recursive: true });
     }
   } catch (_) {

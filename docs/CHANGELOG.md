@@ -2,28 +2,54 @@
 
 FolioPrism（棱阅）的版本改动记录。每个版本对应一个 GitHub Release。
 
-## Unreleased（P1 生词本与多工作区接线 · 进行中）
+## 1.12.0（2026-12-10）
 
-在 1.11.0 基础上补完 P1 梯队余下两项高频体验功能，并补齐前后端接线与单元测试（P1.1 多标签与跳转历史、P1.4 离线引导与设置分层已随 1.11.0 完成）：
+统一本地状态与阅读现场的持久化：21 个前端状态键透明镜像到服务端 `state.json`，窗口重新聚焦或切换标签时按 `mtime:size` 指纹探测外部修改并无感热重载；重写悬停查词浮层的锁定 / 宽限 / 拖拽交互，并补齐便携数据目录、本地状态备份与生词来源路径自愈。
 
-### P1.2 划词生词本与 CSV / Anki 导出
+### 统一本地状态同步
 
-- 新增 `src/server/routes/vocab.js`（`GET/POST /api/vocab`，原子持久化至 `APP_DIR/vocab/vocab.json`）与 `src/renderer/features/vocab.js`。
-- 扩展 `src/renderer/features/right-panel.js` 支持 `#rp-tabs`（主工作区面板与生词本多标签共存），扩展 `src/renderer/features/lookup.js` 与 `index.html` 增加 `#wt-save-vocab` 查词收藏按钮与顶栏 `#btn-vocab-panel` 入口；支持掌握状态切换、按当前文档/学习状态过滤、一键升级至个人术语表及 CSV / Anki TSV 导出。
+- 新增 `src/renderer/core/state-sync.js`：拦截 21 个 `LS` 白名单键的 `localStorage` 读写并防抖镜像至服务端 `/api/state`（`APP_DIR/state.json`），启动时与远端双向水合、仅本地存在的键一次性迁移上传；无后端时优雅降级，页面卸载时以 `keepalive` 冲刷待写队列。
+- 新增 `src/server/routes/state.js`：`GET/POST /api/state`（白名单键、原子写入、串行写队列、revision 递增）、`GET /api/state/backup` 与 `POST /api/state/backup/restore`（严格剥离 API Key 密文与本机工具路径，绝不覆盖本机已有加密凭据），并在启动时按日轮转最近 5 份自动备份。
 
-### P1.3 收藏夹、书签置顶与多工作区切换
+### 外部修改热重载
 
-- 新增 `src/renderer/features/workspace.js`，并在 `index.html` 左侧栏接入「大纲 / 工作区」双视图（`#sb-pane-outline` / `#sb-pane-files`）与「最近 / 收藏」列表切换（`#favorites-list`）、顶栏 `#btn-star-current` 收藏星标与工作区目录树（`#ws-select` / `#ws-tree`）。
-- 支持多工作区目录增删切换、同目录文件树懒加载（复用 `/api/browse`）、文件/目录星标固定与失效收藏提示；主进程与预加载新增原生目录选择及「打开文件夹…」菜单（`reader:pick-dir` / `reader:open-folder`）。
+- 新增 `src/renderer/features/auto-reload.js`：窗口重新聚焦、`visibilitychange` 与标签切换时通过轻量 `GET /api/file/stat` 对比 `mtime:size` 指纹，发现外部修改即失效文本 / PDF 缓存并原标签无感重载，保留滚动位置、双语模式与批注锚定；输入框聚焦或翻译设置弹窗打开时跳过探测。
+- 新增 `src/server/fingerprint.js`：`pathHashOf`、文件头尾采样哈希、`mtime:size` 指纹与工作区相对路径工具；`src/server/routes/files.js` 新增 `/api/file/stat`，`src/server/routes/annotations.js` 复用统一的路径哈希 / 采样哈希实现。
 
-### P1 接线与验证
+### 悬停查词浮层重写
 
-- 补齐 `src/renderer/app.js` 的初始化、文件切换与 actions 桥接（生词收录 / 查词计数 / 查词浮层收藏按钮同步），`src/renderer/core/state.js` 增加生词本、收藏夹、工作区与侧栏视图持久化键。
-- 新增 `test/vocab_and_workspace.test.js` 并接入 `npm test`，覆盖生词本规范化/增删/掌握/筛选/CSV 与 Anki 导出、`/api/vocab` 鉴权与持久化、收藏夹与工作区目录树；`test/security_and_architecture.test.js` 将 `routes/vocab.js` 纳入零依赖分层校验。
+- 重写 `src/renderer/features/lookup.js`：划词或侧栏查词进入锁定模式，背景 `mousemove` 与 12 秒倒计时不再误关浮层；鼠标进入浮层暂停隐藏计时、离开恢复；不同候选词之间增加 300ms 宽限，移回原词或进入浮层即取消关闭；浮层内拖选文本不会触发划词工具栏，也不会被外部 `mouseup` 关闭。
+- 浮层内新增 `#wt-save-vocab` 一键收录生词按钮并同步掌握状态；`src/renderer/features/annotations.js` 与 `annotation-anchor.js` 跳过浮层内选区；`src/renderer/features/tts.js` 在点读时重置浮层保持时间。
+
+### 生词来源路径自愈与便携模式
+
+- 生词本新增 `sourceSampleHash` / `sourceRelPath` 字段，`POST /api/vocab/relocate` 在文件移动 / 改名后按头尾采样哈希自动改写来源路径；`src/renderer/app.js` 在打开文档后触发探测。
+- `src/translator/config.js` 支持 `FOLIOPRISM_PORTABLE_DIR` 与仓库根 `portable.flag`，将配置、缓存与状态整体重定向到便携目录，并跳过旧目录迁移。
+
+### 验证
+
+- 新增 `test/state_sync_and_autoreload.test.js` 与 `test/word_tip_hover_lock.test.js` 并接入 `npm test`，覆盖 `/api/state` 白名单与备份恢复、状态水合 / 迁移、外部修改热重载、指纹与生词路径自愈、便携模式、悬停锁定 / 宽限 / 拖拽与 `#wt-save-vocab` 接线；`test/helpers/render_harness.js` 补齐事件捕获 / 冒泡、`#word-tip` 真实结构与定时器注入。
+- 全量 18 套单元测试 167 项全部通过（0 失败 / 0 跳过）。
+- 版本号同步至 `1.12.0`：`package.json`、`package-lock.json`、`installer/FolioPrism.iss` 与 `llms.txt`。
 
 ## 1.11.0（2026-12-09）
 
 完成 P1 阅读工作流增强：多标签页与跨文档跳转历史、离线交互式上手引导、翻译设置三组重构（服务商预设 / 连接测试 / 引擎安装）、悬停查词完整例句，并让 Markdown / HTML / 文本读取结果按标签缓存。
+
+### P1.2 划词生词本与 CSV / Anki 导出（随 1.11.0 发布）
+
+- 新增 `src/server/routes/vocab.js`（`GET/POST /api/vocab`，原子持久化至 `APP_DIR/vocab/vocab.json`）与 `src/renderer/features/vocab.js`。
+- 扩展 `src/renderer/features/right-panel.js` 支持 `#rp-tabs`（主工作区面板与生词本多标签共存），扩展 `src/renderer/features/lookup.js` 与 `index.html` 增加 `#wt-save-vocab` 查词收藏按钮与顶栏 `#btn-vocab-panel` 入口；支持掌握状态切换、按当前文档/学习状态过滤、一键升级至个人术语表及 CSV / Anki TSV 导出。
+
+### P1.3 收藏夹、书签置顶与多工作区切换（随 1.11.0 发布）
+
+- 新增 `src/renderer/features/workspace.js`，并在 `index.html` 左侧栏接入「大纲 / 工作区」双视图（`#sb-pane-outline` / `#sb-pane-files`）与「最近 / 收藏」列表切换（`#favorites-list`）、顶栏 `#btn-star-current` 收藏星标与工作区目录树（`#ws-select` / `#ws-tree`）。
+- 支持多工作区目录增删切换、同目录文件树懒加载（复用 `/api/browse`）、文件/目录星标固定与失效收藏提示；主进程与预加载新增原生目录选择及「打开文件夹…」菜单（`reader:pick-dir` / `reader:open-folder`）。
+
+### P1 接线与验证（随 1.11.0 发布）
+
+- 补齐 `src/renderer/app.js` 的初始化、文件切换与 actions 桥接（生词收录 / 查词计数 / 查词浮层收藏按钮同步），`src/renderer/core/state.js` 增加生词本、收藏夹、工作区与侧栏视图持久化键。
+- 新增 `test/vocab_and_workspace.test.js` 并接入 `npm test`，覆盖生词本规范化/增删/掌握/筛选/CSV 与 Anki 导出、`/api/vocab` 鉴权与持久化、收藏夹与工作区目录树；`test/security_and_architecture.test.js` 将 `routes/vocab.js` 纳入零依赖分层校验。
 
 ### P1.1 多标签页与跳转历史
 

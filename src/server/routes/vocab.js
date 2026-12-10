@@ -9,6 +9,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { sendJson, readJsonBody } = require('../http_utils');
+const { computeFileSampleHash, normalizePortablePath } = require('../fingerprint');
 
 const MAX_BODY_BYTES = 2 * 1024 * 1024;
 const MAX_ITEMS = 10000;
@@ -82,6 +83,8 @@ function sanitizeVocabItem(raw) {
     sourceFile: clampPathStr(raw.sourceFile, 1024),
     sourceName: clampStr(typeof raw.sourceName === 'string' ? raw.sourceName.trim() : '', 256),
     sourceDir: clampPathStr(raw.sourceDir, 1024),
+    sourceSampleHash: clampStr(typeof raw.sourceSampleHash === 'string' ? raw.sourceSampleHash.trim() : '', 64),
+    sourceRelPath: clampPathStr(raw.sourceRelPath, 1024),
     mastered: Boolean(raw.mastered),
     lookupCount: toIntInRange(raw.lookupCount, 1, 1000000, 1),
     createdAt,
@@ -107,6 +110,8 @@ function mergeVocabItems(prev, next) {
     sourceFile: primary.sourceFile || secondary.sourceFile,
     sourceName: primary.sourceName || secondary.sourceName,
     sourceDir: primary.sourceDir || secondary.sourceDir,
+    sourceSampleHash: primary.sourceSampleHash || secondary.sourceSampleHash,
+    sourceRelPath: primary.sourceRelPath || secondary.sourceRelPath,
     mastered,
     lookupCount: Math.max(prev.lookupCount, next.lookupCount),
     createdAt: Math.min(prev.createdAt, next.createdAt),
@@ -166,7 +171,73 @@ function createVocabRoutes({ appDir }) {
     }
   }
 
+  async function enrichSampleHashes(items) {
+    const memo = new Map();
+    for (const item of items) {
+      if (!item.sourceFile || item.sourceSampleHash) continue;
+      if (!memo.has(item.sourceFile)) {
+        const resHash = await computeFileSampleHash(item.sourceFile);
+        memo.set(item.sourceFile, resHash.sampleHash || '');
+      }
+      const h = memo.get(item.sourceFile);
+      if (h) item.sourceSampleHash = h;
+    }
+  }
+
   return async function handleVocabRoutes(req, res, parsed, pathname) {
+    /* --- POST /api/vocab/relocate（文件移动/改名后按 sampleHash 自动修复生词来源路径） --- */
+    if (pathname === '/api/vocab/relocate') {
+      if (req.method !== 'POST') {
+        sendJson(res, 405, { error: 'method not allowed' });
+        return true;
+      }
+      let body;
+      try {
+        body = await readJsonBody(req, 65536);
+      } catch (e) {
+        sendJson(res, 400, { error: (e && e.message) || '请求体解析失败' });
+        return true;
+      }
+      const filePath = body && typeof body.filePath === 'string' ? body.filePath.trim() : '';
+      if (!filePath || filePath.indexOf('\0') >= 0) {
+        sendJson(res, 400, { error: '参数无效：需要 filePath' });
+        return true;
+      }
+      const { sampleHash, size } = await computeFileSampleHash(filePath);
+      if (!sampleHash || size <= 0) {
+        sendJson(res, 200, { ok: true, updated: 0, sampleHash: '' });
+        return true;
+      }
+      const normNew = normalizePortablePath(filePath);
+      const newDir = path.dirname(filePath);
+      const newName = path.basename(filePath);
+      const updated = await enqueueWrite(async () => {
+        const existing = await readJsonSafe(VOCAB_FILE);
+        if (!existing || !Array.isArray(existing.items)) return 0;
+        const list = sanitizeVocabList(existing.items);
+        let count = 0;
+        for (const it of list) {
+          if (!it.sourceSampleHash || it.sourceSampleHash !== sampleHash) continue;
+          if (normalizePortablePath(it.sourceFile) === normNew) continue;
+          // 仅当原路径已不在磁盘上时才视为「移动/改名」；
+          // 否则内容相同（大小 + 头尾 64KB）的另一份副本不应劫持现有条目。
+          let oldExists = false;
+          try { oldExists = Boolean(it.sourceFile) && fs.existsSync(it.sourceFile); } catch (_) { oldExists = false; }
+          if (oldExists) continue;
+          it.sourceFile = filePath;
+          it.sourceDir = newDir;
+          it.sourceName = newName;
+          count++;
+        }
+        if (count > 0) {
+          await writeJsonAtomic(VOCAB_FILE, { version: 1, updatedAt: Date.now(), items: list });
+        }
+        return count;
+      });
+      sendJson(res, 200, { ok: true, updated, sampleHash });
+      return true;
+    }
+
     if (pathname !== '/api/vocab') return false;
 
     if (req.method === 'GET' || req.method === 'HEAD') {
@@ -197,6 +268,7 @@ function createVocabRoutes({ appDir }) {
       }
 
       const items = sanitizeVocabList(body.items);
+      await enrichSampleHashes(items);
       const now = await enqueueWrite(async () => {
         const ts = Date.now();
         await writeJsonAtomic(VOCAB_FILE, { version: 1, updatedAt: ts, items });

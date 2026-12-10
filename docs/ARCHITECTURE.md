@@ -13,7 +13,8 @@ src/
     http_utils.js      JSON/纯文本响应、请求体解析、并发限流与批量异步日志
     auth.js            本机访问令牌、HttpOnly Cookie、一次性票据、DNS 重绑定与 CSRF 防护
     files.js           safeJoin 路径校验、MIME 策略、Range 传输、mtime/size 指纹头、编码探测与递归找图
-    routes/            按业务域拆分的路由处理器（static.js / files.js / translate.js / companion.js / annotations.js / vocab.js）
+    fingerprint.js     统一路径哈希、文件头尾采样哈希、mtime:size 变更指纹与工作区相对路径工具
+    routes/            按业务域拆分的路由处理器（static.js / files.js / translate.js / companion.js / annotations.js / vocab.js / state.js）
   translator/          服务端翻译、查词、语音与 PDF 引擎（工厂装配，严格单向分层）
     index.js           薄总装入口，对外统一导出全部 41 个接口
     http.js            无状态 HTTP 请求、重试、重定向跟踪与并发限流
@@ -31,9 +32,9 @@ src/
   renderer/            纯前端原生 ES Modules，零构建步骤（严格单向分层 core/ ← renderers/ ← features/ ← app.js）
     index.html
     app.js             薄调度入口：文件打开分流、标签/跳转历史装配、Web 本地 File API 预览、启动与 actions 桥接注册
-    core/              底座层（dom.js / api.js / libs.js / state.js / sanitize.js）
+    core/              底座层（dom.js / api.js / libs.js / state.js / state-sync.js / sanitize.js）
     renderers/         渲染层（prose.js / markdown.js / office.js / media.js / pdf-extract.js / pdf-flow.js / pdf.js）
-    features/          交互层（nav.js / lightbox.js / find.js / lookup.js / bilingual.js / settings.js / engine-installer.js / right-panel.js / companion-note.js / annotation-anchor.js / annotation-export.js / annotations.js / tabs.js / jump-history.js / onboarding.js / vocab.js / workspace.js / tts-webaudio.js / tts-audio.js / tts.js）
+    features/          交互层（nav.js / lightbox.js / find.js / lookup.js / bilingual.js / settings.js / engine-installer.js / right-panel.js / companion-note.js / annotation-anchor.js / annotation-export.js / annotations.js / tabs.js / jump-history.js / onboarding.js / vocab.js / workspace.js / auto-reload.js / tts-webaudio.js / tts-audio.js / tts.js）
     assets/onboarding/ 离线上手文档、示意图与演示音频
     style.css
     vendor/            npm run setup 从 node_modules 复制，不入库

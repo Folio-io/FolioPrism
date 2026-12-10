@@ -9,50 +9,13 @@ const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { sendJson, readJsonBody } = require('../http_utils');
+const { pathHashOf, computeFileSampleHash } = require('../fingerprint');
 
 const MAX_BODY_BYTES = 2 * 1024 * 1024;
-const SAMPLE_BYTES = 65536;
 const VALID_COLORS = new Set(['anno-yellow', 'anno-green', 'anno-blue', 'anno-pink']);
 const VALID_DOC_KINDS = new Set(['markdown', 'html', 'docx', 'pdf']);
 const VALID_ANCHOR_MODES = new Set(['pdf-flow', 'prose']);
 const UNSAFE_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
-
-function pathHashOf(filePath) {
-  const resolved = path.resolve(String(filePath));
-  const norm = process.platform === 'win32' ? resolved.toLowerCase() : resolved;
-  return crypto.createHash('sha1').update(norm).digest('hex');
-}
-
-async function computeFileSampleHash(filePath) {
-  let fh = null;
-  try {
-    fh = await fs.promises.open(filePath, 'r');
-    const st = await fh.stat();
-    if (!st.isFile()) return { sampleHash: '', size: 0 };
-    const size = st.size;
-    const headLen = Math.min(SAMPLE_BYTES, size);
-    const tailLen = Math.min(SAMPLE_BYTES, size);
-    const headBuf = Buffer.alloc(headLen);
-    if (headLen > 0) await fh.read(headBuf, 0, headLen, 0);
-    const tailBuf = Buffer.alloc(tailLen);
-    if (tailLen > 0) {
-      const tailOffset = Math.max(0, size - tailLen);
-      await fh.read(tailBuf, 0, tailLen, tailOffset);
-    }
-    const h = crypto.createHash('sha256');
-    h.update(String(size) + '\0');
-    h.update(headBuf);
-    h.update('\0');
-    h.update(tailBuf);
-    return { sampleHash: h.digest('hex'), size };
-  } catch (_) {
-    return { sampleHash: '', size: 0 };
-  } finally {
-    if (fh) {
-      try { await fh.close(); } catch (_) { /* ignore */ }
-    }
-  }
-}
 
 function clampStr(v, maxLen) {
   if (typeof v !== 'string') return '';

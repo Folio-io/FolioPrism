@@ -339,13 +339,33 @@ function renderOutline() {
   }
 }
 
-function handleSelectionCheck() {
+function handleSelectionCheck(e) {
+  if (typeof actions.isWordTipDragging === 'function' && actions.isWordTipDragging()) {
+    hideSelectionBar();
+    return;
+  }
+  const target = e && e.target ? (e.target.nodeType === 3 ? e.target.parentElement : e.target) : null;
+  if (target && typeof target.closest === 'function' && target.closest('#word-tip')) {
+    hideSelectionBar();
+    return;
+  }
   if (!SUPPORTED_KINDS.has(anno.docKind)) { hideSelectionBar(); return; }
   if (anno.docKind === 'pdf' && !(state.pdfFlow && state.pdfFlow.active)) { hideSelectionBar(); return; }
   const sel = typeof window !== 'undefined' && typeof window.getSelection === 'function' ? window.getSelection() : null;
   if (!sel || sel.isCollapsed || !sel.rangeCount) { hideSelectionBar(); return; }
   let rawRange = null;
   try { rawRange = sel.getRangeAt(0); } catch (_) { rawRange = null; }
+  const startEl = rawRange && rawRange.startContainer
+    ? (rawRange.startContainer.nodeType === 1 ? rawRange.startContainer : rawRange.startContainer.parentElement)
+    : null;
+  const endEl = rawRange && rawRange.endContainer
+    ? (rawRange.endContainer.nodeType === 1 ? rawRange.endContainer : rawRange.endContainer.parentElement)
+    : null;
+  if ((startEl && startEl.closest && startEl.closest('#word-tip')) ||
+      (endEl && endEl.closest && endEl.closest('#word-tip'))) {
+    hideSelectionBar();
+    return;
+  }
   const built = rawRange ? buildAnchorFromRange(rawRange) : null;
   if (!built) { hideSelectionBar(); return; }
   const rect = getRangeRect(built.range) || getRangeRect(rawRange);

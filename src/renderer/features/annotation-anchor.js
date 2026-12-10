@@ -180,15 +180,22 @@ function resolveBoundaryOffset(blockEl, segments, container, offset, isEnd) {
 }
 
 export function buildAnchorFromRange(range) {
-  if (!range || !range.startContainer) return null;
+  if (!range || !range.startContainer || !range.endContainer) return null;
   const content = $('#content');
   const startEl = asEl(range.startContainer);
-  if (!content || !startEl || (startEl !== content && !startEl.closest('#content'))) return null;
+  const endEl = asEl(range.endContainer);
+  if (!content || !startEl || !endEl) return null;
+  if (startEl !== content && !startEl.closest('#content')) return null;
+  if (endEl !== content && !endEl.closest('#content')) return null;
+  if (startEl.closest('#word-tip') || endEl.closest('#word-tip')) return null;
 
   const flowBlock = startEl.closest('.pdf-flow-block');
   const isFlow = Boolean(flowBlock);
-  if (isFlow && startEl.closest(ANNO_FLOW_EXCLUDE_SELECTOR)) return null;
-  if (!isFlow && (startEl.closest('.pdf-wrap') || startEl.closest(ANNO_PROSE_EXCLUDE_SELECTOR))) return null;
+  if (isFlow && (startEl.closest(ANNO_FLOW_EXCLUDE_SELECTOR) || endEl.closest(ANNO_FLOW_EXCLUDE_SELECTOR))) return null;
+  if (!isFlow && (
+    startEl.closest('.pdf-wrap') || endEl.closest('.pdf-wrap') ||
+    startEl.closest(ANNO_PROSE_EXCLUDE_SELECTOR) || endEl.closest(ANNO_PROSE_EXCLUDE_SELECTOR)
+  )) return null;
 
   const blockEl = isFlow ? flowBlock : findNearestProseBlock(startEl);
   if (!blockEl) return null;
