@@ -95,6 +95,7 @@ export async function speakOne(text, el, opts) {
           tts.lastMetric.how = how;
         }
         if (nextChunk) prefetchTtsUrl(nextChunk, langHint);
+      if (chunks[k + 2]) prefetchTtsUrl(chunks[k + 2], langHint);
       }
     });
     if (seq !== tts.seq) return;
@@ -287,6 +288,8 @@ export function playSegment(i) {
       }
       // 首句开始播放后再预取下一句，避免抢占首句合成带宽
       if (next) prefetchTtsUrl(next.text, next.lang);
+      const next2 = tts.segments[i + 2];
+      if (next2) prefetchTtsUrl(next2.text, next2.lang);
     }
   }).then((r) => {
     if (seq !== tts.seq) return;

@@ -4,7 +4,7 @@
 
 import { $, $$, escapeHtml, dirOf, toast } from '../core/dom.js';
 import { state, actions } from '../core/state.js';
-import { apiPost } from '../core/api.js';
+import { apiPost, runConcurrentTranslateBatches } from '../core/api.js';
 import { loadPdfPagesCached } from './pdf-extract.js';
 
 /**
@@ -22,44 +22,34 @@ export function attachPdfFlowController({
 }) {
   const localMode = Boolean(isLocal || localSource);
   const docDir = localMode || state.isWebLocalFile ? '' : dirOf(filePath || '');
-  let flowActive = false;
-  let flowLoaded = false;
-  let flowLoadPromise = null;
-  let flowGen = 0;
-  let flowView = 'dual'; // src | dual | zh
-  let flowGran = 'para'; // para | sent
-  let flowCurrentPage = 1;
-  let flowPendingReadPage = null;
-  let pageRecs = [];
-  let flowBarEl = null;
-  let flowBodyEl = null;
-  let flowPageSelectEl = null;
-  let flowPrevBtn = null;
-  let flowNextBtn = null;
-  let flowTransPageBtn = null;
+  let flowActive = false, flowLoaded = false, flowLoadPromise = null, flowGen = 0;
+  let flowView = 'dual', flowGran = 'para', flowCurrentPage = 1, flowPendingReadPage = null;
+  let pageRecs = [], flowObserver = null, flowAbortCtrl = null, activePageJobs = 0, controller = null;
+  let flowBarEl = null, flowBodyEl = null, flowPageSelectEl = null, flowPrevBtn = null, flowNextBtn = null, flowTransPageBtn = null;
 
+  const isAlive = () => Boolean(alive() && state.pdfFlow === controller);
+  const disconnectObserver = () => { if (flowObserver) { flowObserver.disconnect(); flowObserver = null; } };
+  const abortFlowTasks = () => {
+    if (flowAbortCtrl) { try { flowAbortCtrl.abort(); } catch (_) { /* ignore */ } flowAbortCtrl = null; }
+  };
+  const getFlowSignal = () => {
+    if (typeof AbortController !== 'function') return undefined;
+    if (!flowAbortCtrl || flowAbortCtrl.signal.aborted) flowAbortCtrl = new AbortController();
+    return flowAbortCtrl.signal;
+  };
   const fallbackCache = new Map();
   const getBiCache = () => (typeof actions.getBiCache === 'function' ? actions.getBiCache() : fallbackCache);
   const shouldSkip = (t) => (typeof actions.shouldSkipTranslation === 'function' ? actions.shouldSkipTranslation(t) : false);
   const splitSents = (t) => (typeof actions.splitSentences === 'function' ? actions.splitSentences(t) : [{ text: t }]);
   const splitLong = (raw, maxLen) => (typeof actions.splitLongPiece === 'function' ? actions.splitLongPiece(raw, maxLen) : [raw]);
-  const setTranslated = (el, zh) => {
-    if (typeof actions.setTranslatedNodeText === 'function') actions.setTranslatedNodeText(el, zh);
-    else el.textContent = zh;
-  };
-  const makeTtsBtn = (getText, el, opts) => (
-    typeof actions.makeTtsButton === 'function' ? actions.makeTtsButton(getText, el, opts) : document.createElement('span')
-  );
-  const readTransText = (el) => (
-    typeof actions.readableTranslationText === 'function' ? actions.readableTranslationText(el) : (el ? el.textContent.trim() : '')
-  );
-  const notifyMutated = () => {
-    if (typeof actions.onDocContentMutated === 'function') actions.onDocContentMutated();
-  };
+  const setTranslated = (el, zh) => { if (typeof actions.setTranslatedNodeText === 'function') actions.setTranslatedNodeText(el, zh); else el.textContent = zh; };
+  const makeTtsBtn = (getText, el, opts) => (typeof actions.makeTtsButton === 'function' ? actions.makeTtsButton(getText, el, opts) : document.createElement('span'));
+  const readTransText = (el) => (typeof actions.readableTranslationText === 'function' ? actions.readableTranslationText(el) : (el ? el.textContent.trim() : ''));
+  const notifyMutated = () => { if (typeof actions.onDocContentMutated === 'function') actions.onDocContentMutated(); };
 
   function syncTopBilingualButton() {
     const topBtn = $('#btn-bilingual');
-    if (!topBtn || !alive()) return;
+    if (!topBtn || !isAlive()) return;
     if (!flowActive) {
       topBtn.classList.remove('active');
       topBtn.textContent = '双语';
@@ -89,26 +79,89 @@ export function attachPdfFlowController({
   }
 
   function syncFlowPageNav() {
+    const curIdx = pageRecs.findIndex((r) => r.page === flowCurrentPage);
     if (flowPageSelectEl) flowPageSelectEl.value = String(flowCurrentPage);
-    if (flowPrevBtn) flowPrevBtn.disabled = flowCurrentPage <= 1;
-    if (flowNextBtn) flowNextBtn.disabled = flowCurrentPage >= pageRecs.length;
+    if (flowPrevBtn) flowPrevBtn.disabled = curIdx <= 0;
+    if (flowNextBtn) flowNextBtn.disabled = curIdx < 0 || curIdx >= pageRecs.length - 1;
+  }
+
+  function hydratePage(rec) {
+    if (!rec || rec.hydrated) return false;
+    rec.hydrated = true;
+    if (flowObserver && rec.sectionEl) flowObserver.unobserve(rec.sectionEl);
+    (rec.rawBlocks || []).forEach((b) => {
+      const text = String(b.text || '').replace(/\s+/g, ' ').trim();
+      if (!text) return;
+      const blockEl = document.createElement('div');
+      blockEl.className = 'pdf-flow-block';
+      blockEl.dataset.blockId = b.id || '';
+      const srcEl = document.createElement(b.kind === 'heading' ? 'h3' : 'p');
+      srcEl.className = 'pdf-flow-src';
+      const srcTextEl = document.createElement('span');
+      srcTextEl.className = 'pdf-flow-src-text';
+      srcTextEl.textContent = text;
+      const blkTransBtn = document.createElement('button');
+      blkTransBtn.type = 'button';
+      blkTransBtn.className = 'pdf-block-trans-btn';
+      blkTransBtn.title = '翻译本段';
+      blkTransBtn.setAttribute('aria-label', '翻译本段');
+      blkTransBtn.textContent = '译';
+      srcEl.appendChild(srcTextEl);
+      srcEl.appendChild(blkTransBtn);
+      srcEl.appendChild(makeTtsBtn(() => text, srcEl));
+      const transWrap = document.createElement('div');
+      transWrap.className = 'pdf-flow-trans';
+      blockEl.appendChild(srcEl);
+      blockEl.appendChild(transWrap);
+      rec.sectionEl.appendChild(blockEl);
+      const blkRec = {
+        id: b.id || '', page: rec.page, kind: b.kind || 'paragraph', text,
+        blockEl, srcEl, transBtn: blkTransBtn, transWrap, pageRec: rec,
+        translating: false, translated: '', hasTrans: false,
+        sentActive: false, sentMap: new Map(), sentLines: []
+      };
+      blkTransBtn.addEventListener('click', (e) => {
+        e.preventDefault(); e.stopPropagation();
+        flowCurrentPage = rec.page; syncFlowPageNav(); translateFlowBlock(blkRec);
+      });
+      rec.blocks.push(blkRec);
+      renderBlockTranslation(blkRec, { quiet: true });
+    });
+    if (rec.sectionEl.style) rec.sectionEl.style.minHeight = '';
+    updatePageStatus(rec);
+    return true;
   }
 
   function goToFlowPage(pageNum) {
     const total = pageRecs.length;
     if (!total) return;
-    const p = Math.max(1, Math.min(total, parseInt(pageNum, 10) || 1));
+    const parsed = parseInt(pageNum, 10);
+    let idx = Number.isFinite(parsed) ? pageRecs.findIndex((r) => r.page === parsed) : -1;
+    if (idx < 0) idx = Math.max(0, Math.min(total - 1, (parsed || 1) - 1));
+    const rec = pageRecs[idx];
+    if (!rec) return;
+    const p = rec.page;
     if (p !== flowCurrentPage && typeof actions.pushJumpPoint === 'function') actions.pushJumpPoint('PDF 第 ' + flowCurrentPage + ' 页');
     flowCurrentPage = p;
     syncFlowPageNav();
-    const rec = pageRecs[p - 1];
-    if (rec && rec.sectionEl && typeof rec.sectionEl.scrollIntoView === 'function') {
-      rec.sectionEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    let hydratedAny = false;
+    for (let d = -1; d <= 1; d++) {
+      if (hydratePage(pageRecs[idx + d])) hydratedAny = true;
+    }
+    if (hydratedAny) notifyMutated();
+    const hasLazyAbove = pageRecs.some((r, i) => i < idx && !r.hydrated);
+    if (rec.sectionEl && typeof rec.sectionEl.scrollIntoView === 'function') {
+      rec.sectionEl.scrollIntoView({ behavior: hasLazyAbove ? 'instant' : 'smooth', block: 'start' });
     }
   }
 
   function updatePageStatus(rec) {
     if (!rec) return;
+    if (!rec.hydrated) {
+      if (rec.statusEl) rec.statusEl.textContent = '共 ' + (rec.rawBlocks || []).length + ' 段（滚动加载）';
+      if (rec.transBtn && !rec.translating) rec.transBtn.textContent = '翻译本页';
+      return;
+    }
     const total = rec.blocks.length;
     const done = rec.blocks.filter((b) => b.hasTrans).length;
     if (rec.statusEl) {
@@ -219,12 +272,13 @@ export function attachPdfFlowController({
         return;
       }
       const gen = flowGen;
+      const sig = getFlowSignal();
       blk.translating = true;
       blk.transBtn.disabled = true;
       blk.transBtn.textContent = '译中…';
       try {
-        const r = await apiPost('/api/translate', { texts: [blk.text], dir: docDir });
-        if (!alive() || gen !== flowGen) return;
+        const r = await apiPost('/api/translate', { texts: [blk.text], dir: docDir }, sig ? { signal: sig } : undefined);
+        if (!isAlive() || gen !== flowGen) return;
         const tr = r && r.translations && r.translations[0] ? String(r.translations[0]).trim() : '';
         if (!tr) {
           toast('本段翻译失败，请稍后重试', 'warn');
@@ -233,10 +287,10 @@ export function attachPdfFlowController({
         if (tr !== blk.text) biCache.set(blk.text, tr);
         blk.translated = tr;
       } catch (e) {
-        if (alive() && gen === flowGen) toast('翻译失败：' + e.message, 'err');
+        if (isAlive() && gen === flowGen && !(e && e.name === 'AbortError')) toast('翻译失败：' + e.message, 'err');
       } finally {
-        blk.translating = false;
-        if (alive() && gen === flowGen) {
+        if (isAlive() && gen === flowGen) {
+          blk.translating = false;
           blk.transBtn.disabled = false;
           renderBlockTranslation(blk);
           updatePageStatus(blk.pageRec);
@@ -268,15 +322,16 @@ export function attachPdfFlowController({
       return;
     }
     const gen = flowGen;
+    const sig = getFlowSignal();
     blk.translating = true;
     blk.transBtn.disabled = true;
     blk.transBtn.textContent = '译中…';
     try {
       for (let i = 0; i < missing.length; i += 20) {
-        if (!alive() || gen !== flowGen) return;
+        if (!isAlive() || gen !== flowGen) return;
         const part = missing.slice(i, i + 20);
-        const r = await apiPost('/api/translate', { texts: part, dir: docDir });
-        if (!alive() || gen !== flowGen) return;
+        const r = await apiPost('/api/translate', { texts: part, dir: docDir }, sig ? { signal: sig } : undefined);
+        if (!isAlive() || gen !== flowGen) return;
         const trs = (r && r.translations) || [];
         part.forEach((t, j) => {
           const zh = trs[j] ? String(trs[j]).trim() : '';
@@ -285,10 +340,10 @@ export function attachPdfFlowController({
         });
       }
     } catch (e) {
-      if (alive() && gen === flowGen) toast('翻译失败：' + e.message, 'err');
+      if (isAlive() && gen === flowGen && !(e && e.name === 'AbortError')) toast('翻译失败：' + e.message, 'err');
     } finally {
-      blk.translating = false;
-      if (alive() && gen === flowGen) {
+      if (isAlive() && gen === flowGen) {
+        blk.translating = false;
         blk.transBtn.disabled = false;
         renderBlockTranslation(blk);
         updatePageStatus(blk.pageRec);
@@ -301,6 +356,7 @@ export function attachPdfFlowController({
     const pNum = parseInt(pageNum, 10) || flowCurrentPage || 1;
     const rec = pageRecs.find((r) => r.page === pNum);
     if (!rec || rec.translating) return;
+    if (hydratePage(rec)) notifyMutated();
     flowCurrentPage = pNum;
     syncFlowPageNav();
     if (flowView === 'src') {
@@ -351,7 +407,10 @@ export function attachPdfFlowController({
     }
 
     const gen = flowGen;
+    const granAtStart = flowGran;
+    const sig = getFlowSignal();
     rec.translating = true;
+    activePageJobs++;
     if (rec.transBtn) {
       rec.transBtn.disabled = true;
       rec.transBtn.textContent = '译 ' + done + '/' + total;
@@ -363,48 +422,46 @@ export function attachPdfFlowController({
 
     let failed = 0;
     try {
-      const BATCH = 20;
-      for (let i = 0; i < missing.length; i += BATCH) {
-        if (!alive() || gen !== flowGen) return;
-        const part = missing.slice(i, i + BATCH);
-        const r = await apiPost('/api/translate', { texts: part, dir: docDir });
-        if (!alive() || gen !== flowGen) return;
-        const trs = (r && r.translations) || [];
-        let got = 0;
-        part.forEach((t, j) => {
-          const zh = trs[j] ? String(trs[j]).trim() : '';
-          if (!zh) {
-            failed++;
-            return;
-          }
-          if (zh !== t) biCache.set(t, zh);
-          got++;
-        });
-        done += got;
-        rec.blocks.forEach((blk) => {
-          if (flowGran === 'sent') {
-            blk.sentActive = true;
-          } else {
-            const cached = biCache.get(blk.text);
-            if (cached) blk.translated = cached;
-          }
-          renderBlockTranslation(blk);
-        });
-        updatePageStatus(rec);
-        if (rec.transBtn) rec.transBtn.textContent = '译 ' + done + '/' + total;
-        if (flowTransPageBtn) flowTransPageBtn.textContent = '译第 ' + pNum + ' 页 ' + done + '/' + total;
-      }
-      if (alive() && gen === flowGen) {
+      const res = await runConcurrentTranslateBatches({
+        texts: missing,
+        dir: docDir,
+        cache: biCache,
+        concurrency: 3,
+        priorityCount: Math.min(missing.length, 16),
+        firstBatchSize: 8,
+        batchSize: 20,
+        signal: sig,
+        isCancelled: () => !isAlive() || gen !== flowGen || granAtStart !== flowGran,
+        onBatchDone: ({ got }) => {
+          done += got;
+          if (!isAlive() || gen !== flowGen || granAtStart !== flowGran) return;
+          rec.blocks.forEach((blk) => {
+            if (granAtStart === 'sent') {
+              blk.sentActive = true;
+            } else {
+              const cached = biCache.get(blk.text);
+              if (cached) blk.translated = cached;
+            }
+            renderBlockTranslation(blk);
+          });
+          updatePageStatus(rec);
+          if (rec.transBtn) rec.transBtn.textContent = '译 ' + done + '/' + total;
+          if (flowTransPageBtn) flowTransPageBtn.textContent = '译第 ' + pNum + ' 页 ' + done + '/' + total;
+        },
+      });
+      failed = res.failed;
+      if (isAlive() && gen === flowGen && granAtStart === flowGran) {
         if (failed) toast('第 ' + pNum + ' 页已翻译，但有 ' + failed + ' 处失败，可再次点击重试', 'warn');
         else toast('第 ' + pNum + ' 页翻译完成');
       }
     } catch (e) {
-      if (alive() && gen === flowGen) toast('第 ' + pNum + ' 页翻译失败：' + e.message, 'err');
+      if (isAlive() && gen === flowGen && !(e && e.name === 'AbortError')) toast('第 ' + pNum + ' 页翻译失败：' + e.message, 'err');
     } finally {
-      rec.translating = false;
-      if (alive() && gen === flowGen) {
+      if (isAlive() && gen === flowGen) {
+        rec.translating = false;
         if (rec.transBtn) rec.transBtn.disabled = false;
-        if (flowTransPageBtn) {
+        activePageJobs = Math.max(0, activePageJobs - 1);
+        if (flowTransPageBtn && activePageJobs === 0) {
           flowTransPageBtn.disabled = false;
           flowTransPageBtn.textContent = '逐页翻译';
         }
@@ -413,27 +470,32 @@ export function attachPdfFlowController({
     }
   }
 
-  function clearFlowTranslations() {
+  function cancelInFlightFlow() {
     flowGen++;
+    abortFlowTasks();
+    activePageJobs = 0;
     pageRecs.forEach((rec) => {
       rec.translating = false;
       if (rec.transBtn) rec.transBtn.disabled = false;
       rec.blocks.forEach((blk) => {
         blk.translating = false;
-        blk.translated = '';
-        blk.hasTrans = false;
-        blk.sentActive = false;
-        blk.sentMap.clear();
-        blk.sentLines = [];
-        if (blk.transBtn) blk.transBtn.disabled = false;
+        if (blk.transBtn) { blk.transBtn.disabled = false; blk.transBtn.textContent = blk.hasTrans ? '已译' : '译'; }
+      });
+      updatePageStatus(rec);
+    });
+    if (flowTransPageBtn) { flowTransPageBtn.disabled = false; flowTransPageBtn.textContent = '逐页翻译'; }
+  }
+
+  function clearFlowTranslations() {
+    cancelInFlightFlow();
+    pageRecs.forEach((rec) => {
+      rec.blocks.forEach((blk) => {
+        blk.translated = ''; blk.hasTrans = false; blk.sentActive = false;
+        blk.sentMap.clear(); blk.sentLines = [];
         renderBlockTranslation(blk);
       });
       updatePageStatus(rec);
     });
-    if (flowTransPageBtn) {
-      flowTransPageBtn.disabled = false;
-      flowTransPageBtn.textContent = '逐页翻译';
-    }
   }
 
   function setFlowView(view) {
@@ -443,10 +505,12 @@ export function attachPdfFlowController({
   }
 
   function setFlowGran(gran) {
-    flowGran = gran === 'sent' ? 'sent' : 'para';
+    const next = gran === 'sent' ? 'sent' : 'para';
+    if (next !== flowGran) cancelInFlightFlow();
+    flowGran = next;
     syncFlowGranButtons();
     pageRecs.forEach((rec) => {
-      rec.blocks.forEach((blk) => renderBlockTranslation(blk, { quiet: true }));
+      if (rec.hydrated) rec.blocks.forEach((blk) => renderBlockTranslation(blk, { quiet: true }));
       updatePageStatus(rec);
     });
     notifyMutated();
@@ -463,8 +527,10 @@ export function attachPdfFlowController({
       });
     };
 
+    let hydratedAny = false;
     pageRecs.forEach((rec) => {
       if (onlyPage != null && rec.page !== onlyPage) return;
+      if (hydratePage(rec)) hydratedAny = true;
       rec.blocks.forEach((blk) => {
         if (flowGran === 'sent' && blk.sentLines && blk.sentLines.length) {
           blk.sentLines.forEach((line) => {
@@ -494,6 +560,7 @@ export function attachPdfFlowController({
         });
       });
     });
+    if (hydratedAny) notifyMutated();
     return segs;
   }
 
@@ -596,102 +663,58 @@ export function attachPdfFlowController({
       sectionEl.appendChild(headEl);
 
       const rec = {
-        page: pNum,
-        sectionEl,
-        statusEl,
-        transBtn: pageTransBtn,
-        translating: false,
-        blocks: []
+        page: pNum, sectionEl, statusEl, transBtn: pageTransBtn,
+        translating: false, hydrated: false, rawBlocks: pg.blocks || [], blocks: []
       };
-
       pageTransBtn.addEventListener('click', () => translateFlowPage(pNum));
       pageReadBtn.addEventListener('click', () => readFlowPage(pNum));
-
-      (pg.blocks || []).forEach((b) => {
-        const text = String(b.text || '').replace(/\s+/g, ' ').trim();
-        if (!text) return;
-        const blockEl = document.createElement('div');
-        blockEl.className = 'pdf-flow-block';
-        blockEl.dataset.blockId = b.id || '';
-
-        const srcEl = document.createElement(b.kind === 'heading' ? 'h3' : 'p');
-        srcEl.className = 'pdf-flow-src';
-        const srcTextEl = document.createElement('span');
-        srcTextEl.className = 'pdf-flow-src-text';
-        srcTextEl.textContent = text;
-        const blkTransBtn = document.createElement('button');
-        blkTransBtn.type = 'button';
-        blkTransBtn.className = 'pdf-block-trans-btn';
-        blkTransBtn.title = '翻译本段';
-        blkTransBtn.setAttribute('aria-label', '翻译本段');
-        blkTransBtn.textContent = '译';
-        const blkTtsBtn = makeTtsBtn(() => text, srcEl);
-
-        srcEl.appendChild(srcTextEl);
-        srcEl.appendChild(blkTransBtn);
-        srcEl.appendChild(blkTtsBtn);
-
-        const transWrap = document.createElement('div');
-        transWrap.className = 'pdf-flow-trans';
-
-        blockEl.appendChild(srcEl);
-        blockEl.appendChild(transWrap);
-        sectionEl.appendChild(blockEl);
-
-        const blkRec = {
-          id: b.id || '',
-          page: pNum,
-          kind: b.kind || 'paragraph',
-          text,
-          blockEl,
-          srcEl,
-          transBtn: blkTransBtn,
-          transWrap,
-          pageRec: rec,
-          translating: false,
-          translated: '',
-          hasTrans: false,
-          sentActive: false,
-          sentMap: new Map(),
-          sentLines: []
-        };
-
-        blkTransBtn.addEventListener('click', (e) => {
-          e.preventDefault();
-          e.stopPropagation();
-          flowCurrentPage = pNum;
-          syncFlowPageNav();
-          translateFlowBlock(blkRec);
-        });
-
-        rec.blocks.push(blkRec);
-        renderBlockTranslation(blkRec, { quiet: true });
-      });
-
-      updatePageStatus(rec);
+      const useLazy = pages.length > 6 && typeof IntersectionObserver === 'function';
+      if (!useLazy || idx < 3) {
+        hydratePage(rec);
+      } else {
+        if (sectionEl.style) sectionEl.style.minHeight = Math.max(240, (pg.blocks || []).length * 42) + 'px';
+        statusEl.textContent = '共 ' + (pg.blocks || []).length + ' 段（滚动加载）';
+      }
       pageRecs.push(rec);
       innerEl.appendChild(sectionEl);
     });
 
-    flowCurrentPage = 1;
+    disconnectObserver();
+    if (pages.length > 6 && typeof IntersectionObserver === 'function') {
+      flowObserver = new IntersectionObserver((entries) => {
+        if (!isAlive()) { disconnectObserver(); return; }
+        let hydratedAny = false;
+        entries.forEach((en) => {
+          if (!en.isIntersecting) return;
+          const pNum = parseInt(en.target.dataset.page, 10);
+          const r = pageRecs.find((x) => x.page === pNum);
+          if (r && !r.hydrated) {
+            if (hydratePage(r)) hydratedAny = true;
+          } else if (flowObserver) {
+            flowObserver.unobserve(en.target);
+          }
+        });
+        if (hydratedAny) notifyMutated();
+      }, { rootMargin: '800px 0px' });
+      pageRecs.forEach((r) => { if (!r.hydrated) flowObserver.observe(r.sectionEl); });
+    }
+
+    flowCurrentPage = pageRecs[0] ? pageRecs[0].page : 1;
     syncFlowPageNav();
     syncFlowGranButtons();
     syncFlowViewClass();
 
-    if (flowPrevBtn) flowPrevBtn.addEventListener('click', () => goToFlowPage(flowCurrentPage - 1));
-    if (flowNextBtn) flowNextBtn.addEventListener('click', () => goToFlowPage(flowCurrentPage + 1));
-    if (flowPageSelectEl) {
-      flowPageSelectEl.addEventListener('change', () => goToFlowPage(flowPageSelectEl.value));
-    }
-    if (flowTransPageBtn) {
-      flowTransPageBtn.addEventListener('click', () => translateFlowPage(flowCurrentPage));
-    }
-    $$('.pdf-flow-gran button', bar).forEach((b) => {
-      b.addEventListener('click', () => setFlowGran(b.dataset.gran));
-    });
-    $$('.pdf-flow-view button', bar).forEach((b) => {
-      b.addEventListener('click', () => setFlowView(b.dataset.view));
-    });
+    const stepFlowPage = (delta) => {
+      const i = pageRecs.findIndex((r) => r.page === flowCurrentPage);
+      const nextRec = pageRecs[Math.max(0, Math.min(pageRecs.length - 1, (i < 0 ? 0 : i) + delta))];
+      if (nextRec) goToFlowPage(nextRec.page);
+    };
+    if (flowPrevBtn) flowPrevBtn.addEventListener('click', () => stepFlowPage(-1));
+    if (flowNextBtn) flowNextBtn.addEventListener('click', () => stepFlowPage(1));
+    if (flowPageSelectEl) flowPageSelectEl.addEventListener('change', () => goToFlowPage(flowPageSelectEl.value));
+    if (flowTransPageBtn) flowTransPageBtn.addEventListener('click', () => translateFlowPage(flowCurrentPage));
+    $$('.pdf-flow-gran button', bar).forEach((b) => b.addEventListener('click', () => setFlowGran(b.dataset.gran)));
+    $$('.pdf-flow-view button', bar).forEach((b) => b.addEventListener('click', () => setFlowView(b.dataset.view)));
     notifyMutated();
   }
 
@@ -702,30 +725,24 @@ export function attachPdfFlowController({
   function ensureFlowLoaded() {
     if (flowLoaded) return Promise.resolve();
     if (flowLoadPromise) return flowLoadPromise;
-    if (flowRoot) {
-      flowRoot.innerHTML = '<div class="pdf-flow-loading">正在抽取 PDF 段落结构…</div>';
-    }
+    if (flowRoot) flowRoot.innerHTML = '<div class="pdf-flow-loading">正在抽取 PDF 段落结构…</div>';
     flowLoadPromise = (async () => {
       try {
         const data = await fetchFlowPages();
-        if (!alive()) return;
+        if (!isAlive()) return;
         if (!data) throw new Error('未能提取到 PDF 段落内容');
         if (data.lang) state.docLang = data.lang;
-        else if (data.sample && typeof actions.detectDocLanguage === 'function') {
-          actions.detectDocLanguage(data.sample, filePath);
-        }
+        else if (data.sample && typeof actions.detectDocLanguage === 'function') actions.detectDocLanguage(data.sample, filePath);
         flowLoaded = true;
         renderFlowPages(data);
       } catch (e) {
-        if (!alive()) return;
+        if (!isAlive()) return;
         if (!localMode && e && e.status === 409) {
           toast('PDF 流式阅读需要先安装 PDF 引擎，正在打开设置…', 'warn');
           if (typeof actions.openTranslateSettings === 'function') actions.openTranslateSettings(true);
           toggleFlowMode(false);
         } else {
-          if (flowRoot) {
-            flowRoot.innerHTML = '<div class="pdf-flow-loading">PDF 段落抽取失败：' + escapeHtml((e && e.message) || '未知错误') + '</div>';
-          }
+          if (flowRoot) flowRoot.innerHTML = '<div class="pdf-flow-loading">PDF 段落抽取失败：' + escapeHtml((e && e.message) || '未知错误') + '</div>';
           toast('PDF 段落抽取失败：' + ((e && e.message) || '未知错误'), 'err');
         }
       } finally {
@@ -737,19 +754,13 @@ export function attachPdfFlowController({
 
   function toggleFlowMode(forceState) {
     const next = forceState === undefined ? !flowActive : !!forceState;
-    if (next === flowActive) {
-      return flowActive ? (flowLoadPromise || Promise.resolve()) : Promise.resolve();
-    }
-    if (typeof actions.isTtsActive === 'function' && actions.isTtsActive() && typeof actions.stopTts === 'function') {
-      actions.stopTts();
-    }
+    if (next === flowActive) return flowActive ? (flowLoadPromise || Promise.resolve()) : Promise.resolve();
+    if (typeof actions.isTtsActive === 'function' && actions.isTtsActive() && typeof actions.stopTts === 'function') actions.stopTts();
+    if (!next) cancelInFlightFlow();
     flowActive = next;
     if (frames) frames.hidden = flowActive;
     if (flowRoot) flowRoot.hidden = !flowActive;
-    if (flowToggleBtn) {
-      flowToggleBtn.classList.toggle('active', flowActive);
-      flowToggleBtn.textContent = flowActive ? '原版 PDF' : '流式阅读';
-    }
+    if (flowToggleBtn) { flowToggleBtn.classList.toggle('active', flowActive); flowToggleBtn.textContent = flowActive ? '原版 PDF' : '流式阅读'; }
     syncTopBilingualButton();
     const p = flowActive ? ensureFlowLoaded() : Promise.resolve();
     notifyMutated();
@@ -758,7 +769,7 @@ export function attachPdfFlowController({
 
   if (flowToggleBtn) flowToggleBtn.addEventListener('click', () => toggleFlowMode());
 
-  state.pdfFlow = {
+  controller = {
     get active() { return flowActive; },
     get view() { return flowView; },
     get gran() { return flowGran; },
@@ -766,23 +777,18 @@ export function attachPdfFlowController({
     currentPage: () => flowCurrentPage,
     toggle: toggleFlowMode,
     setView: setFlowView,
-    cycleView: () => {
-      const next = flowView === 'src' ? 'dual' : flowView === 'dual' ? 'zh' : 'src';
-      setFlowView(next);
-    },
+    cycleView: () => setFlowView(flowView === 'src' ? 'dual' : flowView === 'dual' ? 'zh' : 'src'),
     setGran: setFlowGran,
     goToPage: goToFlowPage,
     translatePage: translateFlowPage,
     translateBlock: translateFlowBlock,
     clearTranslations: clearFlowTranslations,
+    dispose: () => { cancelInFlightFlow(); disconnectObserver(); },
     extractPages: fetchFlowPages,
-    consumePendingPage: () => {
-      const p = flowPendingReadPage;
-      flowPendingReadPage = null;
-      return p;
-    },
+    consumePendingPage: () => { const p = flowPendingReadPage; flowPendingReadPage = null; return p; },
     collectSegments: collectFlowSegments
   };
+  state.pdfFlow = controller;
 
   return { clearFlowTranslations };
 }

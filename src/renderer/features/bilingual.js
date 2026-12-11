@@ -4,8 +4,17 @@
 
 import { $, $$, extOf, dirOf, toast } from '../core/dom.js';
 import { state, LS, runtimeCfg, actions } from '../core/state.js';
-import { apiPost } from '../core/api.js';
+import { apiPost, runConcurrentTranslateBatches } from '../core/api.js';
 import { DOM_NON_PROSE_SELECTOR, hasReadableProseBlocks } from '../renderers/prose.js';
+
+let biAbortCtrl = null;
+
+function abortBiRun() {
+  if (biAbortCtrl) {
+    try { biAbortCtrl.abort(); } catch (_) { /* ignore */ }
+    biAbortCtrl = null;
+  }
+}
 
 export const bi = {
   mode: 'off', // off | dual | zh
@@ -43,6 +52,7 @@ export function resetBilingual() {
 
 export function resetBilingualAfterConfigChange() {
   bi.cache.clear();
+  if (typeof actions.clearLookupCache === 'function') actions.clearLookupCache();
   clearBilingualDom();
   bi.mode = 'off';
   document.body.classList.remove('trans-dual', 'trans-zh');
@@ -75,6 +85,7 @@ export function setBilingualMode(mode, opts) {
 
 /** 关闭双语时把逐句重排过的正文还原，并清掉所有译文节点 */
 export function clearBilingualDom() {
+  abortBiRun();
   bi.gen++;
   bi.running = false;
   $$('#content .bi-lines-host').forEach((el) => {
@@ -399,6 +410,7 @@ function collectUnits() {
         el.classList.add('bi-lines-host');
         lines.forEach((line) => {
           units.push({
+            el: line.enEl,
             text: line.text,
             zh: '',
             fill: (zh) => {
@@ -424,6 +436,7 @@ function collectUnits() {
 
     let node = null;
     units.push({
+      el: el,
       text: text,
       zh: '',
       fill: (zh) => {
@@ -442,6 +455,47 @@ function collectUnits() {
     });
   });
   return units;
+}
+
+/** 按当前视口中心距离重排待翻译文本：可视区域 ±1 屏最先发出，无几何信息环境保持原序 */
+function prioritizeByViewport(units, missing) {
+  if (!missing || missing.length <= 1) {
+    return { ordered: missing || [], priorityCount: (missing || []).length };
+  }
+  const firstEl = new Map();
+  for (let i = 0; i < units.length; i++) {
+    const u = units[i];
+    if (u && u.el && !firstEl.has(u.text)) firstEl.set(u.text, u.el);
+  }
+  const vh = (typeof window !== 'undefined' && Number(window.innerHeight) > 0) ? window.innerHeight : 900;
+  const vc = vh / 2;
+  let hasGeometry = false;
+  const entries = missing.map((text, idx) => {
+    let dist = Infinity;
+    let inView = false;
+    const el = firstEl.get(text);
+    if (el && typeof el.getBoundingClientRect === 'function') {
+      try {
+        const r = el.getBoundingClientRect();
+        if (r && (r.top !== 0 || r.bottom !== 0 || r.height !== 0)) {
+          hasGeometry = true;
+          const mid = (r.top + r.bottom) / 2;
+          dist = Math.abs(mid - vc);
+          inView = r.bottom >= -vh && r.top <= vh * 2;
+        }
+      } catch (_) { /* ignore */ }
+    }
+    return { text, idx, dist, inView };
+  });
+  if (!hasGeometry) {
+    return { ordered: missing, priorityCount: 0 };
+  }
+  const near = entries.filter((e) => e.inView).sort((a, b) => (a.dist - b.dist) || (a.idx - b.idx));
+  const far = entries.filter((e) => !e.inView).sort((a, b) => (a.dist - b.dist) || (a.idx - b.idx));
+  return {
+    ordered: near.concat(far).map((e) => e.text),
+    priorityCount: near.length,
+  };
 }
 
 export async function translateCurrent(opts) {
@@ -506,38 +560,55 @@ export async function translateCurrent(opts) {
   updateBilingualButton(done, total);
   if (typeof actions.onDocContentMutated === 'function') actions.onDocContentMutated();
 
+  const unitsByText = new Map();
+  units.forEach((u) => {
+    let arr = unitsByText.get(u.text);
+    if (!arr) {
+      arr = [];
+      unitsByText.set(u.text, arr);
+    }
+    arr.push(u);
+  });
+
+  const { ordered, priorityCount } = prioritizeByViewport(units, missing);
+  abortBiRun();
+  const ctrl = typeof AbortController === 'function' ? new AbortController() : null;
+  biAbortCtrl = ctrl;
   let failed = 0;
   try {
-    const BATCH = 20;
-    for (let i = 0; i < missing.length; i += BATCH) {
-      if (gen !== bi.gen) return;
-      const part = missing.slice(i, i + BATCH);
-      const r = await apiPost('/api/translate', {
-        texts: part,
-        dir: state.isWebLocalFile ? '' : dirOf(file),
-      });
-      const trs = (r && r.translations) || [];
-      let got = 0;
-      part.forEach((t, j) => {
-        const zh = trs[j] ? String(trs[j]).trim() : '';
-        if (!zh) {
-          failed++;
-          return;
+    const res = await runConcurrentTranslateBatches({
+      texts: ordered,
+      dir: state.isWebLocalFile ? '' : dirOf(file),
+      cache: bi.cache,
+      concurrency: 3,
+      priorityCount: ordered.length > 40 ? priorityCount : 0,
+      firstBatchSize: 8,
+      batchSize: 20,
+      signal: ctrl ? ctrl.signal : undefined,
+      isCancelled: () => gen !== bi.gen,
+      onBatchDone: ({ filledTexts, got }) => {
+        // 只按实际成功条数推进，不要用 part.length 假装全部完成
+        done += got;
+        if (gen !== bi.gen) return;
+        for (let k = 0; k < filledTexts.length; k++) {
+          const t = filledTexts[k];
+          const zh = bi.cache.get(t) || '';
+          if (!zh) continue;
+          const matched = unitsByText.get(t);
+          if (!matched) continue;
+          for (let m = 0; m < matched.length; m++) {
+            const u = matched[m];
+            if (!u.zh) {
+              u.zh = zh;
+              u.fill(zh);
+            }
+          }
         }
-        // 译文和原文相同通常意味着服务端没翻（纯数字/公式），不算失败
-        if (zh !== t) bi.cache.set(t, zh);
-        got++;
-      });
-      // 只按实际成功条数推进，不要用 part.length 假装全部完成
-      done += got;
-      if (gen !== bi.gen) return;
-      units.forEach((u) => {
-        if (!u.zh) u.zh = bi.cache.get(u.text) || '';
-        if (u.zh) u.fill(u.zh);
-      });
-      updateBilingualButton(done, total);
-      if (typeof actions.onDocContentMutated === 'function') actions.onDocContentMutated();
-    }
+        updateBilingualButton(done, total);
+        if (typeof actions.onDocContentMutated === 'function') actions.onDocContentMutated();
+      },
+    });
+    failed = res.failed;
     if (gen === bi.gen) {
       if (failed) {
         toast('双语已生成，但有 ' + failed + ' 句翻译失败，可再次点击「双语」重试', 'warn');
@@ -546,8 +617,9 @@ export async function translateCurrent(opts) {
       }
     }
   } catch (e) {
-    if (gen === bi.gen) toast('翻译失败：' + e.message, 'err');
+    if (gen === bi.gen && !(e && e.name === 'AbortError')) toast('翻译失败：' + e.message, 'err');
   } finally {
+    if (biAbortCtrl === ctrl) biAbortCtrl = null;
     if (gen === bi.gen) {
       bi.running = false;
       updateBilingualButton(done, total);

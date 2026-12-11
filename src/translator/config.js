@@ -222,26 +222,32 @@ function sanitizePatch(patch) {
     if (glossary.byDir && typeof glossary.byDir === 'object' && !Array.isArray(glossary.byDir)) {
       const dirs = {};
       let nonEmptyCount = 0;
-      for (const k of Object.keys(glossary.byDir)) {
-        if (UNSAFE_KEYS.has(k)) continue;
-        const normKey = glossaryMod.normalizeDirKey(k);
-        if (!normKey || UNSAFE_KEYS.has(normKey)) continue;
-        const val = glossary.byDir[k];
-        if (typeof val !== 'string') continue;
-        const clamped = glossaryMod.clampUtf8Bytes(val, glossaryMod.GLOSSARY_MAX_BYTES);
+      forEachSafeGlossaryDir(glossary.byDir, (normKey, clamped) => {
         if (!clamped.trim()) {
           dirs[normKey] = '';
         } else if (nonEmptyCount < glossaryMod.BY_DIR_MAX || Object.prototype.hasOwnProperty.call(dirs, normKey)) {
           if (!Object.prototype.hasOwnProperty.call(dirs, normKey) || !dirs[normKey].trim()) nonEmptyCount++;
           dirs[normKey] = clamped;
         }
-      }
+      });
       if (Object.keys(dirs).length) g.byDir = dirs;
     }
     if (Object.keys(g).length) out.glossary = g;
   }
 
   return out;
+}
+
+function forEachSafeGlossaryDir(rawByDir, visitor) {
+  if (!rawByDir || typeof rawByDir !== 'object' || Array.isArray(rawByDir)) return;
+  for (const k of Object.keys(rawByDir)) {
+    if (UNSAFE_KEYS.has(k)) continue;
+    const normKey = glossaryMod.normalizeDirKey(k);
+    if (!normKey || UNSAFE_KEYS.has(normKey)) continue;
+    const val = rawByDir[k];
+    if (typeof val !== 'string') continue;
+    visitor(normKey, glossaryMod.clampUtf8Bytes(val, glossaryMod.GLOSSARY_MAX_BYTES));
+  }
 }
 
 function normalizeGlossaryState(cfg) {
@@ -252,31 +258,21 @@ function normalizeGlossaryState(cfg) {
     ? glossaryMod.clampUtf8Bytes(rawG.global, glossaryMod.GLOSSARY_MAX_BYTES)
     : '';
   const cleanByDir = {};
-  const rawByDir = rawG.byDir && typeof rawG.byDir === 'object' && !Array.isArray(rawG.byDir) ? rawG.byDir : {};
   const findCaseMatch = (obj, normKey) => {
     if (!(/^[A-Za-z]:/.test(normKey) || /^\\\\/.test(normKey))) return null;
     const low = normKey.toLowerCase();
     return Object.keys(obj).find((k) => k.toLowerCase() === low) || null;
   };
-  for (const k of Object.keys(rawByDir)) {
-    if (UNSAFE_KEYS.has(k)) continue;
-    const normKey = glossaryMod.normalizeDirKey(k);
-    if (!normKey || UNSAFE_KEYS.has(normKey)) continue;
-    const val = rawByDir[k];
-    if (typeof val !== 'string') continue;
-    const clamped = glossaryMod.clampUtf8Bytes(val, glossaryMod.GLOSSARY_MAX_BYTES);
+  forEachSafeGlossaryDir(rawG.byDir, (normKey, clamped) => {
     const prevKey = Object.prototype.hasOwnProperty.call(cleanByDir, normKey)
       ? normKey
       : findCaseMatch(cleanByDir, normKey);
     if (prevKey) delete cleanByDir[prevKey];
-    if (!clamped.trim()) continue;
-    cleanByDir[normKey] = clamped;
-  }
+    if (clamped.trim()) cleanByDir[normKey] = clamped;
+  });
   const keys = Object.keys(cleanByDir);
   if (keys.length > glossaryMod.BY_DIR_MAX) {
-    for (const oldKey of keys.slice(0, keys.length - glossaryMod.BY_DIR_MAX)) {
-      delete cleanByDir[oldKey];
-    }
+    for (const oldKey of keys.slice(0, keys.length - glossaryMod.BY_DIR_MAX)) delete cleanByDir[oldKey];
   }
   cfg.glossary = { global: globalText, byDir: cleanByDir };
   return cfg;

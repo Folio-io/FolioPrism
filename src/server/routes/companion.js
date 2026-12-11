@@ -174,6 +174,22 @@ function sendRouteError(res, e) {
   });
 }
 
+async function readObjectBody(req, res, limit) {
+  let body;
+  try {
+    body = await readJsonBody(req, limit);
+  } catch (e) {
+    const status = e && e.status === 413 ? 413 : 400;
+    sendJson(res, status, { error: (e && e.message) || '请求体无效', code: status === 413 ? 'too-large' : 'bad-request' });
+    return null;
+  }
+  if (!body || typeof body !== 'object' || Array.isArray(body)) {
+    sendJson(res, 400, { error: '请求体必须是 JSON 对象', code: 'bad-request' });
+    return null;
+  }
+  return body;
+}
+
 function createCompanionRoutes() {
   return async function handleCompanionRoutes(req, res, parsed, pathname) {
     if (pathname === '/api/companion/note' && req.method === 'GET') {
@@ -208,22 +224,8 @@ function createCompanionRoutes() {
     }
 
     if (pathname === '/api/companion/note' && req.method === 'POST') {
-      let body;
-      try {
-        body = await readJsonBody(req, NOTE_MAX_BYTES + 256 * 1024);
-      } catch (e) {
-        const status = e && e.status === 413 ? 413 : 400;
-        sendJson(res, status, {
-          error: (e && e.message) || '请求体无效',
-          code: status === 413 ? 'too-large' : 'bad-request',
-        });
-        return true;
-      }
-
-      if (!body || typeof body !== 'object' || Array.isArray(body)) {
-        sendJson(res, 400, { error: '请求体必须是 JSON 对象', code: 'bad-request' });
-        return true;
-      }
+      const body = await readObjectBody(req, res, NOTE_MAX_BYTES + 256 * 1024);
+      if (!body) return true;
 
       try {
         const ctx = await resolveMediaContext(body.mediaPath);
@@ -284,22 +286,8 @@ function createCompanionRoutes() {
     }
 
     if (pathname === '/api/companion/frame' && req.method === 'POST') {
-      let body;
-      try {
-        body = await readJsonBody(req, FRAME_MAX_BYTES);
-      } catch (e) {
-        const status = e && e.status === 413 ? 413 : 400;
-        sendJson(res, status, {
-          error: (e && e.message) || '请求体无效',
-          code: status === 413 ? 'too-large' : 'bad-request',
-        });
-        return true;
-      }
-
-      if (!body || typeof body !== 'object' || Array.isArray(body)) {
-        sendJson(res, 400, { error: '请求体必须是 JSON 对象', code: 'bad-request' });
-        return true;
-      }
+      const body = await readObjectBody(req, res, FRAME_MAX_BYTES);
+      if (!body) return true;
 
       try {
         const ctx = await resolveMediaContext(body.mediaPath);

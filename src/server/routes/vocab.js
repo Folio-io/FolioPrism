@@ -8,17 +8,12 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
-const { sendJson, readJsonBody } = require('../http_utils');
+const { sendJson, readJsonBody, readJsonOr400, readJsonSafe, writeJsonAtomic, createWriteQueue, clampStr } = require('../http_utils');
 const { computeFileSampleHash, normalizePortablePath } = require('../fingerprint');
 
 const MAX_BODY_BYTES = 2 * 1024 * 1024;
 const MAX_ITEMS = 10000;
 const UNSAFE_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
-
-function clampStr(v, maxLen) {
-  if (typeof v !== 'string') return '';
-  return v.length > maxLen ? v.slice(0, maxLen) : v;
-}
 
 function collapseStr(v, maxLen) {
   if (typeof v !== 'string') return '';
@@ -136,40 +131,11 @@ function sanitizeVocabList(rawItems) {
   return Array.from(byWord.values());
 }
 
-async function readJsonSafe(filePath) {
-  try {
-    const parsed = JSON.parse(await fs.promises.readFile(filePath, 'utf8'));
-    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : null;
-  } catch (_) {
-    return null;
-  }
-}
-
 function createVocabRoutes({ appDir }) {
   const VOCAB_DIR = path.join(appDir, 'vocab');
   const VOCAB_FILE = path.join(VOCAB_DIR, 'vocab.json');
 
-  let writeChain = Promise.resolve();
-  function enqueueWrite(fn) {
-    const next = writeChain.then(fn, fn);
-    writeChain = next.catch(() => {});
-    return next;
-  }
-
-  async function writeJsonAtomic(targetPath, data) {
-    await fs.promises.mkdir(VOCAB_DIR, { recursive: true });
-    const tmp = path.join(
-      VOCAB_DIR,
-      '.' + path.basename(targetPath) + '.tmp.' + process.pid + '.' + crypto.randomBytes(4).toString('hex')
-    );
-    try {
-      await fs.promises.writeFile(tmp, JSON.stringify(data, null, 2), 'utf8');
-      await fs.promises.rename(tmp, targetPath);
-    } catch (e) {
-      try { await fs.promises.unlink(tmp); } catch (_) { /* ignore */ }
-      throw e;
-    }
-  }
+  const enqueueWrite = createWriteQueue();
 
   async function enrichSampleHashes(items) {
     const memo = new Map();

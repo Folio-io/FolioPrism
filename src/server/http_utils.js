@@ -5,6 +5,8 @@
  */
 
 const fs = require('node:fs');
+const path = require('node:path');
+const crypto = require('node:crypto');
 
 function sendJson(res, code, obj) {
   let buf;
@@ -212,11 +214,62 @@ function createLogger(logFile, maxBytes) {
   };
 }
 
+
+async function readJsonSafe(filePath) {
+  try {
+    const parsed = JSON.parse(await fs.promises.readFile(filePath, 'utf8'));
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : null;
+  } catch (_) {
+    return null;
+  }
+}
+
+async function writeJsonAtomic(targetPath, data) {
+  const dir = path.dirname(targetPath);
+  await fs.promises.mkdir(dir, { recursive: true });
+  const tmp = path.join(dir, '.' + path.basename(targetPath) + '.tmp.' + process.pid + '.' + crypto.randomBytes(4).toString('hex'));
+  try {
+    await fs.promises.writeFile(tmp, JSON.stringify(data, null, 2), 'utf8');
+    await fs.promises.rename(tmp, targetPath);
+  } catch (e) {
+    try { await fs.promises.unlink(tmp); } catch (_) { /* ignore */ }
+    throw e;
+  }
+}
+
+function createWriteQueue() {
+  let chain = Promise.resolve();
+  return function enqueueWrite(fn) {
+    const next = chain.then(fn, fn);
+    chain = next.catch(() => {});
+    return next;
+  };
+}
+
+function clampStr(v, maxLen) {
+  if (typeof v !== 'string') return '';
+  return v.length > maxLen ? v.slice(0, maxLen) : v;
+}
+
+async function readJsonOr400(req, res, maxBytes) {
+  try {
+    return await readJsonBody(req, maxBytes);
+  } catch (e) {
+    sendJson(res, e.status || 400, { error: e.message });
+    return null;
+  }
+}
+
 module.exports = {
   sendJson,
   sendPlain,
   readJsonBody,
+  readJsonOr400,
   decodeSafe,
   mapLimit,
   createLogger,
+  readJsonSafe,
+  writeJsonAtomic,
+  createWriteQueue,
+  clampStr,
 };

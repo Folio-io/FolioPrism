@@ -3,7 +3,7 @@
    ========================================================================== */
 
 import { $, baseName, dirOf } from '../core/dom.js';
-import { state, actions } from '../core/state.js';
+import { state, runtimeCfg, actions } from '../core/state.js';
 import { api, apiPost } from '../core/api.js';
 import { DOM_NON_PROSE_BASE, DOM_UI_CHROME_SELECTOR } from '../renderers/prose.js';
 
@@ -36,6 +36,70 @@ export const wordTip = {
   hideDeadline: 0,
   graceCandidate: null,
 };
+
+const DICT_CACHE_KEY = 'folioprism.dictCache.v1';
+const DICT_CACHE_MAX = 500;
+const dictCache = new Map();
+let dictCacheLoaded = false;
+let dictCacheTimer = null;
+
+function ensureDictCacheLoaded() {
+  if (dictCacheLoaded) return;
+  dictCacheLoaded = true;
+  try {
+    const arr = JSON.parse(localStorage.getItem(DICT_CACHE_KEY) || '');
+    if (!Array.isArray(arr)) return;
+    for (const pair of arr) {
+      if (Array.isArray(pair) && typeof pair[0] === 'string' && pair[1]) dictCache.set(pair[0], pair[1]);
+    }
+  } catch (_) { /* ignore */ }
+}
+
+function getDictCacheKey(dir, word) {
+  const cfg = runtimeCfg && runtimeCfg.trans;
+  if (!cfg) return '';
+  const svc = cfg.service || 'bing';
+  const model = svc === 'openai' ? ((cfg.openai && cfg.openai.model) || '') : '';
+  const style = cfg.translationStyle || 'academic';
+  const g = cfg.glossary && typeof cfg.glossary === 'object' ? cfg.glossary : null;
+  const h = typeof window !== 'undefined' ? window.FolioGlossary : null;
+  const gPart = !g ? style : (h && h.resolveEffectiveGlossary && h.glossaryFingerprint
+    ? h.glossaryFingerprint(style, h.resolveEffectiveGlossary(g, dir || '').entries)
+    : style + ':' + String(g.global || '') + '\u0000' + (g.byDir ? JSON.stringify(g.byDir) : ''));
+  return [cfg.targetLang || 'zh-CN', svc, model, gPart, dir || '', String(word || '').trim().toLowerCase()].join('|');
+}
+
+function readDictCache(key) {
+  ensureDictCacheLoaded();
+  if (!dictCache.has(key)) return null;
+  const val = dictCache.get(key);
+  dictCache.delete(key);
+  dictCache.set(key, val);
+  return val;
+}
+
+function writeDictCache(key, data, queryWord) {
+  if (!key || !data || data.source === 'glossary' || data.cacheable === false || !Array.isArray(data.meanings)) return;
+  const clean = data.meanings.map((m) => String(m == null ? '' : m).trim()).filter(Boolean);
+  const qLow = String(queryWord || data.word || '').trim().toLowerCase();
+  if (!clean.length || (data.source === 'translate' && clean.length === 1 && qLow && clean[0].toLowerCase() === qLow)) return;
+  ensureDictCacheLoaded();
+  if (dictCache.has(key)) dictCache.delete(key);
+  dictCache.set(key, data);
+  while (dictCache.size > DICT_CACHE_MAX) dictCache.delete(dictCache.keys().next().value);
+  if (!dictCacheTimer) {
+    dictCacheTimer = setTimeout(() => {
+      dictCacheTimer = null;
+      try { localStorage.setItem(DICT_CACHE_KEY, JSON.stringify(Array.from(dictCache.entries()).slice(-200))); } catch (_) { /* ignore */ }
+    }, 800);
+  }
+}
+
+export function clearLookupCache() {
+  if (dictCacheTimer) { clearTimeout(dictCacheTimer); dictCacheTimer = null; }
+  dictCache.clear();
+  try { localStorage.removeItem(DICT_CACHE_KEY); } catch (_) { /* ignore */ }
+}
 
 function getWordSegmenter(locale) {
   const key = locale || 'en';
@@ -471,9 +535,16 @@ async function lookupWord(text, rect, seq, contextOrGetter, opts) {
   wordTip.abortCtrl = ctrl;
   const signal = ctrl ? ctrl.signal : undefined;
   wordTip.context = resolvedContext;
+  const dir = state.isWebLocalFile ? '' : dirOf(state.currentFile || '');
+  const dKey = text.length <= 80 ? getDictCacheKey(dir, text) : '';
+  const cached = dKey ? readDictCache(dKey) : null;
+  if (cached) {
+    if (ctrl && wordTip.abortCtrl === ctrl) wordTip.abortCtrl = null;
+    showWordTip(cached, rect, { locked, queryWord: text, truncated: false });
+    return;
+  }
   showWordTipLoading(text, rect, { locked });
   try {
-    const dir = state.isWebLocalFile ? '' : dirOf(state.currentFile || '');
     let data;
     let truncated = false;
     if (text.length > 80) {
@@ -494,21 +565,13 @@ async function lookupWord(text, rect, seq, contextOrGetter, opts) {
       data = await api('/api/dict', dir ? { word: text, dir } : { word: text }, signal ? { signal } : undefined);
     }
     if (seq !== wordTip.seq) return;
+    if (text.length <= 80 && dKey && dKey === getDictCacheKey(dir, text)) writeDictCache(dKey, data, text);
     wordTip.context = resolvedContext;
     showWordTip(data, rect, { locked, queryWord: text, truncated });
   } catch (e) {
     if ((e && e.name === 'AbortError') || seq !== wordTip.seq) return;
     const message = (e && e.message) ? e.message : '查询失败，请稍后重试';
-    showWordTipError(
-      text,
-      rect,
-      message,
-      () => {
-        const retrySeq = ++wordTip.seq;
-        lookupWord(text, rect, retrySeq, resolvedContext, { locked });
-      },
-      { locked }
-    );
+    showWordTipError(text, rect, message, () => lookupWord(text, rect, ++wordTip.seq, resolvedContext, { locked }), { locked });
   } finally {
     if (ctrl && wordTip.abortCtrl === ctrl) wordTip.abortCtrl = null;
   }

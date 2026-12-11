@@ -166,8 +166,65 @@ export function setCachedText(filePath, data) {
 
 export function invalidateCachedText(filePath) {
   const key = normalizeTabPath(filePath);
-  if (key) textCache.delete(key);
+  if (key) {
+    textCache.delete(key);
+    domViewCache.delete(key);
+  }
 }
+
+const DOM_VIEW_CACHE_MAX = 6;
+const domViewCache = new Map();
+
+export function getCachedDomView(filePath) {
+  const key = normalizeTabPath(filePath);
+  if (!key || !domViewCache.has(key)) return null;
+  const entry = domViewCache.get(key);
+  domViewCache.delete(key);
+  if (!entry || !entry.frag || !entry.frag.childNodes || !entry.frag.childNodes.length) return null;
+  return entry;
+}
+
+export function setCachedDomView(filePath, entry) {
+  const key = normalizeTabPath(filePath);
+  if (!key || !entry || !entry.frag || !entry.frag.childNodes || !entry.frag.childNodes.length) return;
+  if (domViewCache.has(key)) domViewCache.delete(key);
+  domViewCache.set(key, entry);
+  while (domViewCache.size > DOM_VIEW_CACHE_MAX) {
+    domViewCache.delete(domViewCache.keys().next().value);
+  }
+}
+
+export function invalidateCachedDomView(filePath) {
+  if (!filePath) { domViewCache.clear(); return; }
+  const key = normalizeTabPath(filePath);
+  if (key) domViewCache.delete(key);
+}
+
+export function captureCurrentDomView(filePath, opts) {
+  if (!filePath) return false;
+  const o = opts || {};
+  const prevKind = kindOf(filePath);
+  const contentEl = $('#content');
+  const canFrag = typeof document !== 'undefined' && typeof document.createDocumentFragment === 'function';
+  const hasMedia = Boolean(contentEl && typeof contentEl.querySelector === 'function' && contentEl.querySelector('iframe, video, audio'));
+  if (!o.ready || o.biMode !== 'off' || !canFrag || !contentEl || !contentEl.childNodes.length ||
+      hasMedia || (prevKind !== 'markdown' && prevKind !== 'html' && prevKind !== 'text')) {
+    invalidateCachedDomView(filePath);
+    return false;
+  }
+  const frag = document.createDocumentFragment();
+  while (contentEl.firstChild) frag.appendChild(contentEl.firstChild);
+  setCachedDomView(filePath, {
+    frag,
+    kind: prevKind,
+    translatable: Boolean(state.translatable),
+    docLang: state.docLang || '',
+    lightboxItems: Array.isArray(state.lightboxItems) ? state.lightboxItems.slice() : [],
+  });
+  return true;
+}
+
+
 
 /* -------------------------------------------------------- 持久化读取 & 启动同步 */
 
@@ -247,7 +304,8 @@ export function registerTabForFile(info) {
       for (let i = 0; i < tabs.length; i++) {
         if (tabs[i].id !== activeTabId && tabs[i].updatedAt < oldestAt) { oldestAt = tabs[i].updatedAt; evictIdx = i; }
       }
-      tabs.splice(evictIdx >= 0 ? evictIdx : 0, 1);
+      const [evicted] = tabs.splice(evictIdx >= 0 ? evictIdx : 0, 1);
+      if (evicted && evicted.path) invalidateCachedDomView(evicted.path);
     }
     tab = makeTabRecord(info, false);
     tabs.push(tab);
@@ -258,7 +316,7 @@ export function registerTabForFile(info) {
   return tab;
 }
 
-export function activateTab(tabId) {
+export function activateTab(tabId, opts) {
   const tab = tabs.find((t) => t.id === tabId);
   if (!tab || tab.id === activeTabId) return false;
   if (activeTabId) captureActiveTabSnapshot();
@@ -267,11 +325,12 @@ export function activateTab(tabId) {
   renderTabBar();
   persistTabs();
   const snapshot = { ...tab };
+  const fromCloseTab = Boolean(opts && opts.fromCloseTab);
   if (tab.isWebLocal && tab.fileObj) {
-    return typeof actions.openWebLocalFile === 'function' ? actions.openWebLocalFile(tab.fileObj, { fromTab: true, tabSnapshot: snapshot }) : true;
+    return typeof actions.openWebLocalFile === 'function' ? actions.openWebLocalFile(tab.fileObj, { fromTab: true, fromCloseTab, tabSnapshot: snapshot }) : true;
   }
   if (!tab.isWebLocal && tab.path) {
-    return typeof actions.openFile === 'function' ? actions.openFile(tab.path, { fromTab: true, tabSnapshot: snapshot }) : true;
+    return typeof actions.openFile === 'function' ? actions.openFile(tab.path, { fromTab: true, fromCloseTab, tabSnapshot: snapshot }) : true;
   }
   return false;
 }
@@ -282,6 +341,7 @@ export function closeTab(tabId) {
   const wasActive = tabs[idx].id === activeTabId;
   if (wasActive) captureActiveTabSnapshot();
   const [removed] = tabs.splice(idx, 1);
+  if (removed && removed.path) invalidateCachedDomView(removed.path);
   if (isPersistableTab(removed)) {
     closedStack.push(serializeTab(removed));
     if (closedStack.length > MAX_CLOSED) closedStack.shift();
@@ -290,7 +350,7 @@ export function closeTab(tabId) {
   if (tabs.length > 0) {
     const neighbor = tabs[Math.min(idx, tabs.length - 1)];
     activeTabId = '';
-    return activateTab(neighbor.id);
+    return activateTab(neighbor.id, { fromCloseTab: true });
   }
   activeTabId = '';
   renderTabBar();
@@ -478,7 +538,7 @@ export function initTabs() {
 export function getTabs() { return tabs.map((t) => ({ ...t })); }
 export function getActiveTab() { const t = tabs.find((x) => x.id === activeTabId); return t ? { ...t } : null; }
 export function getTabsState() {
-  return { tabs: getTabs(), activeTabId, activeTab: getActiveTab(), closedCount: closedStack.length, textCacheSize: textCache.size };
+  return { tabs: getTabs(), activeTabId, activeTab: getActiveTab(), closedCount: closedStack.length, textCacheSize: textCache.size, domViewCacheSize: domViewCache.size };
 }
 
 export async function applyTabSnapshot(snap, isStillCurrent) {

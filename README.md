@@ -6,7 +6,7 @@
 **本地优先的多媒体文档阅读与双语伴读工作台。**
 
 ![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11-0078D4?style=flat-square)
-![Version](https://img.shields.io/badge/Version-1.13.0-blue?style=flat-square)
+![Version](https://img.shields.io/badge/Version-1.14.0-blue?style=flat-square)
 ![Electron](https://img.shields.io/badge/Electron-44%2B-47848F?style=flat-square)
 ![Node.js](https://img.shields.io/badge/Node.js-20%2B%20(22%20LTS)-339933?style=flat-square)
 ![Architecture](https://img.shields.io/badge/Server-Zero--Dependency%20HTTP-orange?style=flat-square)
@@ -34,7 +34,7 @@
 - **Multi-Format Rendering**
   - **Markdown (`.md`, `.markdown`)**: GitHub-flavored rendering (`marked`), syntax-highlighted code blocks with one-click copy (`highlight.js`), auto-generated table of contents, and clickable relative links between local files.
   - **PDF (`.pdf`)**: Built-in PDF viewer with layout-preserving bilingual translation powered by [PDFMathTranslate](https://github.com/Byaidu/PDFMathTranslate) (`pdf2zh`), preserving the page layout, including formulas, charts, and tables where possible. Independent iframes for **Original / Dual / Mono** modes preserve your scroll position when switching views.
-  - **PDF Flow Reader**: toggle the PDF toolbar to a structured, page-by-page reading view that works **without `pdf2zh`**. Text is extracted locally with **PDF.js** (`src/shared/pdf_layout.js` reconstructs multi-column reading order, drop caps and hyphenation). Translate page-by-page or paragraph-by-paragraph (paragraph or sentence granularity), switch **Original / Dual / Translation-only**, and read each paragraph, each sentence or a whole page aloud with a voice matched to the target language.
+  - **PDF Flow Reader**: toggle the PDF toolbar to a structured, page-by-page reading view that works **without `pdf2zh`**. Text is extracted locally with **PDF.js** (`src/shared/pdf_layout.js` reconstructs multi-column reading order, drop caps and hyphenation). Translate page-by-page or paragraph-by-paragraph (paragraph or sentence granularity), switch **Original / Dual / Translation-only**, and read each paragraph, each sentence or a whole page aloud with a voice matched to the target language. Long PDFs hydrate pages lazily as you scroll, and switching granularity or leaving the view cancels in-flight translations.
   - **Office & Data**: `.docx` rendering (`mammoth`); multi-sheet `.xlsx` / `.xls` / `.csv` tables (`SheetJS`), including WPS embedded cell images (`=DISPIMG(...)`) and standard Excel floating images anchored to their cells; and sanitized `.html` / `.htm`. (`.pptx` is recognized for download/external launch rather than inline preview.)
   - **Code, Configs & Special Files**: 45+ programming and config formats, plus dotfiles (`.gitignore`, `.env`, `.env.*`, `.editorconfig`, `.npmrc`, etc.) and extensionless project files (`Makefile`, `Dockerfile`, `LICENSE`, `README`, `CHANGELOG`), with automatic encoding detection (`UTF-8`, `UTF-8 BOM`, `UTF-16 LE/BE`, `GBK`, `Latin1`, up to 32 MB) and a unified format registry (`src/shared/formats.js`) shared between the native file dialog, HTTP server, and renderer.
 
@@ -48,6 +48,7 @@
 - **Bilingual Reading & Smart Dictionary**
   - Sentence-level inline translation with a 3-state toggle (**Bilingual / Translation Only / Off**) persisted across files across **19 languages**.
   - **Translation Backends**: Out-of-the-box Bing Web Translate (default) and Google Translate (multi-endpoint failover), plus customizable **OpenAI-compatible APIs** (DeepSeek, GPT, local Ollama, etc.) tuned for academic papers.
+  - **Concurrent & Viewport-Priority Translation**: full-article bilingual translation reorders pending text by viewport distance, sends a small first slab for fast first paint, then runs 3 concurrent pipelines; dictionary lookups are cached locally (invalidated by config/glossary changes) and Youdao is hedged by the translation backend after 450 ms.
   - **2-Second Hover / Selection Lookup**: Uses `Intl.Segmenter` for accurate word boundaries (including CJK), querying Youdao Dictionary (with a phonetic transcription for EN→ZH) or falling back to your translation engine, with instant pronunciation. After a selection lookup the tip stays **locked**: hover over it to pause the 12-second auto-hide, a 300 ms grace period lets you move between words without flicker, text inside the tip can be selected and copied, and every entry has one-click pronunciation plus a **Save to Vocabulary** button.
 
 <p align="center"><img src="assets/original-vs-bilingual.png" alt="Original vs bilingual" width="920"></p>
@@ -233,7 +234,7 @@ Released under the [MIT License](LICENSE). You are free to use, modify, distribu
 - **多格式文档渲染**
   - **Markdown（`.md` / `.markdown`）**：支持 GFM 排版（`marked`）、代码语法高亮与一键复制（`highlight.js`）、自动生成左侧大纲目录，以及文档间相对路径跳转。
   - **PDF（`.pdf`）**：内置阅读器并集成开源项目 [PDFMathTranslate](https://github.com/Byaidu/PDFMathTranslate)（`pdf2zh`），生成尽量保留原版排版的双语 / 纯译文 PDF，公式、图表、表格尽量留在原位；**原文 / 双语 / 译文**各自独立使用 `<iframe>`，切换视图不会跳回首页，刷新后也能接回后台翻译进度。
-  - **PDF 流式阅读**：PDF 工具栏可切到按页排版的流式阅读视图，**无需安装 `pdf2zh`** 即可使用。正文由本地 **PDF.js** 抽取，`src/shared/pdf_layout.js` 负责还原多栏阅读顺序、首字下沉与断词；支持逐页翻译 / 逐段翻译（逐段或逐句粒度）、**原文 / 双语 / 仅译文** 三态切换，并可逐段、逐句或整页朗读，音色按目标语言自动匹配。
+  - **PDF 流式阅读**：PDF 工具栏可切到按页排版的流式阅读视图，**无需安装 `pdf2zh`** 即可使用。正文由本地 **PDF.js** 抽取，`src/shared/pdf_layout.js` 负责还原多栏阅读顺序、首字下沉与断词；支持逐页翻译 / 逐段翻译（逐段或逐句粒度）、**原文 / 双语 / 仅译文** 三态切换，并可逐段、逐句或整页朗读，音色按目标语言自动匹配。长文档按滚动懒加载页面，切换粒度或退出视图会取消在途翻译。
   - **Office 与网页**：支持 `.docx` 解析（`mammoth`）、多工作表 `.xlsx` / `.xls` / `.csv` 表格预览（`SheetJS`，含 WPS 嵌入式单元格图片 `=DISPIMG(...)` 与标准 Excel 浮动锚点图片）以及消毒后的 `.html` / `.htm`。（`.pptx` 识别后提供下载与路径复制卡片，不做内联渲染。）
   - **代码、配置与特殊文件**：通过前后端共享的统一格式注册表（`src/shared/formats.js`）支持 45+ 种编程语言与配置文件、常见点文件（`.gitignore`、`.env`、`.env.*`、`.editorconfig`、`.npmrc` 等）以及无扩展名工程文件（`Makefile`、`Dockerfile`、`LICENSE`、`README`、`CHANGELOG`），单文件上限 32 MB，自动识别 `UTF-8`、`UTF-8 BOM`、`UTF-16 LE/BE`、`GBK`、`Latin1` 编码，彻底对齐原生文件选择框筛选器与渲染器。
 
@@ -247,6 +248,7 @@ Released under the [MIT License](LICENSE). You are free to use, modify, distribu
 - **双语精读与悬停查词**
   - **逐句双语对照**：支持 **19 种语言**，提供「双语 / 仅译文 / 关闭」三态一键切换，偏好跨文件自动记忆。
   - **多翻译引擎**：默认开箱即用 Bing 免费翻译（兼容国内网络）与 Google 翻译（多域名自动容灾互备）；支持配置 **OpenAI 兼容接口**（DeepSeek、GPT、本地 Ollama 等），内置面向学术论文的提示词优化。
+  - **并发翻译与可视优先**：整篇双语翻译按视口中心距离重排，前段小批快速出字，其余 3 路并发推进；查词结果本地缓存（随配置与术语表变化自动失效），有道 450 ms 未返回时并发翻译兜底。
   - **悬停 / 划词 2 秒自动查词**：基于 `Intl.Segmenter` 实现中/日/英/泰等多语种分词，英译中优先调用有道词典（带音标与词性释义），并支持一键单词发音。划词查词后浮层进入**锁定模式**：悬停其上可暂停 12 秒自动隐藏，词与词之间留 300 ms 宽限避免闪烁，浮层内文本可拖选复制，每条释义都带一键发音与「加入生词本」按钮。
 
 <p align="center"><img src="assets/original-vs-bilingual.png" alt="原文与双语对照" width="920"></p>

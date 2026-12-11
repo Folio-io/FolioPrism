@@ -2,6 +2,46 @@
 
 FolioPrism（棱阅）的版本改动记录。每个版本对应一个 GitHub Release。
 
+## 1.14.0（2026-12-11）
+
+阅读与翻译链路的第一阶段提速：并发分批翻译、可视区域优先、查词缓存与有道/翻译对冲、PDF 流式懒渲染与可取消，以及标签页 DOM 保活；同时收敛后端重复实现与样式体积。
+
+### 并发翻译与可视优先（前端）
+
+- 新增 `runConcurrentTranslateBatches()`（`src/renderer/core/api.js`）：把待翻译文本按「前段小批（8 句）+ 其余 20 句」切分，3 路并发管线推进，首批快速出字；支持 `AbortController` 取消，按实际成功条数回调 `onBatchDone`。
+- `src/renderer/features/bilingual.js`：双语生成改走并发管线，并按视口中心距离重排（可视 ±1 屏优先、无几何信息环境保持原序）；关闭双语 / 切换文档时中止在途批次，不再用 `part.length` 假装完成。
+- `src/renderer/renderers/pdf-flow.js`：PDF 流式逐页翻译同样接入并发管线，并引入 `AbortController`——切换粒度、关闭流式、清空重译与同文档重载都会取消在途请求，避免旧结果覆盖新 UI。
+
+### PDF 流式懒渲染（前端）
+
+- 页数超过 6 页时按 `IntersectionObserver`（`rootMargin: 800px`）懒加载页面段落，未进入视口的页只保留占位高度与「共 N 段（滚动加载）」状态；翻页时预热相邻 ±1 页。
+- 页码导航改为按实际页码索引（兼容稀疏页号），上一页 / 下一页按真实顺序步进；页面控制器新增 `dispose()`，卸载时断开观察器并取消在途翻译。
+
+### 查词提速与有道/翻译对冲（前端 + 后端）
+
+- `src/renderer/features/lookup.js`：新增按「目标语言 + 服务 + 模型 + 译文风格 + 术语表指纹 + 目录 + 词条」键控的本地查词缓存（上限 500，持久化最近 200 条到 `localStorage`）；未翻译的兜底结果不写缓存，配置变化时清空。
+- `src/translator/engines.js`：有道词典与翻译接口对冲——有道超过 450ms 未返回才并发拉起翻译兜底，二者取先可用者；修复双失败时兜底被重复执行、以及未翻译的兜底结果压过有道结果的问题。
+
+### 标签页 DOM 保活（前端）
+
+- `src/renderer/features/tabs.js`：Markdown / HTML / 纯文本标签新增 DOM 视图缓存（LRU 6），切走时把 `#content` 子节点移入 `DocumentFragment` 保活，切回直接还原，避免重解析与闪烁；含媒体、处于双语模式或文档未就绪时不缓存。
+- `src/renderer/app.js`：抽出 `teardownView()` 统一收尾（停止朗读、清查找、回收媒体、保存滚动、双语重置、PDF 控制器释放、DOM 缓存写入）；关闭标签导致的切换跳过缓存，避免恢复已关闭标签的视图。
+
+### 后端瘦身与运行时收敛
+
+- `src/server/http_utils.js`：抽出 `readJsonSafe` / `writeJsonAtomic` / `createWriteQueue` / `clampStr` / `readJsonOr400`，`annotations` / `state` / `vocab` 三条路由删除各自重复实现。
+- `src/server/routes/companion.js`：抽出 `readObjectBody`，`/api/companion/note` 与 `/frame` 共用请求体解析与 400 / 413 处理。
+- `src/translator/config.js`：抽出 `forEachSafeGlossaryDir`，`sanitizePatch` 与 `normalizeGlossaryState` 共用 `byDir` 过滤与规范化。
+- `src/translator/runtime.js`：抽出 `findUvManagedTool` / `pyBinNames` / `findSiblingPython`，`pdf2zh` 与 `edge-tts` 查找复用同一套 uv / `~/.local/bin` / PATH 候选逻辑。
+- `src/renderer/features/tts.js`：预取从下一块扩展到下两块（分段与长文两处），缩短连续朗读的等待。
+- `src/renderer/style.css`：多行选择器收敛为单行、去除冗余空行，规则语义不变。
+
+### 验证
+
+- 新增 `test/p0_speedup_hardening.test.js`（6 项）：关闭末标签中止双语批次、PDF 流式在粒度切换 / 关闭 / 清空重译 / 同文档重载时取消、查词缓存键与未翻译兜底、有道对冲不重复执行、PDF 懒渲染稀疏页号与观察器释放、DOM 保活恢复 TOC 与灯箱。
+- 全量 21 套单元测试 187 项全部通过（0 失败 / 0 跳过）。
+- 版本号同步至 `1.14.0`：`package.json`、`package-lock.json`、`installer/FolioPrism.iss`、`llms.txt` 与 `README.md`。
+
 ## 1.13.0（2026-12-11）
 
 状态同步与热重载的可靠性加固，叠加本地状态备份的完整性校验与后端安全硬化；同时沉淀 AI / RAG 本地知识工作台架构设计（本版不引入任何运行时依赖）。
