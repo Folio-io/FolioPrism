@@ -190,65 +190,54 @@ function createRuntime({ configStore, getActivePdfJob }) {
     });
   }
 
-  function findPdf2zh() {
-    const cfg = configStore.getConfig();
-    if (cfg.pdf.pdf2zhPath && fs.existsSync(cfg.pdf.pdf2zhPath)) return cfg.pdf.pdf2zhPath;
-    return getCachedTool('pdf2zh', () => {
+  function pyBinNames() {
+    return process.platform === 'win32' ? ['python.exe'] : ['python', 'python3'];
+  }
+
+  function findUvManagedTool(cacheKey, toolName, configuredPath, winExtraLocal) {
+    if (configuredPath && fs.existsSync(configuredPath)) return configuredPath;
+    return getCachedTool(cacheKey, () => {
       const home = os.homedir();
       const isWin = process.platform === 'win32';
-      const candidates = [
-        ...uvToolBinCandidates('pdf2zh', isWin ? ['pdf2zh.exe'] : ['pdf2zh']),
-        ...(isWin
-          ? [path.join(home, '.local', 'bin', 'pdf2zh.exe'), path.join(home, '.local', 'bin', 'pdf2zh')]
-          : [path.join(home, '.local', 'bin', 'pdf2zh')]),
-        () => which('pdf2zh'),
-      ];
-      return firstExisting(candidates);
+      const binName = isWin ? toolName + '.exe' : toolName;
+      const localBins = [path.join(home, '.local', 'bin', binName)];
+      if (isWin && winExtraLocal) localBins.push(path.join(home, '.local', 'bin', toolName));
+      // 优先用 uv 工具目录里的新版：PATH 上可能有别的项目装的旧版（协议会失效）
+      return firstExisting([
+        ...uvToolBinCandidates(toolName, [binName]),
+        ...localBins,
+        () => which(toolName),
+      ]);
     });
   }
 
+  function findPdf2zh() {
+    return findUvManagedTool('pdf2zh', 'pdf2zh', configStore.getConfig().pdf.pdf2zhPath, true);
+  }
+
   function findEdgeTts() {
-    const cfg = configStore.getConfig();
-    if (cfg.tts.edgeTtsPath && fs.existsSync(cfg.tts.edgeTtsPath)) return cfg.tts.edgeTtsPath;
-    return getCachedTool('edgeTts', () => {
-      const home = os.homedir();
-      const isWin = process.platform === 'win32';
-      // 优先用 uv 工具目录里的新版：PATH 上可能有别的项目装的旧版（协议会失效）
-      const candidates = [
-        ...uvToolBinCandidates('edge-tts', isWin ? ['edge-tts.exe'] : ['edge-tts']),
-        ...(isWin
-          ? [path.join(home, '.local', 'bin', 'edge-tts.exe')]
-          : [path.join(home, '.local', 'bin', 'edge-tts')]),
-        () => which('edge-tts'),
-      ];
-      return firstExisting(candidates);
-    });
+    return findUvManagedTool('edgeTts', 'edge-tts', configStore.getConfig().tts.edgeTtsPath, false);
+  }
+
+  function findSiblingPython(exe) {
+    return exe ? firstExisting(pyBinNames().map((n) => path.join(path.dirname(exe), n))) : '';
   }
 
   function findEdgeTtsPython() {
     const exe = findEdgeTts();
     if (!exe) return '';
-    const isWin = process.platform === 'win32';
-    const pyNames = isWin ? ['python.exe'] : ['python', 'python3'];
-    const sibling = firstExisting(pyNames.map((n) => path.join(path.dirname(exe), n)));
-    if (sibling) return sibling;
-    return getCachedTool('edgeTtsPython', () =>
-      firstExisting(uvToolBinCandidates('edge-tts', pyNames))
-    );
+    return findSiblingPython(exe) || getCachedTool('edgeTtsPython', () => firstExisting(uvToolBinCandidates('edge-tts', pyBinNames())));
   }
 
   function toolPythonPath() {
-    const isWin = process.platform === 'win32';
-    const candidates = uvToolBinCandidates('pdf2zh', isWin ? ['python.exe'] : ['python', 'python3']);
+    const candidates = uvToolBinCandidates('pdf2zh', pyBinNames());
     return firstExisting(candidates) || candidates[0] || '';
   }
 
   function findPdf2zhPython() {
     const exe = findPdf2zh();
     if (!exe) return '';
-    const isWin = process.platform === 'win32';
-    const pyNames = isWin ? ['python.exe'] : ['python', 'python3'];
-    const sibling = firstExisting(pyNames.map((n) => path.join(path.dirname(exe), n)));
+    const sibling = findSiblingPython(exe);
     if (sibling) return sibling;
     const uvPy = toolPythonPath();
     return uvPy && fs.existsSync(uvPy) ? uvPy : '';
