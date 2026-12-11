@@ -688,40 +688,44 @@ function createEngines({ configStore }) {
     }
 
     let result = null;
-    // 有道仅查英文单词或 2 词以内短语，且目标语言为中文；3 词及以上短语直接走翻译接口
-    if (/^zh/i.test(cfg.targetLang) && q.length <= 32 && q.split(' ').length <= 2 && /^[A-Za-z][A-Za-z'’\- ]*$/.test(q)) {
+    let skipCache = false;
+    const canYoudao = /^zh/i.test(cfg.targetLang) && q.length <= 32 && q.split(' ').length <= 2 && /^[A-Za-z][A-Za-z'’\- ]*$/.test(q);
+    const runFallback = () => translateTexts([q], {
+      dir: o.dir, timeout: svc === 'openai' ? 10000 : 5000, retries: 1, noCache: true,
+    }).then((tr) => {
+      const rawTr = String(tr[0] || '').trim();
+      return { word: q, phonetic: '', meanings: [tr[0] || q], source: 'translate', _skip: !rawTr || rawTr.toLowerCase() === q.toLowerCase() };
+    });
+
+    let fallbackRan = false;
+    let fallbackErr = null;
+    if (canYoudao) {
+      // 对冲竞速：正常走有道词典（零多余请求）；仅当有道超过 450ms 未返回时并发拉起翻译兜底竞速
+      const yTask = youdaoLookup(q).then((y) => (y ? { word: q, phonetic: y.phonetic, meanings: y.meanings, source: 'youdao' } : null)).catch(() => null);
+      let hedgeTimer = null;
+      let fastY;
       try {
-        const y = await youdaoLookup(q);
-        if (y) {
-          result = { word: q, phonetic: y.phonetic, meanings: y.meanings, source: 'youdao' };
-        }
-      } catch (_) {
-        /* 词典不可用时退回翻译 */
+        fastY = await Promise.race([
+          yTask,
+          new Promise((r) => { hedgeTimer = setTimeout(() => r(undefined), 450); if (hedgeTimer && hedgeTimer.unref) hedgeTimer.unref(); }),
+        ]);
+      } finally { if (hedgeTimer) clearTimeout(hedgeTimer); }
+      if (fastY) {
+        result = fastY;
+      } else if (fastY === undefined) {
+        fallbackRan = true;
+        const tTask = runFallback().catch((e) => { fallbackErr = e; return null; });
+        const usableT = tTask.then((v) => (v && !v._skip ? v : null));
+        result = (await Promise.race([yTask.then((v) => v || usableT), usableT.then((v) => v || yTask)])) || (await yTask) || (await tTask);
       }
     }
-
-    let skipCache = false;
     if (!result) {
-      const tr = await translateTexts([q], {
-        dir: o.dir,
-        timeout: svc === 'openai' ? 10000 : 5000,
-        retries: 1,
-        noCache: true,
-      });
-      const rawTr = String(tr[0] || '').trim();
-      if (!rawTr || rawTr.toLowerCase() === q.toLowerCase()) skipCache = true;
-      result = {
-        word: q,
-        phonetic: '',
-        meanings: [tr[0] || q],
-        source: 'translate',
-      };
+      if (fallbackRan && fallbackErr) throw fallbackErr;
+      result = await runFallback();
     }
+    if (result._skip) { skipCache = true; delete result._skip; result.cacheable = false; }
 
-    if (!skipCache) {
-      textCache.set(key, JSON.stringify(result));
-      scheduleCacheSave();
-    }
+    if (!skipCache) { textCache.set(key, JSON.stringify(result)); scheduleCacheSave(); }
     return result;
   }
 

@@ -16,7 +16,7 @@ import {
 } from './core/state-sync.js';
 import { lib, ensureLib } from './core/libs.js';
 import { basicSanitize, sanitizeHtml } from './core/sanitize.js';
-import { clearToc, settleImages } from './renderers/prose.js';
+import { buildToc, clearToc, settleImages } from './renderers/prose.js';
 import {
   renderMarkdownFromData, renderMarkdown, renderHtmlFromData, renderHtml,
   renderTextFromData, renderTextFile
@@ -37,7 +37,7 @@ import {
   updateProgress, onScroll, openLightbox, initLightbox
 } from './features/lightbox.js';
 import { clearFind, initFind } from './features/find.js';
-import { hideWordTip, initWordTip, lookupTextAtRect, syncWordTipVocabButton, isWordTipDragging } from './features/lookup.js';
+import { hideWordTip, initWordTip, lookupTextAtRect, syncWordTipVocabButton, isWordTipDragging, clearLookupCache } from './features/lookup.js';
 import { initVocab, hasVocabWord, toggleVocabWord, touchVocabLookup, onVocabDocChanged, getVocabState, loadVocab } from './features/vocab.js';
 import { initWorkspace, onActiveFileChanged, syncCurrentFileStar, toggleFavorite, setOutlineListTab, getWorkspaceState } from './features/workspace.js';
 import {
@@ -52,7 +52,8 @@ import {
 import {
   initTabs, loadPersistedTabs, setTabsForBoot, captureActiveTabSnapshot,
   registerTabForFile, activateTab, closeTab, reopenLastClosedTab, reorderTab,
-  applyTabSnapshot, getTabsState, getCachedText, setCachedText, invalidateCachedText
+  applyTabSnapshot, getTabsState, getCachedText, setCachedText, invalidateCachedText,
+  getCachedDomView, captureCurrentDomView, invalidateCachedDomView
 } from './features/tabs.js';
 import {
   initAutoReload, recordFileFingerprint, checkCurrentFileForReload,
@@ -85,6 +86,26 @@ import {
    按扩展名分流渲染（含 Web 模式本地 File API 预览）
    ========================================================================== */
 
+function teardownView(opts) {
+  const o = opts || {};
+  if (!o.keepOnboarding) hideOnboardingBar();
+  stopTts();
+  clearFind(true);
+  cleanupActiveMedia();
+  if (o.prevFile && !o.prevIsWebLocal && o.prevFile !== o.nextFile) {
+    if (o.skipDomCache) invalidateCachedDomView(o.prevFile);
+    else captureCurrentDomView(o.prevFile, { ready: window.__reader.ready, biMode: bi.mode });
+  }
+  resetBilingual();
+  if (state.pdfFlow && typeof state.pdfFlow.dispose === 'function') state.pdfFlow.dispose();
+  document.body.classList.remove('pdf-view');
+  state.onPdfZoomChanged = null;
+  state.onPdfConfigChanged = null;
+  state.pdfFlow = null;
+  state.translatable = false;
+  state.docLang = '';
+}
+
 /**
  * 打开一个「外部送进来的」绝对路径：双击关联、菜单「打开文件」、拖拽都是这条。
  * 同步其所在目录供原生对话框续用，再走正常渲染流程。
@@ -105,35 +126,24 @@ async function openFile(filePath, opts) {
   // 快速连点两个文件时，只允许最后那次渲染结果落地；否则慢请求会把
   // 新文件的内容/state 覆盖掉，出现正文和面包屑串台
   const seq = nextOpenSeq();
-  if (state.currentFile && state.currentFile !== filePath) {
+  const prevFile = state.currentFile;
+  const prevIsWebLocal = state.isWebLocalFile;
+  if (prevFile && prevFile !== filePath) {
     if (!o.fromTab) captureActiveTabSnapshot();
-    if (!o.fromTab && !o.restoreJump && !state.isWebLocalFile) {
-      pushJumpPoint(baseName(state.currentFile));
+    if (!o.fromTab && !o.restoreJump && !prevIsWebLocal) {
+      pushJumpPoint(baseName(prevFile));
     }
+    if (!prevIsWebLocal) saveScroll(prevFile);
   }
-  // 切换文件前先记住上一个文件读到哪，回来时直接落回原处
-  if (state.currentFile && !state.isWebLocalFile && state.currentFile !== filePath) {
-    saveScroll(state.currentFile);
-  }
-  hideOnboardingBar();
-  stopTts();
-  resetBilingual();
+  teardownView({ prevFile, prevIsWebLocal, nextFile: filePath, skipDomCache: Boolean(o.fromCloseTab) });
   // 前端译文缓存只按原文键控；按目录生效的术语表随目录变化，
   // 切换目录时必须丢弃旧目录的译文，避免 byDir 术语表被旧缓存绕过。
-  if (dirOf(state.currentFile || '') !== dirOf(filePath)) bi.cache.clear();
-  cleanupActiveMedia();
-  document.body.classList.remove('pdf-view');
-  state.onPdfZoomChanged = null;
-  state.onPdfConfigChanged = null;
-  state.pdfFlow = null;
-  state.translatable = false;
-  state.docLang = '';
+  if (dirOf(prevFile || '') !== dirOf(filePath)) bi.cache.clear();
   state.isWebLocalFile = false;
   state.currentFile = filePath;
   setCrumb(filePath);
   syncRootState(dirOf(filePath));
   touchContinue(filePath);
-  clearFind(true);
   document.body.classList.remove('sidebar-open');
 
   window.__reader.ready = false;
@@ -149,14 +159,24 @@ async function openFile(filePath, opts) {
   if (useCache && !prefetched) {
     const changedOnDisk = await checkTabFreshness(filePath);
     if (seq !== getOpenSeq()) return false;
-    if (changedOnDisk) useCache = false;
+    if (changedOnDisk) { useCache = false; invalidateCachedText(filePath); }
   }
+  if (!useCache || o.fromAutoReload || prefetched) invalidateCachedDomView(filePath);
   const isAnnotatable = kind === 'markdown' || kind === 'html' || kind === 'docx' || kind === 'pdf';
   if (kind !== 'video' && kind !== 'audio') clearCompanionNoteView();
   if (!isAnnotatable) clearAnnotationsView();
   let ok = true;
+  const cachedDom = (useCache && !prefetched && (kind === 'markdown' || kind === 'html' || kind === 'text')) ? getCachedDomView(filePath) : null;
   try {
-    if (kind === 'markdown') {
+    if (cachedDom) {
+      c.innerHTML = '';
+      c.appendChild(cachedDom.frag);
+      state.translatable = Boolean(cachedDom.translatable);
+      state.docLang = cachedDom.docLang || '';
+      state.lightboxItems = Array.isArray(cachedDom.lightboxItems) ? cachedDom.lightboxItems.slice() : [];
+      if (kind === 'text') clearToc();
+      else buildToc();
+    } else if (kind === 'markdown') {
       await renderMarkdown(filePath, seq, { useCache });
     } else if (kind === 'html') {
       await renderHtml(filePath, seq, { useCache });
@@ -289,23 +309,14 @@ async function openWebLocalFile(file, opts) {
   const o = opts || {};
   await flushCompanionNote();
   const seq = nextOpenSeq();
-  if (state.currentFile && !o.fromTab) captureActiveTabSnapshot();
-  if (state.currentFile && !state.isWebLocalFile) {
-    saveScroll(state.currentFile);
-  }
-  hideOnboardingBar();
-  stopTts();
-  resetBilingual();
+  const prevFile = state.currentFile;
+  const prevIsWebLocal = state.isWebLocalFile;
+  if (prevFile && !o.fromTab) captureActiveTabSnapshot();
+  if (prevFile && !prevIsWebLocal) saveScroll(prevFile);
+  teardownView({ prevFile, prevIsWebLocal, nextFile: file.name, skipDomCache: Boolean(o.fromCloseTab) });
   // 从磁盘文档切到 Web 本地文件时同样丢弃按目录生效的旧译文；
   // Web 本地文件之间共享同一份无目录上下文的缓存。
-  if (!state.isWebLocalFile) bi.cache.clear();
-  cleanupActiveMedia();
-  document.body.classList.remove('pdf-view');
-  state.onPdfZoomChanged = null;
-  state.onPdfConfigChanged = null;
-  state.pdfFlow = null;
-  state.translatable = false;
-  state.docLang = '';
+  if (!prevIsWebLocal) bi.cache.clear();
   state.isWebLocalFile = true;
   const fileName = file.name;
   state.currentFile = fileName;
@@ -317,7 +328,6 @@ async function openWebLocalFile(file, opts) {
       '<span class="crumb-dir"> — 浏览器本地文件预览</span>';
     crumb.title = fileName;
   }
-  clearFind(true);
   document.body.classList.remove('sidebar-open');
 
   window.__reader.ready = false;
@@ -412,18 +422,9 @@ async function openWebLocalFile(file, opts) {
 async function resetViewForVirtual(vPath, crumbTitle) {
   await flushCompanionNote();
   const seq = nextOpenSeq();
-  stopTts();
-  resetBilingual();
-  cleanupActiveMedia();
-  document.body.classList.remove('pdf-view');
-  state.onPdfZoomChanged = null;
-  state.onPdfConfigChanged = null;
-  state.pdfFlow = null;
-  state.translatable = false;
-  state.docLang = '';
+  teardownView({ prevFile: state.currentFile, prevIsWebLocal: state.isWebLocalFile, nextFile: vPath, skipDomCache: true, keepOnboarding: true });
   state.isWebLocalFile = true;
   state.currentFile = vPath;
-  clearFind(true);
   const crumb = $('#crumb');
   if (crumb) {
     crumb.innerHTML = '<span class="crumb-cur">' + escapeHtml(crumbTitle) + '</span><span class="crumb-dir"> — 内置离线演示</span>';
@@ -626,16 +627,14 @@ async function boot() {
 
 /** 没有可打开的文件时的首页；也用于清理失效的「上次阅读」 */
 function showWelcome() {
-  hideOnboardingBar();
+  nextOpenSeq();
+  teardownView({ prevFile: state.currentFile, prevIsWebLocal: state.isWebLocalFile, nextFile: '', skipDomCache: true });
   clearCompanionNoteView();
   clearAnnotationsView();
   clearRightPanel();
   syncCurrentFileStar();
   onVocabDocChanged();
-  document.body.classList.remove('pdf-view');
-  state.onPdfZoomChanged = null;
-  state.onPdfConfigChanged = null;
-  state.pdfFlow = null;
+  state.isWebLocalFile = false;
   state.currentFile = '';
   const crumb = $('#crumb');
   if (crumb) {
@@ -734,6 +733,7 @@ registerActions({
   updateProgress,
   hideWordTip,
   isWordTipDragging,
+  clearLookupCache,
   enhanceTts,
   makeTtsButton,
   isTtsActive: () => tts.mode !== 'idle',

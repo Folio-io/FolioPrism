@@ -135,7 +135,9 @@ function createDomHarness(opts) {
     appendChild(child) {
       if (!child) return child;
       if (child.nodeType === 11) {
-        for (const sub of child.childNodes.slice()) this.appendChild(sub);
+        const moved = child.childNodes.slice();
+        child.childNodes.length = 0;
+        for (const sub of moved) this.appendChild(sub);
         return child;
       }
       if (child.parentNode) child.remove();
@@ -325,7 +327,9 @@ function createDomHarness(opts) {
     appendChild(child) {
       if (!child) return child;
       if (child.nodeType === 11) {
-        for (const sub of child.childNodes.slice()) this.appendChild(sub);
+        const moved = child.childNodes.slice();
+        child.childNodes.length = 0;
+        for (const sub of moved) this.appendChild(sub);
         return child;
       }
       if (child.parentNode) child.remove();
@@ -336,7 +340,9 @@ function createDomHarness(opts) {
     insertBefore(newNode, refNode) {
       if (!refNode) return this.appendChild(newNode);
       if (newNode && newNode.nodeType === 11) {
-        for (const sub of newNode.childNodes.slice()) this.insertBefore(sub, refNode);
+        const moved = newNode.childNodes.slice();
+        newNode.childNodes.length = 0;
+        for (const sub of moved) this.insertBefore(sub, refNode);
         return newNode;
       }
       const idx = this.childNodes.indexOf(refNode);

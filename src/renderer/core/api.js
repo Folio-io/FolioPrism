@@ -82,3 +82,85 @@ export function assetUrl(filePath, ref) {
   const u = buildUrl('/api/asset', { file: filePath, ref: ref });
   return u.pathname + u.search;
 }
+
+/**
+ * 并发批次翻译调度器（供正文双语与 PDF 流式逐页翻译复用）：
+ * 前段高优先级文本拆为小批（默认 8 句）快速出字，其余按 20 句并发管线推进。
+ */
+export async function runConcurrentTranslateBatches({
+  texts,
+  dir = '',
+  cache,
+  concurrency = 3,
+  priorityCount = 0,
+  firstBatchSize = 8,
+  batchSize = 20,
+  signal,
+  isCancelled,
+  onBatchDone,
+}) {
+  const list = Array.isArray(texts) ? texts : [];
+  if (!list.length) return { done: 0, failed: 0 };
+
+  const batches = [];
+  const prioEnd = Math.min(list.length, Math.max(0, priorityCount || 0));
+  for (let i = 0; i < prioEnd; i += firstBatchSize) {
+    batches.push(list.slice(i, Math.min(prioEnd, i + firstBatchSize)));
+  }
+  for (let i = prioEnd; i < list.length; i += batchSize) {
+    batches.push(list.slice(i, i + batchSize));
+  }
+
+  let cursor = 0;
+  let totalGot = 0;
+  let totalFailed = 0;
+  let firstError = null;
+  const userCancelled = () => Boolean(signal && signal.aborted) || (typeof isCancelled === 'function' && isCancelled());
+  const cancelled = () => Boolean(firstError) || userCancelled();
+  const reqOpts = signal ? { signal } : undefined;
+
+  async function worker() {
+    while (!cancelled()) {
+      const idx = cursor++;
+      if (idx >= batches.length) return;
+      const part = batches[idx];
+      let r;
+      try {
+        r = await apiPost('/api/translate', { texts: part, dir }, reqOpts);
+      } catch (e) {
+        if ((e && e.name === 'AbortError') || userCancelled()) return;
+        if (!firstError) firstError = e;
+        return;
+      }
+      if (cancelled()) return;
+      const trs = (r && r.translations) || [];
+      let got = 0;
+      let failed = 0;
+      const filledTexts = [];
+      for (let j = 0; j < part.length; j++) {
+        const t = part[j];
+        const zh = trs[j] ? String(trs[j]).trim() : '';
+        if (!zh) {
+          failed++;
+          continue;
+        }
+        // 译文和原文相同通常意味着服务端没翻（纯数字/公式），不算失败
+        if (zh !== t && cache) cache.set(t, zh);
+        filledTexts.push(t);
+        got++;
+      }
+      totalGot += got;
+      totalFailed += failed;
+      if (typeof onBatchDone === 'function') {
+        onBatchDone({ part, filledTexts, got, failed });
+      }
+    }
+  }
+
+  const workers = [];
+  const count = Math.min(Math.max(1, concurrency), batches.length);
+  for (let w = 0; w < count; w++) workers.push(worker());
+  await Promise.all(workers);
+  if (firstError && !userCancelled()) throw firstError;
+  return { done: totalGot, failed: totalFailed };
+}
