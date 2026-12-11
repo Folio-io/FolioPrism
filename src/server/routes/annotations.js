@@ -8,7 +8,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
-const { sendJson, readJsonBody } = require('../http_utils');
+const { sendJson, readJsonBody, readJsonOr400, readJsonSafe, writeJsonAtomic, createWriteQueue, clampStr } = require('../http_utils');
 const { pathHashOf, computeFileSampleHash } = require('../fingerprint');
 
 const MAX_BODY_BYTES = 2 * 1024 * 1024;
@@ -16,11 +16,6 @@ const VALID_COLORS = new Set(['anno-yellow', 'anno-green', 'anno-blue', 'anno-pi
 const VALID_DOC_KINDS = new Set(['markdown', 'html', 'docx', 'pdf']);
 const VALID_ANCHOR_MODES = new Set(['pdf-flow', 'prose']);
 const UNSAFE_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
-
-function clampStr(v, maxLen) {
-  if (typeof v !== 'string') return '';
-  return v.length > maxLen ? v.slice(0, maxLen) : v;
-}
 
 function toNonNegInt(v, fallback) {
   const n = Number(v);
@@ -75,16 +70,6 @@ function sanitizeAnnotation(raw) {
     createdAt,
     updatedAt,
   };
-}
-
-async function readJsonSafe(filePath) {
-  try {
-    const raw = await fs.promises.readFile(filePath, 'utf8');
-    const parsed = JSON.parse(raw);
-    return parsed && typeof parsed === 'object' ? parsed : null;
-  } catch (_) {
-    return null;
-  }
 }
 
 function createEmptyIndex() {
@@ -145,27 +130,7 @@ function createAnnotationRoutes({ appDir }) {
   const ANNO_DIR = path.join(appDir, 'annotations');
   const INDEX_FILE = path.join(ANNO_DIR, 'index.json');
 
-  let writeChain = Promise.resolve();
-  function enqueueWrite(fn) {
-    const next = writeChain.then(fn, fn);
-    writeChain = next.catch(() => {});
-    return next;
-  }
-
-  async function writeJsonAtomic(targetPath, data) {
-    await fs.promises.mkdir(ANNO_DIR, { recursive: true });
-    const tmp = path.join(
-      ANNO_DIR,
-      '.' + path.basename(targetPath) + '.tmp.' + process.pid + '.' + crypto.randomBytes(4).toString('hex')
-    );
-    try {
-      await fs.promises.writeFile(tmp, JSON.stringify(data, null, 2), 'utf8');
-      await fs.promises.rename(tmp, targetPath);
-    } catch (e) {
-      try { await fs.promises.unlink(tmp); } catch (_) { /* ignore */ }
-      throw e;
-    }
-  }
+  const enqueueWrite = createWriteQueue();
 
   async function readIndex() {
     const raw = await readJsonSafe(INDEX_FILE);

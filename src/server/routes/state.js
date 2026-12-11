@@ -14,7 +14,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
-const { sendJson, readJsonBody } = require('../http_utils');
+const { sendJson, readJsonBody, readJsonOr400, readJsonSafe, writeJsonAtomic, createWriteQueue } = require('../http_utils');
 const {
   MAX_BACKUP_BYTES,
   stripConfigSecrets,
@@ -56,31 +56,6 @@ const ALLOWED_STATE_KEYS = new Set([
   'media-reader/sidebarTab',
   'media-reader/outlineListTab',
 ]);
-
-async function readJsonSafe(filePath) {
-  try {
-    const parsed = JSON.parse(await fs.promises.readFile(filePath, 'utf8'));
-    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : null;
-  } catch (_) {
-    return null;
-  }
-}
-
-async function writeJsonAtomic(targetPath, data) {
-  const dir = path.dirname(targetPath);
-  await fs.promises.mkdir(dir, { recursive: true });
-  const tmp = path.join(
-    dir,
-    '.' + path.basename(targetPath) + '.tmp.' + process.pid + '.' + crypto.randomBytes(4).toString('hex')
-  );
-  try {
-    await fs.promises.writeFile(tmp, JSON.stringify(data, null, 2), 'utf8');
-    await fs.promises.rename(tmp, targetPath);
-  } catch (e) {
-    try { await fs.promises.unlink(tmp); } catch (_) { /* ignore */ }
-    throw e;
-  }
-}
 
 function sanitizeStateMap(raw) {
   const out = {};
@@ -141,12 +116,7 @@ function createStateRoutes({ appDir, translator, restoreRateLimit, backupLimits,
   const writeAtomic = typeof writeJsonOverride === 'function' ? writeJsonOverride : writeJsonAtomic;
   const checkRestoreRate = createSlidingRateLimiter(restoreRateLimit);
 
-  let writeChain = Promise.resolve();
-  function enqueueWrite(fn) {
-    const next = writeChain.then(fn, fn);
-    writeChain = next.catch(() => {});
-    return next;
-  }
+  const enqueueWrite = createWriteQueue();
 
   async function readStateDoc() {
     const raw = await readJsonSafe(STATE_FILE);
