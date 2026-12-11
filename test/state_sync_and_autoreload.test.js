@@ -177,7 +177,8 @@ test('Server /api/state/backup & restore: strips secrets, preserves local creden
     assert.equal(snap.config.glossary.global, 'Transformer = 变换器');
     assert.ok(snap.annotations[fakeHash + '.json']);
 
-    // 2) 恢复备份：即使恶意塞入 apiKey 字段也会被剥离
+    // 2) 恢复旧版无摘要备份：即使恶意塞入 apiKey 字段也会被剥离
+    delete snap.integrity;
     snap.config.openai.apiKey = 'sk-injected';
     const restored = await httpRequest(port, 'POST', '/api/state/backup/restore', authHeaders, snap);
     assert.equal(restored.status, 200);

@@ -195,8 +195,8 @@ test('P0.1 server: /api/annotations preserves original document bytes, survives 
       assert.equal(fs.existsSync(path.join(annoDir, 'index.json')), true);
       assert.deepStrictEqual(fs.readdirSync(workDir), ['paper.md']);
 
-      // 先复制到新路径测试按 sampleHash 自动找回迁移（模拟文件重命名/移动）
-      fs.copyFileSync(origDoc, renamedDoc);
+      // 将原文件重命名/移动到新路径，验证按 sampleHash 自动找回迁移
+      fs.renameSync(origDoc, renamedDoc);
       const rMigrated = await httpReq(port, {
         urlPath: '/api/annotations?path=' + encodeURIComponent(renamedDoc),
         headers: authHdr,
@@ -207,10 +207,10 @@ test('P0.1 server: /api/annotations preserves original document bytes, survives 
       assert.equal(rMigrated.json.items[0].color, 'anno-yellow');
       assert.equal(rMigrated.json.items[0].quote, 'Attention is all you need');
 
-      // 轻微修改原文档（mtime 与 size 变化），原路径依然直接命中历史批注
-      fs.appendFileSync(origDoc, '\nAppended note line.\n', 'utf8');
+      // 轻微修改文档（mtime 与 size 变化），当前路径依然直接命中历史批注
+      fs.appendFileSync(renamedDoc, '\nAppended note line.\n', 'utf8');
       const rAfterEdit = await httpReq(port, {
-        urlPath: '/api/annotations?path=' + encodeURIComponent(origDoc),
+        urlPath: '/api/annotations?path=' + encodeURIComponent(renamedDoc),
         headers: authHdr,
       });
       assert.equal(rAfterEdit.status, 200);

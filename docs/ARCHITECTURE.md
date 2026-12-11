@@ -14,6 +14,7 @@ src/
     auth.js            本机访问令牌、HttpOnly Cookie、一次性票据、DNS 重绑定与 CSRF 防护
     files.js           safeJoin 路径校验、MIME 策略、Range 传输、mtime/size 指纹头、编码探测与递归找图
     fingerprint.js     统一路径哈希、文件头尾采样哈希、mtime:size 变更指纹与工作区相对路径工具
+    backup.js          备份 SHA-256 完整性摘要、JSON 结构安全边界、恢复预览与事务回滚
     routes/            按业务域拆分的路由处理器（static.js / files.js / translate.js / companion.js / annotations.js / vocab.js / state.js）
   translator/          服务端翻译、查词、语音与 PDF 引擎（工厂装配，严格单向分层）
     index.js           薄总装入口，对外统一导出全部 41 个接口
@@ -66,6 +67,8 @@ renderer ──(HTTP / IPC)──▶ server / main
 - 除 `/api/health` 外都要求 128 位随机令牌；首次带 `?token=` 的访问会 302 并换成 `HttpOnly` Cookie。
 - `isLocalHostHeader()` 只接受 `127.0.0.1` / `localhost`，`isCrossSiteRequest()` 拒绝跨站 `Origin` 与 `Sec-Fetch-Site`，抵御 DNS 重绑定。
 - `safeJoin()` 做目录前缀校验；`/api/asset` 先 `realpath` 解开符号链接再卡扩展名白名单；`/api/raw` 对非白名单类型强制下载并加 sandbox CSP。
+- 备份恢复先走只读的 `POST /api/state/backup/preview`；`restore` 校验 SHA-256 完整性、JSON 结构边界（深度 / 键数 / 字符串长度 / 总节点数）与滑动窗口速率限制，失败时按回滚快照整体还原。
+- `POST /api/state` 支持按键级乐观并发（`baseRevision`，冲突返回 `409 state-conflict`）；HTTPS 下鉴权 Cookie 自动附加 `Secure`。
 
 ## 打包白名单
 
@@ -76,3 +79,8 @@ renderer ──(HTTP / IPC)──▶ server / main
 `scripts/verify-release.js` 在打 tag 前跑，检查版本号同步、`app.asar` 与源码的 SHA256 一致（遍历 `src/` 全部文件，不写死清单）、旧崩溃代码不存在、文件对话框筛选器覆盖全部可打开扩展名，以及 `dist/release/` 里安装包与 SHA256SUMS 的一致性。
 
 `.github/workflows/ci.yml` 在每次 PR / push 时在 Windows 与 Ubuntu 双端跑完整单元测试、Python 语法校验与 `npm run verify`；`.github/workflows/release.yml` 在打 tag 时自动产 Windows 便携包、`setup.exe`（含可选代码签名钩子）、`SHA256SUMS.txt`、9 项发布门禁校验以及 macOS `arm64` `.dmg`。
+
+
+## AI / RAG 演进
+
+`docs/AI_RAG_ARCHITECTURE.md` 记录 Local-First + 零构建 + 数据主权前提下的 AI / RAG 分阶段路线：统一文档抽取与溯源锚点、零依赖 BM25 起步、可插拔 Embedding / 向量索引适配器与隐私审计边界。当前版本只沉淀设计，不引入任何运行时依赖。

@@ -233,6 +233,25 @@ function createAnnotationRoutes({ appDir }) {
             const oldRec = await readJsonSafe(recordPathOf(cand.hash));
             if (!oldRec || !Array.isArray(oldRec.items) || oldRec.items.length === 0) continue;
 
+            // 仅当原路径已不在磁盘上时才视为「移动/改名」并迁移批注；
+            // 若原文件仍在磁盘上，说明当前打开的是同内容副本，跳过迁移避免误拷贝原文件批注。
+            const oldPath =
+              (typeof oldRec.filePath === 'string' && oldRec.filePath.trim()) ||
+              (idx.byPathHash[cand.hash] &&
+                typeof idx.byPathHash[cand.hash].filePath === 'string' &&
+                idx.byPathHash[cand.hash].filePath.trim()) ||
+              '';
+            let oldExists = false;
+            if (oldPath) {
+              try {
+                const st = await fs.promises.stat(oldPath);
+                oldExists = st.isFile();
+              } catch (_) {
+                oldExists = false;
+              }
+            }
+            if (oldExists) continue;
+
             const cleanItems = oldRec.items.map(sanitizeAnnotation).filter(Boolean);
             if (!cleanItems.length) continue;
 

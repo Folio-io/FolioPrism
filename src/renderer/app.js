@@ -10,7 +10,10 @@ import {
   cleanupActiveMedia, revokeActiveBlobUrl, saveScroll, restoreScroll
 } from './core/state.js';
 import { api, apiPost } from './core/api.js';
-import { hydrateStateFromServer, installStateSyncBridge, flushStateSync, getStateSyncStats } from './core/state-sync.js';
+import {
+  hydrateStateFromServer, installStateSyncBridge, flushStateSync, getStateSyncStats,
+  recoverStateSync, destroyStateSync, runWithoutSyncPush
+} from './core/state-sync.js';
 import { lib, ensureLib } from './core/libs.js';
 import { basicSanitize, sanitizeHtml } from './core/sanitize.js';
 import { clearToc, settleImages } from './renderers/prose.js';
@@ -52,7 +55,8 @@ import {
   applyTabSnapshot, getTabsState, getCachedText, setCachedText, invalidateCachedText
 } from './features/tabs.js';
 import {
-  initAutoReload, recordFileFingerprint, checkCurrentFileForReload, checkTabFreshness
+  initAutoReload, recordFileFingerprint, checkCurrentFileForReload,
+  forceReloadCurrentFile, getAutoReloadState, checkTabFreshness
 } from './features/auto-reload.js';
 import {
   initJumpHistory, pushJumpPoint, applyJumpLocation, jumpBack, jumpForward,
@@ -140,8 +144,9 @@ async function openFile(filePath, opts) {
 
   const ext = extOf(filePath);
   const kind = kindOf(filePath);
-  let useCache = Boolean(o.fromTab && !o.fromAutoReload);
-  if (useCache) {
+  const prefetched = Boolean(o.usePrefetchedCache);
+  let useCache = Boolean(prefetched || (o.fromTab && !o.fromAutoReload));
+  if (useCache && !prefetched) {
     const changedOnDisk = await checkTabFreshness(filePath);
     if (seq !== getOpenSeq()) return false;
     if (changedOnDisk) useCache = false;
@@ -223,7 +228,7 @@ async function openFile(filePath, opts) {
     apiPost('/api/vocab/relocate', { filePath })
       .then((res) => { if (res && res.updated > 0) loadVocab(); })
       .catch(() => {});
-  } else {
+  } else if (!o.fromAutoReload) {
     clearAnnotationsView();
   }
 
@@ -502,26 +507,28 @@ function updateStats() {
    ========================================================================== */
 
 async function boot() {
-  await hydrateStateFromServer();
   installStateSyncBridge();
-  initPrefs();
-  initLightbox();
-  initNav();
-  initTranslate();
-  initRightPanel();
-  initCompanionNote();
-  initAnnotations();
-  initWordTip();
-  initTts();
-  initFind();
-  initTabs();
-  initJumpHistory();
-  initOnboarding();
-  initVocab();
-  initWorkspace();
-  initVideoProgress();
-  initAutoReload();
-  renderContinue();
+  const bootHydrate = await hydrateStateFromServer();
+  runWithoutSyncPush(() => {
+    initPrefs();
+    initLightbox();
+    initNav();
+    initTranslate();
+    initRightPanel();
+    initCompanionNote();
+    initAnnotations();
+    initWordTip();
+    initTts();
+    initFind();
+    initTabs();
+    initJumpHistory();
+    initOnboarding();
+    initVocab();
+    initWorkspace();
+    initVideoProgress();
+    initAutoReload();
+    renderContinue();
+  });
 
   window.addEventListener('scroll', onScroll, { passive: true });
   window.addEventListener('resize', onScroll);
@@ -530,6 +537,7 @@ async function boot() {
     flushCompanionNote({ keepalive: true });
     if (state.currentFile && !state.isWebLocalFile) saveScroll(state.currentFile);
     flushStateSync({ keepalive: true });
+    destroyStateSync();
     revokeActiveBlobUrl();
   });
 
@@ -552,6 +560,7 @@ async function boot() {
     renderError(configErr, '(无法连接本地服务 /api/config)', () => location.reload());
     return;
   }
+  if (!bootHydrate.available) await recoverStateSync();
 
   let lastRoot = '';
   let lastFile = '';
@@ -647,8 +656,8 @@ function showWelcome() {
 
 window.__reader = {
   ready: false,
-  stateSync: { stats: getStateSyncStats, flush: flushStateSync },
-  autoReload: { check: checkCurrentFileForReload },
+  stateSync: { stats: getStateSyncStats, flush: flushStateSync, hydrate: hydrateStateFromServer, recover: recoverStateSync, destroy: destroyStateSync },
+  autoReload: { check: checkCurrentFileForReload, forceReload: forceReloadCurrentFile, state: getAutoReloadState },
   stats: null,
   state: state,
   formats: formats,
