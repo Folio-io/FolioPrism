@@ -6,6 +6,14 @@
  *   - computeFileSampleHash(filePath): 大小 + 头尾 64KB 的 SHA-256（用于文件移动/改名后的跨实体追踪）
  *   - computeFileStatFingerprint(filePath): mtimeMs:size 轻量磁盘变更指纹（不持有文件锁，供热重载与缓存失效使用）
  *   - normalizePortablePath / toWorkspaceRelative / resolveFromWorkspaces: 工作区相对路径映射工具
+ *
+ * 能力边界说明：
+ *   1. 快速指纹（mtimeMs:size）仅执行一次 stat 系统调用、不读文件内容，适合窗口 focus/visibilitychange
+ *      高频探测而不拖慢大文件；但无法感知「字节数不变且文件系统 mtime 粒度未变/工具保留了原 mtime」的
+ *      原地改写，此类场景由前端提供绕过指纹的显式强制刷新（forceReload / forceReloadCurrentFile）。
+ *   2. 采样哈希（size + 头尾各 64KB）最多读取 128KB，避免对超大文档/媒体做全量哈希；但不会校验文件中间
+ *      区域（(64KB, size - 64KB)）的等长修改，且内容完全相同的多份副本共享同一 sampleHash，因此跨路径
+ *      自动迁移（批注/生词自愈）必须配合「原路径已不在磁盘（oldExists）」守卫，防止打开副本时误迁移。
  */
 
 const fs = require('node:fs');
@@ -43,6 +51,11 @@ function pathHashOf(filePath) {
   return crypto.createHash('sha1').update(norm).digest('hex');
 }
 
+/**
+ * 计算「文件字节数 + 头部 64KB + 尾部 64KB」的 SHA-256 采样哈希。
+ * 能力边界：仅抽样头尾各最多 64KB，不覆盖超过 128KB 文件的中间区间，且同内容副本会碰撞；
+ * 仅用于文件移动/改名后的身份追踪，调用方做自动迁移时必须先校验原路径已不存在。
+ */
 async function computeFileSampleHash(filePath) {
   let fh = null;
   try {
@@ -74,6 +87,11 @@ async function computeFileSampleHash(filePath) {
   }
 }
 
+/**
+ * 计算轻量磁盘变更指纹（mtimeMs:size）。
+ * 能力边界：O(1) stat 探测、不打开/读取文件、不持有文件锁；对同大小且 mtime 未变化
+ * （如低精度时间戳文件系统或保留 mtime 的改写工具）的原地修改不敏感，需由前端强制刷新兜底。
+ */
 async function computeFileStatFingerprint(filePath) {
   if (typeof filePath !== 'string' || !filePath.trim() || filePath.indexOf('\0') >= 0) {
     return { exists: false, isFile: false, mtimeMs: 0, size: 0, fingerprint: '' };
