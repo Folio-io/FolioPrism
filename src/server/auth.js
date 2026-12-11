@@ -116,8 +116,12 @@ function createAuth(initialToken) {
     return tokenMatches(getCookie(req, ACCESS_COOKIE));
   }
 
-  function buildAuthCookie() {
-    return ACCESS_COOKIE + '=' + accessToken + '; Path=/; HttpOnly; SameSite=Strict';
+  function buildAuthCookie(req) {
+    const isEncrypted = Boolean(
+      req &&
+      ((req.socket && req.socket.encrypted) || (req.connection && req.connection.encrypted))
+    );
+    return ACCESS_COOKIE + '=' + accessToken + '; Path=/; HttpOnly; SameSite=Strict' + (isEncrypted ? '; Secure' : '');
   }
 
   function createTicket(filePath) {

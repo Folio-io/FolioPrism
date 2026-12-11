@@ -2,6 +2,42 @@
 
 FolioPrism（棱阅）的版本改动记录。每个版本对应一个 GitHub Release。
 
+## 1.13.0（2026-12-11）
+
+状态同步与热重载的可靠性加固，叠加本地状态备份的完整性校验与后端安全硬化；同时沉淀 AI / RAG 本地知识工作台架构设计（本版不引入任何运行时依赖）。
+
+### 状态同步可靠性（P0）
+
+- `src/renderer/core/state-sync.js`：`POST /api/state` 失败按带上限的指数退避自动重试，业务 4xx / 413 立即停止；in-flight 锁合并高频写入，只提交最新值，避免并发覆盖；`destroyStateSync()` 会取消挂起请求。
+- 启动水合区分「远端为空」与「服务不可用」：失败后可 `recoverStateSync()` 重新水合；响应返回前被本地修改的脏键不会被旧值覆盖；`runWithoutSyncPush()` 让初始化阶段不回写远端。
+- `src/renderer/app.js`：`boot()` 先完成水合并安装状态桥，再在无回写上下文里初始化各功能模块，避免启动瞬间的状态风暴。
+
+### 热重载与批注迁移守卫（P1）
+
+- `src/renderer/features/auto-reload.js`：按 `mtime:size` 指纹发现外部修改并原标签无感重载；新增 `forceReloadCurrentFile()` 绕过「字节数不变且 mtime 未变」的同指纹改写；文件删除或重载失败时保留标签、场景与批注视图，文件重建后恢复；有未保存编辑时延后重载；`focus` / `visibilitychange` 突发去重。
+- `src/server/routes/annotations.js`：`sampleHash` 迁移仅在原路径已不存在时执行，打开同内容副本不再误拷贝原文件批注。
+- `src/server/fingerprint.js`：补充快速指纹与采样哈希的能力边界注释（同大小 / 保留 mtime 的原地改写需强制刷新兜底）。
+
+### 备份完整性、预览与事务回滚（P1）
+
+- 新增 `src/server/backup.js`：规范化 JSON 的 SHA-256 完整性摘要（兼容无摘要的旧版 v1 备份）、备份结构安全边界（嵌套深度 / 键数 / 数组长度 / 字符串长度 / 总节点数）、恢复前只读预览、恢复事务回滚快照。
+- `src/server/routes/state.js`：新增 `POST /api/state/backup/preview`（只读、绝不写盘）；`restore` 增加完整性校验、失败自动回滚、滑动窗口速率限制（默认 10 次 / 60 秒）与 `Retry-After`；导出的快照自带 `integrity` 字段。
+
+### 状态并发与安全硬化（P0 / P2）
+
+- `POST /api/state` 支持 `baseRevision` 与按键 `keyRevisions`：同一键被更新版本修改时返回 `409 state-conflict`（含 `conflictKeys` / `serverValues`），修改互不相交的键安全合并。
+- HTTPS 访问时鉴权 Cookie 自动附加 `Secure`；备份恢复校验恶意对象键（`__proto__` / `constructor` / `prototype`）、非法文件名与超限结构。
+
+### AI / RAG 架构设计（P2-2）
+
+- 新增 `docs/AI_RAG_ARCHITECTURE.md`：Local-First + 零构建 + 数据主权前提下的分阶段路线（Phase 0 架构沉淀 → Phase 1 零依赖 BM25 → Phase 2 可插拔 Embedding / 向量索引 → Phase 3 外部向量库适配），统一文档抽取、溯源锚点、隐私授权与审计边界。本版仅沉淀文档，不引入运行时依赖。
+
+### 验证
+
+- 新增 `test/p0_state_sync_and_reload.test.js`（7 项）与 `test/backup_and_security_hardening.test.js`（4 项），均已接入 `npm test`。
+- 全量 20 套单元测试 181 项全部通过（0 失败 / 0 跳过）。
+- 版本号同步至 `1.13.0`：`package.json`、`package-lock.json`、`installer/FolioPrism.iss`、`llms.txt`、`README.md` 与 `docs/ARCHITECTURE.md`。
+
 ## 1.12.1（2026-12-10）
 
 修复悬停查词与划词查词偶尔特别慢、静默失灵的问题：查词请求改用短超时并可在浮层关闭时取消，请求发起即显示 Loading，失败可见可重试，超过 80 字的划词自动改走翻译接口。浮层状态机（`locked` / `pendingLocked` / `GRACE_DELAY_MS` / `pointerInTip` / `draggingInTip`）与既有单测行为保持不变。

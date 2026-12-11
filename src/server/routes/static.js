@@ -29,7 +29,7 @@ function createStaticRoutes({
         return true;
       }
 
-      const cookie = auth.buildAuthCookie();
+      const cookie = auth.buildAuthCookie(req);
       // 首次加载的 URL 带 ?token=…：先写 Cookie，再 302 到不带令牌的地址，
       // 否则令牌会长期留在地址栏和浏览器历史里。
       const q = parsed.searchParams.get('token');

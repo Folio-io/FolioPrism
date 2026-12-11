@@ -6,7 +6,7 @@
 **本地优先的多媒体文档阅读与双语伴读工作台。**
 
 ![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11-0078D4?style=flat-square)
-![Version](https://img.shields.io/badge/Version-1.12.1-blue?style=flat-square)
+![Version](https://img.shields.io/badge/Version-1.13.0-blue?style=flat-square)
 ![Electron](https://img.shields.io/badge/Electron-44%2B-47848F?style=flat-square)
 ![Node.js](https://img.shields.io/badge/Node.js-20%2B%20(22%20LTS)-339933?style=flat-square)
 ![Architecture](https://img.shields.io/badge/Server-Zero--Dependency%20HTTP-orange?style=flat-square)
@@ -63,8 +63,8 @@
 - **Thoughtful Reading Experience**
   - **Non-Destructive Find (`Ctrl+F` / `F3`)**: Powered by the CSS Custom Highlight API (`CSS.highlights`), skipping translation blocks so layout, TTS highlights, and scroll state stay untouched.
   - **Continuity**: Proportional scroll position memory (up to 200 files), *Continue Reading* list, Light/Dark themes, adjustable font sizes, and reading-width toggle.
-  - **Unified Local State & Hot Reload**: Theme, font, tabs, scroll positions, bilingual mode, vocabulary, favorites and workspaces — 21 state keys — are transparently mirrored to `state.json` in the data directory, so the Electron window, Web mode and different ports no longer lose your setup. On window focus or tab switch a lightweight `mtime:size` fingerprint detects external edits and hot-reloads the open document without losing scroll position, bilingual mode or annotation anchors.
-  - **Portable Mode & Local Backups**: Set `FOLIOPRISM_PORTABLE_DIR` (or place a `portable.flag` at the repository root) to keep config, state, vocabulary, annotations and caches inside one folder. Daily auto-backups keep the latest five snapshots, with API-key ciphertext and machine-specific tool paths stripped.
+  - **Unified Local State & Hot Reload**: Theme, font, tabs, scroll positions, bilingual mode, vocabulary, favorites and workspaces — 21 state keys — are transparently mirrored to `state.json` in the data directory, so the Electron window, Web mode and different ports no longer lose your setup. On window focus or tab switch a lightweight `mtime:size` fingerprint detects external edits and hot-reloads the open document without losing scroll position, bilingual mode or annotation anchors. State writes retry with capped exponential backoff and recover after a failed startup hydration; a forced reload catches in-place edits whose `mtime:size` fingerprint is unchanged.
+  - **Portable Mode & Local Backups**: Set `FOLIOPRISM_PORTABLE_DIR` (or place a `portable.flag` at the repository root) to keep config, state, vocabulary, annotations and caches inside one folder. Daily auto-backups keep the latest five snapshots, with API-key ciphertext and machine-specific tool paths stripped. Exported snapshots carry a SHA-256 integrity digest; restore runs a read-only preview first and rolls back atomically on failure.
   - **Clean Menu & Left-Sidebar Outline**: Desktop mode puts **Open File** (`Ctrl+O`) under the top **File** menu and reading font size / width / translation settings under the **View** menu (standalone Web mode provides compact top-bar **Open File** and **View** dropdown controls). The left sidebar focuses on *Continue Reading* and a collapsible document **Table of Contents**, removing full-disk folder tree navigation.
   - **Desktop Integration**: Single-instance window, drag-and-drop file opening, Windows *"Open with"* & Default Apps registration (without hijacking existing defaults), and CLI file arguments.
 
@@ -157,6 +157,7 @@ src/
   preload/index.js  Minimal contextBridge IPC surface (window.readerNative)
   server/index.js   Zero-dependency HTTP server: file browsing, smart encoding, range streaming, auth
   server/fingerprint.js  Path hashing, file sample hashes and mtime:size change fingerprints
+  server/backup.js  Backup integrity digests, JSON safety limits, restore preview and rollback
   translator/index.js  Text/PDF translation, hover dictionary, Edge TTS, cache pruning, uv installer
   shared/formats.js Shared UMD format registry (extensions, dotfiles, extensionless names, dialog filters)
   shared/pdf_layout.js  UMD PDF page-layout reconstruction for the flow reader (PDF.js text items → ordered blocks)
@@ -174,7 +175,7 @@ scripts/
   verify-release.js Release gate: version sync, asar SHA256 parity, SHA256SUMS
 installer/          Inno Setup 6 script for the Windows installer
 test/               Unit, real-browser E2E and packaged-app smoke tests
-docs/               Changelogs and architecture notes
+docs/               Changelogs, architecture notes and the AI/RAG design
 start.bat           One-click Windows Web mode launcher
 assets/             README screenshots and demo GIF (not packaged)
 build/              Application icon (icon.ico)
@@ -261,8 +262,8 @@ Released under the [MIT License](LICENSE). You are free to use, modify, distribu
 - **沉浸式阅读辅助**
   - **无损文档内查找（`Ctrl+F` / `F3`）**：基于 `CSS Custom Highlight API`（`CSS.highlights`）实现，不修改 DOM 结构，不破坏双语排版与朗读高亮，自动跳过译文块。
   - **阅读连续性**：按滚动比例记忆每篇文档的阅读位置（最多 200 篇，并在首屏图片加载沉降后精准恢复）、*继续阅读* 列表、明暗主题切换、字号与阅读宽度调节。
-  - **统一本地状态与热重载**：主题、字号、标签页、滚动位置、双语模式、生词本、收藏夹与工作区等 21 个状态键透明镜像到数据目录的 `state.json`，Electron 窗口、Web 模式与不同端口之间切换不再丢失状态。窗口重新聚焦或切换标签时，按 `mtime:size` 指纹探测磁盘外部修改并自动无感重载，保留滚动位置、双语模式与批注锚点。
-  - **便携模式与本地备份**：设置 `FOLIOPRISM_PORTABLE_DIR`（或在仓库根放置 `portable.flag`）即可把配置、状态、生词本、批注与缓存收进同一目录；每日自动备份保留最近 5 份，导出时自动剥离 API Key 密文与本机工具路径。
+  - **统一本地状态与热重载**：主题、字号、标签页、滚动位置、双语模式、生词本、收藏夹与工作区等 21 个状态键透明镜像到数据目录的 `state.json`，Electron 窗口、Web 模式与不同端口之间切换不再丢失状态。窗口重新聚焦或切换标签时，按 `mtime:size` 指纹探测磁盘外部修改并自动无感重载，保留滚动位置、双语模式与批注锚点。状态写入失败按带上限的指数退避自动重试并在启动水合失败后可恢复；强制刷新可绕过字节数与 `mtime` 均未变化的原地改写。
+  - **便携模式与本地备份**：设置 `FOLIOPRISM_PORTABLE_DIR`（或在仓库根放置 `portable.flag`）即可把配置、状态、生词本、批注与缓存收进同一目录；每日自动备份保留最近 5 份，导出时自动剥离 API Key 密文与本机工具路径；导出快照附带 SHA-256 完整性摘要，恢复前提供只读预览，失败时按回滚快照整体还原。
   - **简洁菜单与左侧目录栏**：桌面端将**打开文件**（`Ctrl+O`）整合进顶部菜单栏「文件」，将**字号调节（A+ / A-）、阅读宽度、翻译设置**整合进「视图」菜单（纯浏览器 Web 模式在顶栏提供「打开文件」与「视图 ▾」下拉菜单，并支持 `File API` 本地预览）。左侧边栏保留**继续阅读**与可收起/展开的**文档目录**，不再展示全盘文件夹树。
   - **桌面与 Web 双栖**：支持单实例运行、拖放文件打开、Windows「打开方式 / 默认应用列表 / 命令行传参」直接打开（安装包可选注册 `HKCU` 文件关联而不强行篡改现有默认程序）。
 
@@ -355,6 +356,7 @@ src/
   preload/index.js  contextBridge 暴露的最小 IPC 接口（window.readerNative）
   server/index.js   零依赖本地 HTTP 服务：目录浏览、编码识别、Range 流媒体、鉴权与安全边界
   server/fingerprint.js  路径哈希、文件头尾采样哈希与 mtime:size 变更指纹
+  server/backup.js  备份完整性摘要、结构安全边界、恢复预览与事务回滚
   translator/index.js  文本/PDF 翻译、悬停查词、Edge TTS 合成、缓存清理、uv 一键安装
   shared/formats.js 前后端共享的统一格式注册表（UMD）
   shared/pdf_layout.js  流式阅读的 PDF 版面重建（PDF.js 文本项 → 按阅读顺序的段落块）
@@ -372,7 +374,7 @@ scripts/
   verify-release.js 发布产物门禁校验（版本同步、asar 哈希、SHA256SUMS）
 installer/          Inno Setup 6 安装包脚本
 test/               单元测试、真实浏览器 E2E、打包产物冒烟测试
-docs/               版本改动总结与架构说明
+docs/               版本改动总结、架构说明与 AI/RAG 架构设计
 start.bat           Windows 一键启动 Web 模式脚本
 assets/             README 截图与演示 GIF（不参与打包）
 build/              应用图标（icon.ico）

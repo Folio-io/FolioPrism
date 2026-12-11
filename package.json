@@ -1,6 +1,6 @@
 {
   "name": "folioprism",
-  "version": "1.12.1",
+  "version": "1.13.0",
   "private": true,
   "license": "MIT",
   "description": "FolioPrism（棱阅）：本地优先的多媒体文档与双语阅读工作台，支持 Markdown / PDF / Office / 代码与音视频",
@@ -16,7 +16,7 @@
     "verify": "node scripts/verify.js",
     "verify:dist": "node scripts/verify-release.js",
     "pretest": "node scripts/prepare-vendor.js",
-    "test": "node --test test/formats_unit.test.js test/installer_backend.test.js test/settings_modal.test.js test/pdf_view_and_flow.test.js test/pdf_translate_fallback.test.js test/renderer_markdown_office.test.js test/security_and_architecture.test.js test/tts_backend_worker.test.js test/tts_frontend_player.test.js test/distribution_unit.test.js test/glossary_and_style.test.js test/companion_note.test.js test/annotations_and_export.test.js test/onboarding_and_settings_tabs.test.js test/tabs_and_jump_history.test.js test/vocab_and_workspace.test.js test/word_tip_hover_lock.test.js test/state_sync_and_autoreload.test.js",
+    "test": "node --test test/formats_unit.test.js test/installer_backend.test.js test/settings_modal.test.js test/pdf_view_and_flow.test.js test/pdf_translate_fallback.test.js test/renderer_markdown_office.test.js test/security_and_architecture.test.js test/tts_backend_worker.test.js test/tts_frontend_player.test.js test/distribution_unit.test.js test/glossary_and_style.test.js test/companion_note.test.js test/annotations_and_export.test.js test/onboarding_and_settings_tabs.test.js test/tabs_and_jump_history.test.js test/vocab_and_workspace.test.js test/word_tip_hover_lock.test.js test/state_sync_and_autoreload.test.js test/p0_state_sync_and_reload.test.js test/backup_and_security_hardening.test.js",
     "test:open": "node test/open_file_smoke.js",
     "test:e2e": "node test/e2e_real_tts.js",
     "test:packaged": "node test/packaged_smoke.js"
