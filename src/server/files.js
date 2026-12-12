@@ -82,7 +82,7 @@ const BINARY_READ_EXT = new Set([
   ...INLINE_RAW_EXT,
   'bin', 'exe', 'dll', 'so', 'dylib', 'zip', '7z', 'rar', 'tar', 'gz', 'bz2', 'xz',
   'wasm', 'pyc', 'class', 'o', 'obj', 'lib', 'a', 'iso', 'dmg', 'msi', 'apk', 'deb', 'rpm',
-  'db', 'sqlite', 'sqlite3', 'ttf', 'otf', 'woff', 'woff2', 'eot', 'doc', 'ppt', 'epub', 'bcmap',
+  'db', 'sqlite', 'sqlite3', 'ttf', 'otf', 'woff', 'woff2', 'eot', 'doc', 'ppt', 'bcmap',
 ]);
 
 /**

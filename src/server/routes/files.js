@@ -18,6 +18,7 @@ const {
   sendFile,
   findByNameRecursive,
   readTextSmart,
+  safeJoin,
 } = require('../files');
 
 /** /api/browse 的虚拟路径：列出本机所有磁盘根，让用户能从「此电脑」开始浏览 */
@@ -350,6 +351,57 @@ function createFileRoutes({ auth, getRoot, fallbackImageRoots }) {
       }
       const info = await computeFileStatFingerprint(p);
       sendJson(res, 200, Object.assign({ path: p }, info));
+      return true;
+    }
+
+    /* --- /api/subtitles（同目录匹配 .srt / .vtt 外挂字幕，零越权边界） --- */
+    if (pathname === '/api/subtitles') {
+      if (req.method !== 'GET') {
+        sendJson(res, 405, { error: 'method not allowed' });
+        return true;
+      }
+      const p = parsed.searchParams.get('path') || '';
+      if (!p || p.indexOf('\0') >= 0) {
+        sendJson(res, 400, { error: 'missing path' });
+        return true;
+      }
+      const resolvedMedia = path.resolve(p);
+      let st;
+      try { st = fs.statSync(resolvedMedia); } catch (_) { st = null; }
+      if (!st || !st.isFile()) {
+        sendJson(res, 404, { error: 'media file not found', tracks: [] });
+        return true;
+      }
+      const dir = path.dirname(resolvedMedia);
+      const base = path.basename(resolvedMedia);
+      const ext = path.extname(base);
+      const stem = ext ? base.slice(0, -ext.length) : base;
+      const stemLower = stem.toLowerCase();
+      const tracks = [];
+      let entries = [];
+      try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch (_) { entries = []; }
+      for (const ent of entries) {
+        if (!ent.isFile()) continue;
+        const name = ent.name;
+        const low = name.toLowerCase();
+        if (!low.endsWith('.srt') && !low.endsWith('.vtt')) continue;
+        const subExt = low.endsWith('.vtt') ? 'vtt' : 'srt';
+        const subStem = name.slice(0, -4);
+        const subStemLow = subStem.toLowerCase();
+        if (subStemLow !== stemLower && !subStemLow.startsWith(stemLower + '.')) continue;
+        const fullSub = safeJoin(dir, name);
+        if (!fullSub) continue;
+        try {
+          const subStat = fs.statSync(fullSub);
+          if (!subStat.isFile() || subStat.size > 4 * 1024 * 1024) continue;
+          const { text } = readTextSmart(fullSub);
+          const lang = subStemLow === stemLower ? '' : subStem.slice(stem.length + 1);
+          tracks.push({ name, lang, ext: subExt, text });
+        } catch (_) { /* ignore unreadable subtitle */ }
+        if (tracks.length >= 12) break;
+      }
+      tracks.sort((a, b) => a.name.localeCompare(b.name));
+      sendJson(res, 200, { path: p, tracks });
       return true;
     }
 

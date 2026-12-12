@@ -25,6 +25,8 @@ const { createCompanionRoutes } = require('./routes/companion');
 const { createAnnotationRoutes } = require('./routes/annotations');
 const { createVocabRoutes } = require('./routes/vocab');
 const { createStateRoutes } = require('./routes/state');
+const { createEpubRoutes } = require('./routes/epub');
+const { createSearchRoutes } = require('./routes/search');
 
 const __dir = __dirname;
 /** 仓库根目录（开发时是工作区根，打包后是 app.asar 根） */
@@ -131,6 +133,8 @@ const handleCompanionRoutes = createCompanionRoutes();
 const handleAnnotationRoutes = createAnnotationRoutes({ appDir: translator.APP_DIR });
 const handleVocabRoutes = createVocabRoutes({ appDir: translator.APP_DIR });
 const handleStateRoutes = createStateRoutes({ appDir: translator.APP_DIR, translator });
+const handleEpubRoutes = createEpubRoutes();
+const handleSearchRoutes = createSearchRoutes({ appDir: translator.APP_DIR });
 
 async function handleRequest(req, res) {
   const parsed = new URL(req.url, 'http://localhost');
@@ -144,6 +148,8 @@ async function handleRequest(req, res) {
   if (await handleAnnotationRoutes(req, res, parsed, pathname)) return;
   if (await handleVocabRoutes(req, res, parsed, pathname)) return;
   if (await handleStateRoutes(req, res, parsed, pathname)) return;
+  if (await handleEpubRoutes(req, res, parsed, pathname)) return;
+  if (await handleSearchRoutes(req, res, parsed, pathname)) return;
 
   return sendJson(res, 404, { error: 'not found', url: req.url });
 }

@@ -34,6 +34,7 @@
   const MARKDOWN_EXT = ['md', 'markdown'];
   const HTML_EXT = ['html', 'htm'];
   const PDF_EXT = ['pdf'];
+  const EPUB_EXT = ['epub'];
   const PPTX_EXT = ['pptx'];
 
   const PLAIN_TEXT_EXT = ['txt', 'log', 'text', 'plaintext', 'tsv'];
@@ -258,6 +259,7 @@
     if (SHEET_SET.has(ext)) return 'sheet';
     if (ext === 'pptx') return 'pptx';
     if (ext === 'pdf') return 'pdf';
+    if (ext === 'epub') return 'epub';
     if (IMAGE_SET.has(ext)) return 'image';
     if (VIDEO_SET.has(ext)) return 'video';
     if (AUDIO_SET.has(ext)) return 'audio';
@@ -298,6 +300,7 @@
     MARKDOWN_EXT,
     HTML_EXT,
     PDF_EXT,
+    EPUB_EXT,
     PPTX_EXT,
     PLAIN_TEXT_EXT,
     CODE_EXT,

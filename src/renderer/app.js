@@ -27,6 +27,7 @@ import {
   renderUnsupported, renderTooLarge, renderError
 } from './renderers/media.js';
 import { renderPdf } from './renderers/pdf.js';
+import { renderEpub } from './renderers/epub.js';
 import {
   syncRootState, setRoot, touchContinue, renderContinue,
   applySystemTextScale, stepPdfZoom, stepFont, initPrefs, initNav
@@ -35,6 +36,7 @@ import {
   updateProgress, onScroll, openLightbox, initLightbox
 } from './features/lightbox.js';
 import { clearFind, initFind } from './features/find.js';
+import { initCommandPalette, openCommandPalette } from './features/command-palette.js';
 import { hideWordTip, initWordTip, lookupTextAtRect, syncWordTipVocabButton, isWordTipDragging, clearLookupCache } from './features/lookup.js';
 import { initVocab, hasVocabWord, toggleVocabWord, touchVocabLookup, onVocabDocChanged, getVocabState, loadVocab } from './features/vocab.js';
 import { initWorkspace, onActiveFileChanged, syncCurrentFileStar, toggleFavorite, setOutlineListTab, getWorkspaceState } from './features/workspace.js';
@@ -161,7 +163,7 @@ async function openFile(filePath, opts) {
     if (changedOnDisk) { useCache = false; invalidateCachedText(filePath); }
   }
   if (!useCache || o.fromAutoReload || prefetched) invalidateCachedDomView(filePath);
-  const isAnnotatable = kind === 'markdown' || kind === 'html' || kind === 'docx' || kind === 'pdf';
+  const isAnnotatable = kind === 'markdown' || kind === 'html' || kind === 'docx' || kind === 'pdf' || kind === 'epub';
   if (kind !== 'video' && kind !== 'audio') clearCompanionNoteView();
   if (!isAnnotatable) clearAnnotationsView();
   let ok = true;
@@ -185,6 +187,8 @@ async function openFile(filePath, opts) {
       await renderSheet(filePath, seq);
     } else if (kind === 'pptx') {
       renderUnsupported(filePath, 'PPT 暂不支持内联预览', 'PPTX 是二进制压缩包格式，浏览器端没有可靠且轻量的渲染方案，因此这里不做内联预览。');
+    } else if (kind === 'epub') {
+      ok = await renderEpub(filePath, o);
     } else if (kind === 'pdf') {
       renderPdf(filePath);
     } else if (kind === 'image') {
@@ -368,6 +372,14 @@ async function boot() {
     initWordTip();
     initTts();
     initFind();
+  initCommandPalette({
+    openFile,
+    commands: [
+      { title: '切换双语对照模式', keywords: 'bilingual translate 翻译', hint: '双语/原文切换', run: () => setBilingualMode(bi.mode === 'off' ? 'dual' : 'off') },
+      { title: '打开翻译与引擎设置', keywords: 'settings config 设置', hint: '模型/术语表/引擎', run: () => openTranslateSettings() },
+      { title: '打开批注/生词右侧面板', keywords: 'vocab annotations 批注 生词', hint: '右侧栏', run: () => toggleCompanionNote() },
+    ],
+  });
     initTabs();
     initJumpHistory();
     initOnboarding();
@@ -505,6 +517,7 @@ window.__reader = {
   stateSync: { stats: getStateSyncStats, conflicts: getStateSyncConflicts, clearConflicts: clearStateSyncConflicts, setConflictResolver: setStateConflictResolver, flush: flushStateSync, hydrate: hydrateStateFromServer, recover: recoverStateSync, destroy: destroyStateSync },
   autoReload: { check: checkCurrentFileForReload, forceReload: forceReloadCurrentFile, state: getAutoReloadState },
   stats: null,
+  openCommandPalette,
   state: state,
   formats: formats,
   openFile: function (p, opts) { return openFile(p, opts); },
