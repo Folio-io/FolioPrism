@@ -3,27 +3,23 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const os = require('node:os');
 const cp = require('node:child_process');
 const http = require('node:http');
 const vm = require('node:vm');
-const { EventEmitter } = require('node:events');
-const { PassThrough } = require('node:stream');
 const { loadRendererIntoSandbox } = require('./load_renderer');
+const {
+  ROOT_DIR,
+  makeTempDir,
+  rmrf,
+  makeFakeChild: baseMakeFakeChild,
+  MockElement,
+  createLocalStorage,
+  createLightbox,
+  createQueryInDoc,
+} = require('./mock_dom');
 
-const ROOT_DIR = path.resolve(__dirname, '../..');
 const TRANSLATOR_PATH = require.resolve('../../src/translator');
 const SERVER_PATH = path.join(ROOT_DIR, 'src', 'server', 'index.js');
-
-function makeTempDir(prefix) {
-  return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
-}
-
-function rmrf(dir) {
-  try {
-    fs.rmSync(dir, { recursive: true, force: true });
-  } catch (_) {}
-}
 
 function ensureFile(filePath, content = 'stub') {
   fs.mkdirSync(path.dirname(filePath), { recursive: true });
@@ -31,20 +27,8 @@ function ensureFile(filePath, content = 'stub') {
   return filePath;
 }
 
-function makeFakeChild() {
-  const child = new EventEmitter();
-  child.pid = 90000 + Math.floor(Math.random() * 9000);
-  child.killed = false;
-  child.exitCode = null;
-  child.stdin = new PassThrough();
-  child.stdout = new PassThrough();
-  child.stderr = new PassThrough();
-  child.kill = () => {
-    child.killed = true;
-    return true;
-  };
-  return child;
-}
+
+const makeFakeChild = () => baseMakeFakeChild(90000);
 
 async function waitForJobDone(translator, jobId, timeoutMs = 5000) {
   const deadline = Date.now() + timeoutMs;
@@ -422,142 +406,6 @@ async function pollHttpJob(port, token, jobId, timeoutMs = 6000) {
 function createModalDomHarness(opts) {
   const o = opts || {};
   const formatsCode = fs.readFileSync(path.join(ROOT_DIR, 'src', 'shared', 'formats.js'), 'utf8');
-  const appCode = fs.readFileSync(path.join(ROOT_DIR, 'src', 'renderer', 'app.js'), 'utf8');
-
-  class MockElement {
-    constructor(tag, id) {
-      this.tagName = String(tag || 'DIV').toUpperCase();
-      this.id = id || '';
-      this.parentNode = null;
-      this.childNodes = [];
-      this._text = '';
-      this._classSet = new Set();
-      this.style = {};
-      this.dataset = {};
-      this.listeners = {};
-      this.hidden = false;
-      this.value = '';
-      this.title = '';
-      this.disabled = false;
-      this.options = [];
-      this.attributes = {};
-      this.src = '';
-      this.scrollTop = 0;
-      this.scrollHeight = 100;
-      this.classList = {
-        add: (...cls) => cls.forEach((c) => c && this._classSet.add(c)),
-        remove: (...cls) => cls.forEach((c) => c && this._classSet.delete(c)),
-        contains: (c) => this._classSet.has(c),
-        toggle: (c, f) => {
-          if (f === undefined) {
-            if (this._classSet.has(c)) this._classSet.delete(c);
-            else this._classSet.add(c);
-          } else if (f) this._classSet.add(c);
-          else this._classSet.delete(c);
-        },
-      };
-    }
-    get className() {
-      return Array.from(this._classSet).join(' ');
-    }
-    set className(val) {
-      this._classSet = new Set(String(val || '').split(/\s+/).filter(Boolean));
-    }
-    get children() { return this.childNodes; }
-    get parentElement() { return this.parentNode; }
-    get textContent() {
-      if (this.childNodes.length) return this.childNodes.map((c) => c.textContent).join('');
-      return this._text;
-    }
-    set textContent(v) {
-      this.childNodes = [];
-      this._text = String(v == null ? '' : v);
-    }
-    get innerHTML() {
-      return this.childNodes
-        .map((c) => `<${c.tagName.toLowerCase()} class="${c.className}">${c.textContent}</${c.tagName.toLowerCase()}>`)
-        .join('') || this._text;
-    }
-    set innerHTML(html) {
-      this.childNodes = [];
-      this._text = '';
-      // Minimal option parser for fillLangSelects()
-      const optRe = /<option\s+value="([^"]*)">([^<]*)<\/option>/g;
-      let m;
-      this.options = [];
-      while ((m = optRe.exec(String(html || ''))) !== null) {
-        const opt = new MockElement('OPTION');
-        opt.value = m[1];
-        opt.textContent = m[2];
-        this.appendChild(opt);
-        this.options.push(opt);
-      }
-      if (!this.options.length) this._text = String(html || '');
-    }
-    appendChild(child) {
-      if (child.parentNode) child.remove();
-      child.parentNode = this;
-      this.childNodes.push(child);
-      return child;
-    }
-    remove() {
-      if (!this.parentNode) return;
-      const idx = this.parentNode.childNodes.indexOf(this);
-      if (idx >= 0) this.parentNode.childNodes.splice(idx, 1);
-      this.parentNode = null;
-    }
-    addEventListener(ev, fn) {
-      (this.listeners[ev] = this.listeners[ev] || []).push(fn);
-    }
-    dispatchEvent(ev) {
-      (this.listeners[ev.type] || []).forEach((fn) => fn(ev));
-    }
-    click() {
-      // Simulate real browser PointerEvent being passed to click listener
-      this.dispatchEvent({
-        type: 'click',
-        pointerType: 'mouse',
-        target: this,
-        preventDefault() {},
-        stopPropagation() {},
-      });
-    }
-    setAttribute(k, v) {
-      this.attributes[k] = String(v);
-      if (k === 'id') this.id = String(v);
-      else if (k === 'class') this.className = String(v);
-      else if (k === 'src') this.src = String(v);
-      else if (k === 'hidden') this.hidden = true;
-    }
-    getAttribute(k) {
-      if (k === 'id') return this.id || null;
-      if (k === 'class') return this.className || null;
-      return Object.prototype.hasOwnProperty.call(this.attributes, k) ? this.attributes[k] : null;
-    }
-    hasAttribute(k) { return this.getAttribute(k) !== null; }
-    closest() { return null; }
-    querySelectorAll(selList) {
-      const out = [];
-      const walk = (root, fn) => {
-        for (const ch of root.childNodes) {
-          fn(ch);
-          walk(ch, fn);
-        }
-      };
-      const parts = String(selList).split(',').map((s) => s.trim()).filter(Boolean);
-      for (const part of parts) {
-        if (part.startsWith('#')) {
-          const wantId = part.slice(1);
-          walk(this, (n) => { if (n.id === wantId) out.push(n); });
-        } else if (part.startsWith('.')) {
-          const wantCls = part.slice(1);
-          walk(this, (n) => { if (n._classSet.has(wantCls)) out.push(n); });
-        }
-      }
-      return out;
-    }
-    querySelector(sel) { return this.querySelectorAll(sel)[0] || null; }
-  }
 
   const rootDoc = new MockElement('HTML');
   const body = new MockElement('BODY');
@@ -599,24 +447,10 @@ function createModalDomHarness(opts) {
   fixedIds['trans-modal'].hidden = true;
   fixedIds['tm-log'].hidden = true;
   fixedIds.progress.appendChild(new MockElement('I'));
-  const lightbox = new MockElement('DIV', 'lightbox');
-  lightbox.hidden = true;
-  ['lb-backdrop', 'lb-close', 'lb-prev', 'lb-next'].forEach((cls) => {
-    const ch = new MockElement('DIV');
-    ch.className = cls;
-    lightbox.appendChild(ch);
-  });
-  lightbox.appendChild(new MockElement('IMG', 'lb-img'));
-  fixedIds.lightbox = lightbox;
+  fixedIds.lightbox = createLightbox();
   Object.values(fixedIds).forEach((el) => body.appendChild(el));
 
-  const fallbackBySelector = new Map();
-  function queryInDoc(selList) {
-    const first = rootDoc.querySelector(selList);
-    if (first) return first;
-    if (!fallbackBySelector.has(selList)) fallbackBySelector.set(selList, new MockElement('DIV'));
-    return fallbackBySelector.get(selList);
-  }
+  const queryInDoc = createQueryInDoc(rootDoc);
 
   const postCalls = [];
   const getCalls = [];
@@ -638,12 +472,7 @@ function createModalDomHarness(opts) {
     TextDecoder,
     Uint8Array,
     performance: { now: () => Date.now() },
-    localStorage: {
-      _m: new Map(),
-      getItem(k) { return this._m.has(k) ? this._m.get(k) : null; },
-      setItem(k, v) { this._m.set(k, String(v)); },
-      removeItem(k) { this._m.delete(k); },
-    },
+    localStorage: createLocalStorage(),
     location: { origin: 'http://127.0.0.1:7788', reload() {} },
     document: {
       readyState: 'complete',

@@ -5,242 +5,29 @@ const path = require('node:path');
 const os = require('node:os');
 const cp = require('node:child_process');
 const vm = require('node:vm');
-const { EventEmitter } = require('node:events');
-const { PassThrough } = require('node:stream');
 const { loadRendererIntoSandbox } = require('./load_renderer');
+const {
+  ROOT_DIR,
+  parseAttrMap,
+  decodeBasicEntities,
+  MockElement,
+  makeFakeChild,
+  createLocalStorage,
+  createLightbox,
+  createQueryInDoc,
+  createFakeAudioClass,
+  jsonRes,
+} = require('./mock_dom');
 
-const ROOT_DIR = path.resolve(__dirname, '../..');
 const TRANSLATOR_MOD_PATH = require.resolve('../../src/translator');
 const translator = require('../../src/translator');
-
-function parseAttrMap(raw) {
-  const attrs = {};
-  const re = /([A-Za-z0-9_-]+)(?:=(?:"([^"]*)"|'([^']*)'|([^\s>]+)))?/g;
-  let m;
-  while ((m = re.exec(raw)) !== null) {
-    attrs[m[1].toLowerCase()] = m[2] != null ? m[2] : m[3] != null ? m[3] : m[4] != null ? m[4] : '';
-  }
-  return attrs;
-}
-
-function decodeBasicEntities(s) {
-  return String(s || '')
-    .replace(/&lt;/g, '<')
-    .replace(/&gt;/g, '>')
-    .replace(/&quot;/g, '"')
-    .replace(/&#39;/g, "'")
-    .replace(/&amp;/g, '&');
-}
 
 function createPdfDomHarness(opts) {
   const o = opts || {};
   const formatsCode = fs.readFileSync(path.join(ROOT_DIR, 'src', 'shared', 'formats.js'), 'utf8');
-  const appCode = fs.readFileSync(path.join(ROOT_DIR, 'src', 'renderer', 'app.js'), 'utf8');
-
   const cssVars = {};
   const postCalls = [];
   const getCalls = [];
-
-  class MockElement {
-    constructor(tag, id) {
-      this.tagName = String(tag || 'DIV').toUpperCase();
-      this.id = id || '';
-      this.parentNode = null;
-      this.childNodes = [];
-      this._text = '';
-      this._classSet = new Set();
-      this.style = {};
-      this.dataset = {};
-      this.listeners = {};
-      this.hidden = false;
-      this.value = '';
-      this.title = '';
-      this.disabled = false;
-      this.options = [];
-      this.attributes = {};
-      this.src = '';
-      this.classList = {
-        add: (...cls) => cls.forEach((c) => c && this._classSet.add(c)),
-        remove: (...cls) => cls.forEach((c) => c && this._classSet.delete(c)),
-        contains: (c) => this._classSet.has(c),
-        toggle: (c, f) => {
-          if (f === undefined) {
-            if (this._classSet.has(c)) this._classSet.delete(c);
-            else this._classSet.add(c);
-          } else if (f) this._classSet.add(c);
-          else this._classSet.delete(c);
-        },
-      };
-    }
-    get className() {
-      return Array.from(this._classSet).join(' ');
-    }
-    set className(val) {
-      this._classSet = new Set(String(val || '').split(/\s+/).filter(Boolean));
-    }
-    get children() { return this.childNodes; }
-    get parentElement() { return this.parentNode; }
-    get textContent() {
-      if (this.childNodes.length) return this.childNodes.map((c) => c.textContent).join('');
-      return this._text;
-    }
-    set textContent(v) {
-      this.childNodes = [];
-      this._text = String(v == null ? '' : v);
-    }
-    get innerHTML() {
-      return this.childNodes
-        .map((c) => `<${c.tagName.toLowerCase()} class="${c.className}">${c.innerHTML}</${c.tagName.toLowerCase()}>`)
-        .join('') || this._text;
-    }
-    set innerHTML(html) {
-      this.childNodes = [];
-      this._text = '';
-      parseFragmentInto(this, String(html || ''));
-    }
-    appendChild(child) {
-      if (child.parentNode) child.remove();
-      child.parentNode = this;
-      this.childNodes.push(child);
-      return child;
-    }
-    remove() {
-      if (!this.parentNode) return;
-      const idx = this.parentNode.childNodes.indexOf(this);
-      if (idx >= 0) this.parentNode.childNodes.splice(idx, 1);
-      this.parentNode = null;
-    }
-    addEventListener(ev, fn) {
-      (this.listeners[ev] = this.listeners[ev] || []).push(fn);
-    }
-    dispatchEvent(ev) {
-      (this.listeners[ev.type] || []).forEach((fn) => fn(ev));
-    }
-    click() {
-      this.dispatchEvent({ type: 'click', preventDefault() {}, stopPropagation() {} });
-    }
-    setAttribute(k, v) {
-      const val = String(v);
-      this.attributes[k] = val;
-      if (k === 'id') this.id = val;
-      else if (k === 'class') this.className = val;
-      else if (k === 'src') this.src = val;
-      else if (k === 'hidden') this.hidden = true;
-      else if (k.startsWith('data-')) {
-        const key = k.slice(5).replace(/-([a-z])/g, (_, ch) => ch.toUpperCase());
-        this.dataset[key] = val;
-      }
-    }
-    getAttribute(k) {
-      if (k === 'id') return this.id || null;
-      if (k === 'class') return this.className || null;
-      if (k === 'src') return this.src || null;
-      return Object.prototype.hasOwnProperty.call(this.attributes, k) ? this.attributes[k] : null;
-    }
-    hasAttribute(k) { return this.getAttribute(k) !== null; }
-    cloneNode(deep) {
-      const c = new MockElement(this.tagName, this.id);
-      c.className = this.className;
-      c._text = this._text;
-      if (deep) {
-        for (const ch of this.childNodes) c.appendChild(ch.cloneNode(true));
-      }
-      return c;
-    }
-    closest() { return null; }
-    querySelectorAll(selList) {
-      const out = [];
-      const seen = new Set();
-      const parts = String(selList).split(',').map((s) => s.trim()).filter(Boolean);
-      const walk = (root, fn) => {
-        for (const ch of root.childNodes) {
-          fn(ch);
-          walk(ch, fn);
-        }
-      };
-      const matchSimple = (el, sel) => {
-        let rest = sel;
-        const attrs = [];
-        rest = rest.replace(/\[([A-Za-z0-9_-]+)(?:=["']?([^"'\]]*)["']?)?\]/g, (_, k, v) => {
-          attrs.push([k, v]);
-          return '';
-        });
-        const idM = /#([A-Za-z0-9_-]+)/.exec(rest);
-        if (idM) {
-          if (el.id !== idM[1]) return false;
-          rest = rest.replace(idM[0], '');
-        }
-        const classes = [];
-        rest = rest.replace(/\.([A-Za-z0-9_-]+)/g, (_, cls) => {
-          classes.push(cls);
-          return '';
-        });
-        const tag = rest.trim();
-        if (tag && tag !== '*' && el.tagName !== tag.toUpperCase()) return false;
-        if (!classes.every((cls) => el._classSet.has(cls))) return false;
-        return attrs.every(([k, v]) => {
-          const got = el.getAttribute(k);
-          if (got === null && k.startsWith('data-')) {
-            const dk = k.slice(5).replace(/-([a-z])/g, (_, ch) => ch.toUpperCase());
-            return v === undefined ? el.dataset[dk] != null : el.dataset[dk] === v;
-          }
-          return v === undefined ? got !== null : got === v;
-        });
-      };
-      for (const part of parts) {
-        const tokens = part.split(/\s+/).filter(Boolean);
-        walk(this, (node) => {
-          if (node === this || !matchSimple(node, tokens[tokens.length - 1])) return;
-          let ti = tokens.length - 2;
-          let cur = node.parentNode;
-          while (ti >= 0 && cur) {
-            if (matchSimple(cur, tokens[ti])) ti--;
-            if (cur === this) break;
-            cur = cur.parentNode;
-          }
-          if (ti < 0 && !seen.has(node)) {
-            seen.add(node);
-            out.push(node);
-          }
-        });
-      }
-      return out;
-    }
-    querySelector(sel) { return this.querySelectorAll(sel)[0] || null; }
-  }
-
-  function parseFragmentInto(root, html) {
-    const stack = [root];
-    const tokenRe = /<\/?([A-Za-z][A-Za-z0-9]*)\b([^>]*)>|([^<]+)/g;
-    let m;
-    while ((m = tokenRe.exec(html)) !== null) {
-      const top = stack[stack.length - 1];
-      if (m[3] != null) {
-        const txt = decodeBasicEntities(m[3]);
-        if (!top.childNodes.length) top._text += txt;
-        continue;
-      }
-      const full = m[0];
-      const tag = m[1];
-      const rawAttrs = m[2] || '';
-      if (full.startsWith('</')) {
-        for (let i = stack.length - 1; i >= 1; i--) {
-          if (stack[i].tagName === tag.toUpperCase()) {
-            stack.length = i;
-            break;
-          }
-        }
-        continue;
-      }
-      const el = new MockElement(tag);
-      const attrs = parseAttrMap(rawAttrs);
-      for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, v);
-      top.appendChild(el);
-      if (!/\/\s*>$/.test(full) && !/^(br|hr|img|input)$/i.test(tag)) {
-        stack.push(el);
-      }
-    }
-  }
 
   const rootDoc = new MockElement('HTML');
   const body = new MockElement('BODY');
@@ -266,24 +53,10 @@ function createPdfDomHarness(opts) {
     'trans-modal': new MockElement('DIV', 'trans-modal'),
   };
   fixedIds.progress.appendChild(new MockElement('I'));
-  const lightbox = new MockElement('DIV', 'lightbox');
-  lightbox.hidden = true;
-  ['lb-backdrop', 'lb-close', 'lb-prev', 'lb-next'].forEach((cls) => {
-    const ch = new MockElement('DIV');
-    ch.className = cls;
-    lightbox.appendChild(ch);
-  });
-  lightbox.appendChild(new MockElement('IMG', 'lb-img'));
-  fixedIds.lightbox = lightbox;
+  fixedIds.lightbox = createLightbox();
   Object.values(fixedIds).forEach((el) => body.appendChild(el));
 
-  const fallbackBySelector = new Map();
-  function queryInDoc(selList) {
-    const first = rootDoc.querySelector(selList);
-    if (first) return first;
-    if (!fallbackBySelector.has(selList)) fallbackBySelector.set(selList, new MockElement('DIV'));
-    return fallbackBySelector.get(selList);
-  }
+  const queryInDoc = createQueryInDoc(rootDoc);
 
   let currentOutput = o.initialOutput || null;
   let jobSeq = 0;
@@ -295,12 +68,7 @@ function createPdfDomHarness(opts) {
     URL,
     TextDecoder,
     Uint8Array,
-    localStorage: {
-      _m: new Map(),
-      getItem(k) { return this._m.has(k) ? this._m.get(k) : null; },
-      setItem(k, v) { this._m.set(k, String(v)); },
-      removeItem(k) { this._m.delete(k); },
-    },
+    localStorage: createLocalStorage(),
     location: { origin: 'http://127.0.0.1:7788', reload() {} },
     document: {
       readyState: 'complete',
@@ -398,360 +166,55 @@ function createPdfDomHarness(opts) {
   return { sandbox, body, content: fixedIds.content, cssVars, postCalls, getCalls };
 }
 
+
 function createPdfFlowHarness(opts) {
   const o = opts || {};
   const formatsCode = fs.readFileSync(path.join(ROOT_DIR, 'src', 'shared', 'formats.js'), 'utf8');
-  const appCode = fs.readFileSync(path.join(ROOT_DIR, 'src', 'renderer', 'app.js'), 'utf8');
-
   const translateCalls = [];
   const pdfPagesCalls = [];
   const pdfTextCalls = [];
   const audioInstances = [];
+  const FakeAudio = createFakeAudioClass(audioInstances);
 
-  function matchSimple(el, sel) {
-    if (!el || el.nodeType !== 1 || !sel) return false;
-    let rest = sel;
-    const attrs = [];
-    rest = rest.replace(/\[([A-Za-z0-9_-]+)(?:=["']?([^"'\]]*)["']?)?\]/g, (_, k, v) => {
-      attrs.push([k, v]);
-      return '';
-    });
-    const idM = /#([A-Za-z0-9_-]+)/.exec(rest);
-    if (idM) {
-      if (el.id !== idM[1]) return false;
-      rest = rest.replace(idM[0], '');
-    }
-    const classes = [];
-    rest = rest.replace(/\.([A-Za-z0-9_-]+)/g, (_, cls) => {
-      classes.push(cls);
-      return '';
-    });
-    const tag = rest.trim();
-    if (tag && tag !== '*' && el.tagName !== tag.toUpperCase()) return false;
-    if (!classes.every((cls) => el._classSet.has(cls))) return false;
-    return attrs.every(([k, v]) => {
-      const got = el.getAttribute(k);
-      if (got === null && k.startsWith('data-')) {
-        const dk = k.slice(5).replace(/-([a-z])/g, (_, ch) => ch.toUpperCase());
-        return v === undefined ? el.dataset[dk] != null : el.dataset[dk] === v;
-      }
-      return v === undefined ? got !== null : got === v;
-    });
-  }
-
-  function parseSelItems(part) {
-    const tokens = part.replace(/\s*([>+])\s*/g, ' $1 ').trim().split(/\s+/).filter(Boolean);
-    const items = [];
-    for (const t of tokens) {
-      if (t === '>' || t === '+') items.push(t);
-      else {
-        if (items.length && items[items.length - 1] !== '>' && items[items.length - 1] !== '+') items.push(' ');
-        items.push(t);
-      }
-    }
-    return items;
-  }
-
-  function matchItems(node, items, idx, scopeRoot) {
-    if (idx < 0) return true;
-    const sel = items[idx];
-    if (sel === ':scope') return node === scopeRoot && idx === 0;
-    if (!matchSimple(node, sel)) return false;
-    if (idx === 0) return true;
-    const comb = items[idx - 1];
-    if (comb === '>') {
-      return !!node.parentNode && matchItems(node.parentNode, items, idx - 2, scopeRoot);
-    }
-    if (comb === '+') {
-      const prev = node.previousElementSibling;
-      return !!prev && matchItems(prev, items, idx - 2, scopeRoot);
-    }
-    let cur = node.parentNode;
-    while (cur) {
-      if (matchItems(cur, items, idx - 2, scopeRoot)) return true;
-      if (cur === scopeRoot) break;
-      cur = cur.parentNode;
-    }
-    return false;
-  }
-
-  class MockText {
-    constructor(val) {
-      this.nodeType = 3;
-      this.nodeValue = String(val == null ? '' : val);
-      this.parentNode = null;
-    }
-    get textContent() { return this.nodeValue; }
-    set textContent(v) { this.nodeValue = String(v == null ? '' : v); }
-    get parentElement() { return this.parentNode && this.parentNode.nodeType === 1 ? this.parentNode : null; }
-    remove() {
-      if (!this.parentNode) return;
-      const i = this.parentNode.childNodes.indexOf(this);
-      if (i >= 0) this.parentNode.childNodes.splice(i, 1);
-      this.parentNode = null;
-    }
-    cloneNode() { return new MockText(this.nodeValue); }
-  }
-
-  class MockEl {
-    constructor(tag, id) {
-      this.nodeType = 1;
-      this.tagName = String(tag || 'DIV').toUpperCase();
-      this.id = id || '';
-      this.parentNode = null;
-      this.childNodes = [];
-      this._classSet = new Set();
-      this.style = {
-        _vars: {},
-        setProperty(k, v) { this._vars[k] = String(v); },
-      };
-      this.dataset = {};
-      this.listeners = {};
-      this.hidden = false;
-      this.value = '';
-      this.title = '';
-      this.disabled = false;
-      this.options = [];
-      this.attributes = {};
-      this.src = '';
-      this.classList = {
-        add: (...cls) => cls.forEach((c) => c && this._classSet.add(c)),
-        remove: (...cls) => cls.forEach((c) => c && this._classSet.delete(c)),
-        contains: (c) => this._classSet.has(c),
-        toggle: (c, f) => {
-          if (f === undefined) {
-            if (this._classSet.has(c)) this._classSet.delete(c);
-            else this._classSet.add(c);
-          } else if (f) this._classSet.add(c);
-          else this._classSet.delete(c);
-        },
-      };
-    }
-    get className() { return Array.from(this._classSet).join(' '); }
-    set className(val) { this._classSet = new Set(String(val || '').split(/\s+/).filter(Boolean)); }
-    get children() { return this.childNodes.filter((c) => c.nodeType === 1); }
-    get parentElement() { return this.parentNode && this.parentNode.nodeType === 1 ? this.parentNode : null; }
-    get nextSibling() {
-      if (!this.parentNode) return null;
-      const i = this.parentNode.childNodes.indexOf(this);
-      return i >= 0 && i + 1 < this.parentNode.childNodes.length ? this.parentNode.childNodes[i + 1] : null;
-    }
-    get previousSibling() {
-      if (!this.parentNode) return null;
-      const i = this.parentNode.childNodes.indexOf(this);
-      return i > 0 ? this.parentNode.childNodes[i - 1] : null;
-    }
-    get nextElementSibling() {
-      let c = this.nextSibling;
-      while (c && c.nodeType !== 1) c = c.nextSibling;
-      return c || null;
-    }
-    get previousElementSibling() {
-      let c = this.previousSibling;
-      while (c && c.nodeType !== 1) c = c.previousSibling;
-      return c || null;
-    }
-    get textContent() { return this.childNodes.map((c) => c.textContent).join(''); }
-    set textContent(v) {
-      this.childNodes = [];
-      const s = String(v == null ? '' : v);
-      if (s) this.appendChild(new MockText(s));
-    }
-    get innerHTML() {
-      return this.childNodes
-        .map((c) => c.nodeType === 3 ? c.nodeValue : `<${c.tagName.toLowerCase()} class="${c.className}">${c.innerHTML}</${c.tagName.toLowerCase()}>`)
-        .join('');
-    }
-    set innerHTML(html) {
-      this.childNodes = [];
-      parseFragmentInto(this, String(html || ''));
-    }
-    appendChild(child) {
-      if (!child) return child;
-      if (child.parentNode) child.remove();
-      child.parentNode = this;
-      this.childNodes.push(child);
-      if (this.tagName === 'SELECT' && child.tagName === 'OPTION') {
-        this.options.push(child);
-      }
-      return child;
-    }
-    remove() {
-      if (!this.parentNode) return;
-      const i = this.parentNode.childNodes.indexOf(this);
-      if (i >= 0) this.parentNode.childNodes.splice(i, 1);
-      this.parentNode = null;
-    }
-    addEventListener(ev, fn) { (this.listeners[ev] = this.listeners[ev] || []).push(fn); }
-    dispatchEvent(ev) { (this.listeners[ev.type] || []).forEach((fn) => fn(ev)); }
-    click() { this.dispatchEvent({ type: 'click', preventDefault() {}, stopPropagation() {} }); }
-    setAttribute(k, v) {
-      const val = String(v);
-      this.attributes[k] = val;
-      if (k === 'id') this.id = val;
-      else if (k === 'class') this.className = val;
-      else if (k === 'src') this.src = val;
-      else if (k === 'hidden') this.hidden = true;
-      else if (k.startsWith('data-')) {
-        const key = k.slice(5).replace(/-([a-z])/g, (_, ch) => ch.toUpperCase());
-        this.dataset[key] = val;
-      }
-    }
-    getAttribute(k) {
-      if (k === 'id') return this.id || null;
-      if (k === 'class') return this.className || null;
-      if (k === 'src') return this.src || null;
-      return Object.prototype.hasOwnProperty.call(this.attributes, k) ? this.attributes[k] : null;
-    }
-    hasAttribute(k) { return this.getAttribute(k) !== null; }
-    cloneNode(deep) {
-      const c = new MockEl(this.tagName, this.id);
-      c.className = this.className;
-      c.dataset = Object.assign({}, this.dataset);
-      if (deep) for (const ch of this.childNodes) c.appendChild(ch.cloneNode(true));
-      return c;
-    }
-    closest(selList) {
-      const parts = String(selList).split(',').map((s) => s.trim()).filter(Boolean);
-      let cur = this;
-      while (cur) {
-        if (cur.nodeType === 1 && parts.some((p) => matchSimple(cur, p))) return cur;
-        cur = cur.parentNode;
-      }
-      return null;
-    }
-    querySelectorAll(selList) {
-      const out = [];
-      const seen = new Set();
-      const walk = (root, fn) => {
-        for (const ch of root.childNodes) {
-          fn(ch);
-          if (ch.nodeType === 1) walk(ch, fn);
-        }
-      };
-      const parts = String(selList).split(',').map((s) => s.trim()).filter(Boolean);
-      for (const part of parts) {
-        const items = parseSelItems(part);
-        walk(this, (node) => {
-          if (node === this || node.nodeType !== 1) return;
-          if (matchItems(node, items, items.length - 1, this) && !seen.has(node)) {
-            seen.add(node);
-            out.push(node);
-          }
-        });
-      }
-      return out;
-    }
-    querySelector(sel) { return this.querySelectorAll(sel)[0] || null; }
-    getBoundingClientRect() { return { top: 100, bottom: 150 }; }
-    scrollIntoView() {}
-  }
-
-  function parseFragmentInto(root, html) {
-    const stack = [root];
-    const tokenRe = /<\/?([A-Za-z][A-Za-z0-9]*)\b([^>]*)>|([^<]+)/g;
-    let m;
-    while ((m = tokenRe.exec(html)) !== null) {
-      const top = stack[stack.length - 1];
-      if (m[3] != null) {
-        top.appendChild(new MockText(decodeBasicEntities(m[3])));
-        continue;
-      }
-      const full = m[0];
-      const tag = m[1];
-      const rawAttrs = m[2] || '';
-      if (full.startsWith('</')) {
-        for (let i = stack.length - 1; i >= 1; i--) {
-          if (stack[i].tagName === tag.toUpperCase()) {
-            stack.length = i;
-            break;
-          }
-        }
-        continue;
-      }
-      const el = new MockEl(tag);
-      const attrs = parseAttrMap(rawAttrs);
-      for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, v);
-      top.appendChild(el);
-      if (!/\/\s*>$/.test(full) && !/^(br|hr|img|input)$/i.test(tag)) stack.push(el);
-    }
-  }
-
-  class FakeAudio {
-    constructor(src) {
-      this.src = src;
-      this.preload = '';
-      this.paused = false;
-      this.error = null;
-      this.playbackRate = 1;
-      audioInstances.push(this);
-    }
-    play() { this.paused = false; return Promise.resolve(); }
-    pause() { this.paused = true; }
-    removeAttribute(k) { if (k === 'src') this.src = ''; }
-    load() {}
-  }
-
-  const rootDoc = new MockEl('HTML');
-  const body = new MockEl('BODY');
+  const rootDoc = new MockElement('HTML');
+  const body = new MockElement('BODY');
   rootDoc.appendChild(body);
   const fixedIds = {
-    content: new MockEl('ARTICLE', 'content'),
-    toc: new MockEl('NAV', 'toc'),
-    crumb: new MockEl('SPAN', 'crumb'),
-    toast: new MockEl('DIV', 'toast'),
-    progress: new MockEl('DIV', 'progress'),
-    continue: new MockEl('DIV', 'continue'),
-    'btn-bilingual': new MockEl('BUTTON', 'btn-bilingual'),
-    'btn-read': new MockEl('BUTTON', 'btn-read'),
-    'tts-bar': new MockEl('DIV', 'tts-bar'),
-    'tts-caption': new MockEl('SPAN', 'tts-caption'),
-    'tts-count': new MockEl('SPAN', 'tts-count'),
-    'tts-play': new MockEl('BUTTON', 'tts-play'),
-    'tts-prev': new MockEl('BUTTON', 'tts-prev'),
-    'tts-next': new MockEl('BUTTON', 'tts-next'),
-    'tts-stop': new MockEl('BUTTON', 'tts-stop'),
-    'tts-rate': new MockEl('SELECT', 'tts-rate'),
-    'tm-service': new MockEl('SELECT', 'tm-service'),
-    'tm-base': new MockEl('INPUT', 'tm-base'),
-    'tm-key': new MockEl('INPUT', 'tm-key'),
-    'tm-model': new MockEl('INPUT', 'tm-model'),
-    'tm-src-lang': new MockEl('SELECT', 'tm-src-lang'),
-    'tm-tgt-lang': new MockEl('SELECT', 'tm-tgt-lang'),
-    'tm-voice-en': new MockEl('SELECT', 'tm-voice-en'),
-    'tm-voice-zh': new MockEl('SELECT', 'tm-voice-zh'),
-    'tm-save': new MockEl('BUTTON', 'tm-save'),
-    'tm-install': new MockEl('BUTTON', 'tm-install'),
-    'trans-modal': new MockEl('DIV', 'trans-modal'),
+    content: new MockElement('ARTICLE', 'content'),
+    toc: new MockElement('NAV', 'toc'),
+    crumb: new MockElement('SPAN', 'crumb'),
+    toast: new MockElement('DIV', 'toast'),
+    progress: new MockElement('DIV', 'progress'),
+    continue: new MockElement('DIV', 'continue'),
+    'btn-bilingual': new MockElement('BUTTON', 'btn-bilingual'),
+    'btn-read': new MockElement('BUTTON', 'btn-read'),
+    'tts-bar': new MockElement('DIV', 'tts-bar'),
+    'tts-caption': new MockElement('SPAN', 'tts-caption'),
+    'tts-count': new MockElement('SPAN', 'tts-count'),
+    'tts-play': new MockElement('BUTTON', 'tts-play'),
+    'tts-prev': new MockElement('BUTTON', 'tts-prev'),
+    'tts-next': new MockElement('BUTTON', 'tts-next'),
+    'tts-stop': new MockElement('BUTTON', 'tts-stop'),
+    'tts-rate': new MockElement('SELECT', 'tts-rate'),
+    'tm-service': new MockElement('SELECT', 'tm-service'),
+    'tm-base': new MockElement('INPUT', 'tm-base'),
+    'tm-key': new MockElement('INPUT', 'tm-key'),
+    'tm-model': new MockElement('INPUT', 'tm-model'),
+    'tm-src-lang': new MockElement('SELECT', 'tm-src-lang'),
+    'tm-tgt-lang': new MockElement('SELECT', 'tm-tgt-lang'),
+    'tm-voice-en': new MockElement('SELECT', 'tm-voice-en'),
+    'tm-voice-zh': new MockElement('SELECT', 'tm-voice-zh'),
+    'tm-save': new MockElement('BUTTON', 'tm-save'),
+    'tm-install': new MockElement('BUTTON', 'tm-install'),
+    'trans-modal': new MockElement('DIV', 'trans-modal'),
   };
   fixedIds['tts-bar'].hidden = true;
   fixedIds['trans-modal'].hidden = true;
-  fixedIds.progress.appendChild(new MockEl('I'));
-  const lightbox = new MockEl('DIV', 'lightbox');
-  lightbox.hidden = true;
-  ['lb-backdrop', 'lb-close', 'lb-prev', 'lb-next'].forEach((cls) => {
-    const ch = new MockEl('DIV');
-    ch.className = cls;
-    lightbox.appendChild(ch);
-  });
-  lightbox.appendChild(new MockEl('IMG', 'lb-img'));
-  fixedIds.lightbox = lightbox;
+  fixedIds.progress.appendChild(new MockElement('I'));
+  fixedIds.lightbox = createLightbox();
   Object.values(fixedIds).forEach((el) => body.appendChild(el));
 
-  const fallbackBySel = new Map();
-  const queryInDoc = (sel) => {
-    const first = rootDoc.querySelector(sel);
-    if (first) return first;
-    if (!fallbackBySel.has(sel)) fallbackBySel.set(sel, new MockEl('DIV'));
-    return fallbackBySel.get(sel);
-  };
-
-  const jsonRes = (obj, status = 200) => ({
-    ok: status >= 200 && status < 300,
-    status,
-    json: async () => obj,
-    text: async () => JSON.stringify(obj),
-  });
+  const queryInDoc = createQueryInDoc(rootDoc);
 
   const pagesPayload = o.pages || [];
   const translateMap = o.translateMap || {};
@@ -764,12 +227,7 @@ function createPdfFlowHarness(opts) {
     Uint8Array,
     AbortController,
     performance: { now: () => Date.now() },
-    localStorage: {
-      _m: new Map(),
-      getItem(k) { return this._m.has(k) ? this._m.get(k) : null; },
-      setItem(k, v) { this._m.set(k, String(v)); },
-      removeItem(k) { this._m.delete(k); },
-    },
+    localStorage: createLocalStorage(),
     location: { origin: 'http://127.0.0.1:7788', reload() {} },
     Audio: FakeAudio,
     SpeechSynthesisUtterance: function (text) { this.text = text; this.lang = ''; this.rate = 1; },
@@ -781,7 +239,7 @@ function createPdfFlowHarness(opts) {
       querySelector: (s) => queryInDoc(s),
       querySelectorAll: (s) => rootDoc.querySelectorAll(s),
       getElementById: (id) => fixedIds[id] || null,
-      createElement: (t) => new MockEl(t),
+      createElement: (t) => new MockElement(t),
       createTreeWalker: () => ({ nextNode: () => null }),
       addEventListener: () => {},
     },
@@ -853,20 +311,8 @@ function createPdfFlowHarness(opts) {
   return { sandbox, content: fixedIds.content, btnBilingual: fixedIds['btn-bilingual'], translateCalls, pdfPagesCalls, pdfTextCalls, audioInstances };
 }
 
-function makePdfFakeChild() {
-  const child = new EventEmitter();
-  child.pid = 80000 + Math.floor(Math.random() * 9000);
-  child.killed = false;
-  child.exitCode = null;
-  child.stdin = new PassThrough();
-  child.stdout = new PassThrough();
-  child.stderr = new PassThrough();
-  child.kill = () => {
-    child.killed = true;
-    return true;
-  };
-  return child;
-}
+
+const makePdfFakeChild = () => makeFakeChild(80000);
 
 async function withIsolatedPdfTranslator(opts, fn) {
   const o = opts || {};
