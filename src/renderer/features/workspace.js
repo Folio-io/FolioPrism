@@ -451,6 +451,22 @@ export function initWorkspace() {
   setOutlineListTab(outlineListTab); applySidebarTab(sidebarTab);
   if (initialized) return;
   initialized = true;
+  if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+    window.addEventListener('folioprism:state-external-sync', (ev) => {
+      const k = ev && ev.detail && ev.detail.key;
+      if (k === keyOf('favorites', 'media-reader/favorites')) {
+        favorites = loadPersistedFavorites();
+        renderFavorites();
+        syncCurrentFileStar();
+        syncTreeStars();
+      } else if (k === keyOf('workspaces', 'media-reader/workspaces')) {
+        const syncedWs = loadPersistedWorkspaces();
+        workspaces = syncedWs.items;
+        activeWorkspaceId = syncedWs.activeId;
+        renderWorkspaceBar();
+      }
+    });
+  }
   onEl(byId('btn-star-current') || $('#btn-star-current'), 'click', () => {
     if (!state.currentFile || state.isWebLocalFile || isVirtual(state.currentFile)) return;
     const res = toggleFavorite({ path: state.currentFile, type: 'file', name: baseName(state.currentFile) });

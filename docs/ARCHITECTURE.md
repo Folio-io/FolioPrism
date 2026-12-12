@@ -68,7 +68,7 @@ renderer ──(HTTP / IPC)──▶ server / main
 - `isLocalHostHeader()` 只接受 `127.0.0.1` / `localhost`，`isCrossSiteRequest()` 拒绝跨站 `Origin` 与 `Sec-Fetch-Site`，抵御 DNS 重绑定。
 - `safeJoin()` 做目录前缀校验；`/api/asset` 先 `realpath` 解开符号链接再卡扩展名白名单；`/api/raw` 对非白名单类型强制下载并加 sandbox CSP。
 - 备份恢复先走只读的 `POST /api/state/backup/preview`；`restore` 校验 SHA-256 完整性、JSON 结构边界（深度 / 键数 / 字符串长度 / 总节点数）与滑动窗口速率限制，失败时按回滚快照整体还原。
-- `POST /api/state` 支持按键级乐观并发（`baseRevision`，冲突返回 `409 state-conflict`）；HTTPS 下鉴权 Cookie 自动附加 `Secure`。
+- `POST /api/state` 支持按键级乐观并发（`baseRevision`，冲突返回 `409 state-conflict`）；客户端 `core/state-sync.js` 在 409 后重读服务端状态、异键重提、同键结构化并集合并，并通过 `folioprism:state-external-sync` 事件把结果同步到标签栏、收藏夹与工作区等内存状态。HTTPS 下鉴权 Cookie 自动附加 `Secure`。
 
 ## 打包白名单
 

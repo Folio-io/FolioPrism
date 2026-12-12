@@ -520,6 +520,43 @@ function onTabsKeyDown(e) {
   }
 }
 
+function syncTabsFromStorage() {
+  const saved = loadPersistedTabs();
+  if (!saved.items.length && !tabs.some(isPersistableTab)) return;
+  const existingByPath = new Map();
+  for (const t of tabs) {
+    if (isPersistableTab(t)) existingByPath.set(normalizeTabPath(t.path), t);
+  }
+  const nextPersistable = [];
+  for (const rec of saved.items) {
+    const cur = existingByPath.get(normalizeTabPath(rec.path));
+    if (cur) {
+      if (cur.id !== activeTabId && rec.updatedAt > cur.updatedAt) {
+        cur.title = rec.title;
+        cur.kind = rec.kind;
+        cur.scrollRatio = rec.scrollRatio;
+        cur.bilingualMode = rec.bilingualMode;
+        cur.pdfFlowActive = rec.pdfFlowActive;
+        cur.pdfFlowPage = rec.pdfFlowPage;
+        cur.pdfFlowView = rec.pdfFlowView;
+        cur.pdfFlowGran = rec.pdfFlowGran;
+        cur.mediaTime = rec.mediaTime;
+        cur.updatedAt = rec.updatedAt;
+      }
+      nextPersistable.push(cur);
+    } else {
+      nextPersistable.push(rec);
+    }
+  }
+  const localOnly = tabs.filter((t) => !isPersistableTab(t));
+  tabs = nextPersistable.concat(localOnly);
+  if (activeTabId && !tabs.some((t) => t.id === activeTabId)) {
+    const hit = saved.activePath ? tabs.find((t) => !t.isWebLocal && normalizeTabPath(t.path) === normalizeTabPath(saved.activePath)) : null;
+    activeTabId = hit ? hit.id : (tabs[0] ? tabs[0].id : '');
+  }
+  renderTabBar();
+}
+
 export function initTabs() {
   if (initialized) return;
   initialized = true;
@@ -532,7 +569,12 @@ export function initTabs() {
   renderTabBar();
   bindTabBarDelegation(byId('tabbar') || byId('tabbar-list'));
   if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') document.addEventListener('keydown', onTabsKeyDown);
-  if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') window.addEventListener('beforeunload', () => captureActiveTabSnapshot());
+  if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+    window.addEventListener('beforeunload', () => captureActiveTabSnapshot());
+    window.addEventListener('folioprism:state-external-sync', (ev) => {
+      if (ev && ev.detail && ev.detail.key === storageKey()) syncTabsFromStorage();
+    });
+  }
 }
 
 export function getTabs() { return tabs.map((t) => ({ ...t })); }

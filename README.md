@@ -6,7 +6,7 @@
 **本地优先的多媒体文档阅读与双语伴读工作台。**
 
 ![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11-0078D4?style=flat-square)
-![Version](https://img.shields.io/badge/Version-1.14.0-blue?style=flat-square)
+![Version](https://img.shields.io/badge/Version-1.14.1-blue?style=flat-square)
 ![Electron](https://img.shields.io/badge/Electron-44%2B-47848F?style=flat-square)
 ![Node.js](https://img.shields.io/badge/Node.js-20%2B%20(22%20LTS)-339933?style=flat-square)
 ![Architecture](https://img.shields.io/badge/Server-Zero--Dependency%20HTTP-orange?style=flat-square)
@@ -264,7 +264,7 @@ Released under the [MIT License](LICENSE). You are free to use, modify, distribu
 - **沉浸式阅读辅助**
   - **无损文档内查找（`Ctrl+F` / `F3`）**：基于 `CSS Custom Highlight API`（`CSS.highlights`）实现，不修改 DOM 结构，不破坏双语排版与朗读高亮，自动跳过译文块。
   - **阅读连续性**：按滚动比例记忆每篇文档的阅读位置（最多 200 篇，并在首屏图片加载沉降后精准恢复）、*继续阅读* 列表、明暗主题切换、字号与阅读宽度调节。
-  - **统一本地状态与热重载**：主题、字号、标签页、滚动位置、双语模式、生词本、收藏夹与工作区等 21 个状态键透明镜像到数据目录的 `state.json`，Electron 窗口、Web 模式与不同端口之间切换不再丢失状态。窗口重新聚焦或切换标签时，按 `mtime:size` 指纹探测磁盘外部修改并自动无感重载，保留滚动位置、双语模式与批注锚点。状态写入失败按带上限的指数退避自动重试并在启动水合失败后可恢复；强制刷新可绕过字节数与 `mtime` 均未变化的原地改写。
+  - **统一本地状态与热重载**：主题、字号、标签页、滚动位置、双语模式、生词本、收藏夹与工作区等 21 个状态键透明镜像到数据目录的 `state.json`，Electron 窗口、Web 模式与不同端口之间切换不再丢失状态。窗口重新聚焦或切换标签时，按 `mtime:size` 指纹探测磁盘外部修改并自动无感重载，保留滚动位置、双语模式与批注锚点。状态写入失败按带上限的指数退避自动重试并在启动水合失败后可恢复；客户端跟踪服务端 `revision` 并随写入发送 `baseRevision`，收到 HTTP 409 后自动重读并合并（异键重提、同键结构化并集），冲突快照可通过 `window.__reader.stateSync.conflicts()` 查看；强制刷新可绕过字节数与 `mtime` 均未变化的原地改写。
   - **便携模式与本地备份**：设置 `FOLIOPRISM_PORTABLE_DIR`（或在仓库根放置 `portable.flag`）即可把配置、状态、生词本、批注与缓存收进同一目录；每日自动备份保留最近 5 份，导出时自动剥离 API Key 密文与本机工具路径；导出快照附带 SHA-256 完整性摘要，恢复前提供只读预览，失败时按回滚快照整体还原。
   - **简洁菜单与左侧目录栏**：桌面端将**打开文件**（`Ctrl+O`）整合进顶部菜单栏「文件」，将**字号调节（A+ / A-）、阅读宽度、翻译设置**整合进「视图」菜单（纯浏览器 Web 模式在顶栏提供「打开文件」与「视图 ▾」下拉菜单，并支持 `File API` 本地预览）。左侧边栏保留**继续阅读**与可收起/展开的**文档目录**，不再展示全盘文件夹树。
   - **桌面与 Web 双栖**：支持单实例运行、拖放文件打开、Windows「打开方式 / 默认应用列表 / 命令行传参」直接打开（安装包可选注册 `HKCU` 文件关联而不强行篡改现有默认程序）。

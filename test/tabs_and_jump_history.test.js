@@ -14,6 +14,7 @@ const {
 } = require('./helpers/render_harness');
 const { waitForCondition } = require('./helpers/install_harness');
 const { loadRendererIntoSandbox } = require('./helpers/load_renderer');
+const { MockElement: El } = require('./helpers/mock_dom');
 
 const INDEX_HTML_PATH = path.join(ROOT_DIR, 'src', 'renderer', 'index.html');
 const STYLE_CSS_PATH = path.join(ROOT_DIR, 'src', 'renderer', 'style.css');
@@ -58,100 +59,6 @@ function createRebootTabsHarness({ initialStorage, files }) {
   const formatsCode = fs.readFileSync(path.join(ROOT_DIR, 'src', 'shared', 'formats.js'), 'utf8');
   const storageMap = new Map(Object.entries(initialStorage || {}));
   const readCalls = [];
-
-  class El {
-    constructor(tag, id) {
-      this.nodeType = 1;
-      this.tagName = String(tag || 'DIV').toUpperCase();
-      this.id = id || '';
-      this.parentNode = null;
-      this.childNodes = [];
-      this._classSet = new Set();
-      this._attrs = new Map();
-      if (this.id) this._attrs.set('id', this.id);
-      this.dataset = {};
-      this.style = { setProperty() {} };
-      this.listeners = {};
-      this.hidden = false;
-      this.value = '';
-      this.title = '';
-      this.disabled = false;
-      this.options = [];
-      this._text = '';
-      this.classList = {
-        add: (...cls) => cls.forEach((c) => c && this._classSet.add(c)),
-        remove: (...cls) => cls.forEach((c) => c && this._classSet.delete(c)),
-        contains: (c) => this._classSet.has(c),
-        toggle: (c, f) => {
-          if (f === undefined) {
-            if (this._classSet.has(c)) this._classSet.delete(c);
-            else this._classSet.add(c);
-          } else if (f) this._classSet.add(c);
-          else this._classSet.delete(c);
-        },
-      };
-    }
-    get className() { return Array.from(this._classSet).join(' '); }
-    set className(val) { this._classSet = new Set(String(val || '').split(/\s+/).filter(Boolean)); }
-    get children() { return this.childNodes; }
-    get textContent() { return this.childNodes.length ? this.childNodes.map((c) => c.textContent).join('') : this._text; }
-    set textContent(v) { this.childNodes = []; this._text = String(v == null ? '' : v); }
-    get innerHTML() { return this._text; }
-    set innerHTML(v) { this.childNodes = []; this._text = String(v == null ? '' : v); }
-    appendChild(ch) {
-      if (!ch) return ch;
-      if (ch.parentNode) ch.remove();
-      ch.parentNode = this;
-      this.childNodes.push(ch);
-      return ch;
-    }
-    remove() {
-      if (!this.parentNode) return;
-      const i = this.parentNode.childNodes.indexOf(this);
-      if (i >= 0) this.parentNode.childNodes.splice(i, 1);
-      this.parentNode = null;
-    }
-    addEventListener(ev, fn) { (this.listeners[ev] = this.listeners[ev] || []).push(fn); }
-    dispatchEvent(ev) { (this.listeners[ev.type] || []).forEach((fn) => fn(ev)); }
-    setAttribute(k, v) {
-      this._attrs.set(k, String(v));
-      if (k === 'id') this.id = String(v);
-      else if (k === 'class') this.className = String(v);
-    }
-    getAttribute(k) {
-      if (k === 'id') return this.id || null;
-      if (k === 'class') return this.className || null;
-      return this._attrs.has(k) ? this._attrs.get(k) : null;
-    }
-    hasAttribute(k) { return this._attrs.has(k); }
-    removeAttribute(k) { this._attrs.delete(k); }
-    cloneNode(deep) {
-      const c = new El(this.tagName, this.id);
-      c.className = this.className;
-      c.dataset = Object.assign({}, this.dataset);
-      if (deep) for (const ch of this.childNodes) c.appendChild(ch.cloneNode(true));
-      else if (this._text) c._text = this._text;
-      return c;
-    }
-    closest() { return null; }
-    querySelectorAll(sel) {
-      const out = [];
-      const parts = String(sel).split(',').map((s) => s.trim()).filter(Boolean);
-      const walk = (n) => {
-        for (const ch of n.childNodes) {
-          for (const p of parts) {
-            if (p.startsWith('#') && ch.id === p.slice(1)) { out.push(ch); break; }
-            if (p.startsWith('.') && ch._classSet.has(p.slice(1))) { out.push(ch); break; }
-            if (/^[a-z0-9]+$/i.test(p) && ch.tagName === p.toUpperCase()) { out.push(ch); break; }
-          }
-          walk(ch);
-        }
-      };
-      walk(this);
-      return out;
-    }
-    querySelector(sel) { return this.querySelectorAll(sel)[0] || null; }
-  }
 
   const body = new El('BODY');
   const ids = {
