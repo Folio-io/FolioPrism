@@ -2,6 +2,40 @@
 
 FolioPrism（棱阅）的版本改动记录。每个版本对应一个 GitHub Release。
 
+## 1.15.0（2026-12-12）
+
+P0 三项能力落地：音视频字幕联动与系统媒体键、零依赖 ZIP 与原生 EPUB 阅读、全局 BM25 检索与 `Ctrl+K` 命令面板；同时把 6 个接近 800 行的模块拆薄，为本次功能腾出结构空间。
+
+### 音视频字幕联动与媒体键（前端 + 后端）
+
+- 新增 `src/renderer/features/subtitles.js`：解析 SRT / VTT（含 BOM、双语行、时间轴重叠与空档），字幕文本统一走 `textContent` 与 ASS / HTML 消毒，不注入任何标记；二分查找当前时间对应的字幕条，仅在「用户主动选句」与「播放器 seek」之间做防抖区分，避免自动滚动与手动点选互相打断。
+- 媒体播放时挂载 `MediaSession` 元数据与 `previoustrack` / `nexttrack` / `seekbackward` / `seekforward` 动作，系统媒体键与耳机按键可直接控制字幕前后跳转；卸载视图时同步清理 `MediaSession` 与事件监听。
+- 伴读笔记（`src/renderer/features/companion-note.js`）新增字幕条「引用入笔记」：把当前字幕与时间戳写入伴读笔记，随视频切换自动挂载 / 卸载。
+- 新增 `GET /api/subtitles`（`src/server/routes/files.js`）：鉴权后在同目录发现同名 `.srt` / `.vtt` 轨道，只返回与目标媒体同名的字幕，忽略无关文件。
+
+### 零依赖 ZIP 与原生 EPUB 阅读（前端 + 后端）
+
+- 新增 `src/server/zip.js`：纯 Node 实现的 ZIP 读取，支持 Store / Deflate，读取时校验中央目录与本地文件头一致性，拒绝 `..`、绝对路径与符号链接穿越（Zip Slip），并按解压总量与压缩比上限拦截 Zip Bomb。
+- 新增 `src/server/routes/epub.js`：解析 `container.xml` / OPF / NCX 得到目录与章节顺序，按 `mtime:size` 缓存解析结果，把章节内的图片、样式与字体重写到 `/api/epub/...` 资源路由，并剥离脚本与内联事件，链接按书内 / 书外分流。
+- 新增 `src/renderer/renderers/epub.js`：章节正文复用 `.prose` 渲染管线，因此原生继承双语翻译、悬停查词、批注锚点与 TTS 朗读；`src/renderer/app.js` 把 `epub` 加入可批注类型并接入渲染分流，`src/shared/formats.js` 注册 EPUB 格式与文件筛选器。
+
+### 全局 BM25 检索与 Ctrl+K 命令面板（前端 + 后端）
+
+- 新增 `src/server/rag_bm25.js`：零依赖的中英双语 BM25 倒排索引（CJK 二元组 + 英文词干化分词、文档长度归一、IDF 缓存），索引以临时文件 + 原子重命名落盘，写入失败不会留下半个索引。
+- 新增 `src/server/routes/search.js`：严格 Opt-In——只有显式调用 `POST /api/search/index` 并指定目录后才建立索引，索引范围覆盖 MD / TXT / HTML / SRT / VTT / EPUB 正文以及批注与生词本；`GET /api/search/query` 支持增量跳过未变化文件并清理已删除文件的索引项。
+- 新增 `src/renderer/features/command-palette.js`：`Ctrl+K` 打开全局检索面板，`>` 前缀切换为命令模式（打开文件、切换主题、切换双语等），支持键盘上下选择、回车执行与 `Esc` 关闭。
+
+### 模块拆薄（Batch 0）
+
+- `src/renderer/features/lookup.js` → `lookup-core.js`、`src/renderer/features/web-local.js`、`src/renderer/renderers/pdf-flow-translate.js`、`src/translator/engines_helpers.js`、`src/translator/pdf_args.js`、`src/translator/tts_worker.js`：6 个接近 800 行的模块按职责拆出，`src/` 下全部自有 `.js` 保持在 800 行以内。
+
+### 测试
+
+- 新增 `test/subtitles_and_media_session.test.js`、`test/epub_and_zip_reader.test.js`、`test/global_search_and_palette.test.js` 三套测试，覆盖字幕解析与 XSS 消毒、ZIP 穿越 / 炸弹防护、EPUB 路由鉴权与缓存失效、BM25 排序与原子落盘、检索 Opt-In 边界与命令面板交互。
+- `test/security_and_architecture.test.js`：`zip.js` / `rag_bm25.js` 纳入 `P1-3` 服务端底座层，`routes/epub.js` / `routes/search.js` 纳入路由层与磁盘模块清单。
+- `npm test` 扩展为 24 套、203 项，全部通过（0 失败 / 0 跳过）。
+- 版本号同步至 `1.15.0`：`package.json`、`package-lock.json`、`installer/FolioPrism.iss`、`llms.txt` 与 `README.md`。
+
 ## 1.14.1（2026-12-12）
 
 打通客户端 `baseRevision` 与 HTTP 409 并发冲突恢复闭环，并把状态变化同步到渲染层内存状态；同时把各测试里重复的 DOM 桩代码收敛为公共辅助模块。

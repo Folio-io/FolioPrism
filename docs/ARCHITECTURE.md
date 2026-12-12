@@ -15,7 +15,9 @@ src/
     files.js           safeJoin 路径校验、MIME 策略、Range 传输、mtime/size 指纹头、编码探测与递归找图
     fingerprint.js     统一路径哈希、文件头尾采样哈希、mtime:size 变更指纹与工作区相对路径工具
     backup.js          备份 SHA-256 完整性摘要、JSON 结构安全边界、恢复预览与事务回滚
-    routes/            按业务域拆分的路由处理器（static.js / files.js / translate.js / companion.js / annotations.js / vocab.js / state.js）
+    zip.js             零依赖 ZIP 读取（Store / Deflate，中央目录校验、Zip Slip 与 Zip Bomb 防护）
+    rag_bm25.js        零依赖中英双语 BM25 倒排索引、增量建索引与原子落盘
+    routes/            按业务域拆分的路由处理器（static.js / files.js / epub.js / search.js / translate.js / companion.js / annotations.js / vocab.js / state.js）
   translator/          服务端翻译、查词、语音与 PDF 引擎（工厂装配，严格单向分层）
     index.js           薄总装入口，对外统一导出全部 41 个接口
     http.js            无状态 HTTP 请求、重试、重定向跟踪与并发限流
@@ -34,8 +36,8 @@ src/
     index.html
     app.js             薄调度入口：文件打开分流、标签/跳转历史装配、Web 本地 File API 预览、启动与 actions 桥接注册
     core/              底座层（dom.js / api.js / libs.js / state.js / state-sync.js / sanitize.js）
-    renderers/         渲染层（prose.js / markdown.js / office.js / media.js / pdf-extract.js / pdf-flow.js / pdf.js）
-    features/          交互层（nav.js / lightbox.js / find.js / lookup.js / bilingual.js / settings.js / engine-installer.js / right-panel.js / companion-note.js / annotation-anchor.js / annotation-export.js / annotations.js / tabs.js / jump-history.js / onboarding.js / vocab.js / workspace.js / auto-reload.js / tts-webaudio.js / tts-audio.js / tts.js）
+    renderers/         渲染层（prose.js / markdown.js / office.js / media.js / epub.js / pdf-extract.js / pdf-flow.js / pdf.js）
+    features/          交互层（nav.js / lightbox.js / find.js / lookup.js / lookup-core.js / bilingual.js / settings.js / engine-installer.js / right-panel.js / companion-note.js / subtitles.js / command-palette.js / annotation-anchor.js / annotation-export.js / annotations.js / tabs.js / jump-history.js / onboarding.js / vocab.js / workspace.js / web-local.js / auto-reload.js / tts-webaudio.js / tts-audio.js / tts.js）
     assets/onboarding/ 离线上手文档、示意图与演示音频
     style.css
     vendor/            npm run setup 从 node_modules 复制，不入库
