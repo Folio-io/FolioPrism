@@ -15,21 +15,19 @@ import {
   getStateSyncConflicts, clearStateSyncConflicts, setStateConflictResolver,
   recoverStateSync, destroyStateSync, runWithoutSyncPush
 } from './core/state-sync.js';
-import { lib, ensureLib } from './core/libs.js';
+import { lib } from './core/libs.js';
 import { basicSanitize, sanitizeHtml } from './core/sanitize.js';
 import { buildToc, clearToc, settleImages } from './renderers/prose.js';
 import {
-  renderMarkdownFromData, renderMarkdown, renderHtmlFromData, renderHtml,
-  renderTextFromData, renderTextFile
+  renderMarkdownFromData, renderMarkdown, renderHtml, renderTextFile
 } from './renderers/markdown.js';
-import {
-  renderDocxBuffer, renderDocx, renderSheetBuffer, renderSheet
-} from './renderers/office.js';
+import { renderDocx, renderSheet } from './renderers/office.js';
 import {
   initVideoProgress, renderImageFile, renderVideoFile, renderAudioFile,
   renderUnsupported, renderTooLarge, renderError
 } from './renderers/media.js';
-import { renderPdf, renderLocalPdfBlob } from './renderers/pdf.js';
+import { renderPdf } from './renderers/pdf.js';
+import { renderEpub } from './renderers/epub.js';
 import {
   syncRootState, setRoot, touchContinue, renderContinue,
   applySystemTextScale, stepPdfZoom, stepFont, initPrefs, initNav
@@ -38,6 +36,7 @@ import {
   updateProgress, onScroll, openLightbox, initLightbox
 } from './features/lightbox.js';
 import { clearFind, initFind } from './features/find.js';
+import { initCommandPalette, openCommandPalette } from './features/command-palette.js';
 import { hideWordTip, initWordTip, lookupTextAtRect, syncWordTipVocabButton, isWordTipDragging, clearLookupCache } from './features/lookup.js';
 import { initVocab, hasVocabWord, toggleVocabWord, touchVocabLookup, onVocabDocChanged, getVocabState, loadVocab } from './features/vocab.js';
 import { initWorkspace, onActiveFileChanged, syncCurrentFileStar, toggleFavorite, setOutlineListTab, getWorkspaceState } from './features/workspace.js';
@@ -82,6 +81,7 @@ import {
 import {
   initAnnotations, loadAnnotationsForDoc, clearAnnotationsView, onDocContentMutated
 } from './features/annotations.js';
+import { createWebLocal } from './features/web-local.js';
 
 /* ==========================================================================
    按扩展名分流渲染（含 Web 模式本地 File API 预览）
@@ -163,7 +163,7 @@ async function openFile(filePath, opts) {
     if (changedOnDisk) { useCache = false; invalidateCachedText(filePath); }
   }
   if (!useCache || o.fromAutoReload || prefetched) invalidateCachedDomView(filePath);
-  const isAnnotatable = kind === 'markdown' || kind === 'html' || kind === 'docx' || kind === 'pdf';
+  const isAnnotatable = kind === 'markdown' || kind === 'html' || kind === 'docx' || kind === 'pdf' || kind === 'epub';
   if (kind !== 'video' && kind !== 'audio') clearCompanionNoteView();
   if (!isAnnotatable) clearAnnotationsView();
   let ok = true;
@@ -187,6 +187,8 @@ async function openFile(filePath, opts) {
       await renderSheet(filePath, seq);
     } else if (kind === 'pptx') {
       renderUnsupported(filePath, 'PPT 暂不支持内联预览', 'PPTX 是二进制压缩包格式，浏览器端没有可靠且轻量的渲染方案，因此这里不做内联预览。');
+    } else if (kind === 'epub') {
+      ok = await renderEpub(filePath, o);
     } else if (kind === 'pdf') {
       renderPdf(filePath);
     } else if (kind === 'image') {
@@ -266,159 +268,7 @@ async function openFile(filePath, opts) {
   return ok;
 }
 
-/**
- * 浏览器本地 File API 智能编码读取（与服务端 readTextSmart 对齐 UTF-8 / BOM / UTF-16 LE/BE / GBK）
- */
-async function readLocalFileTextSmart(fileObj) {
-  const maxBytes = 32 * 1024 * 1024;
-  const size = typeof fileObj.size === 'number' ? fileObj.size : 0;
-  if (size > maxBytes) {
-    const err = new Error('文件过大，暂不支持内联预览（上限 32 MB）');
-    err.status = 413;
-    err.code = 'too-large';
-    throw err;
-  }
-  const ab = await fileObj.arrayBuffer();
-  const buf = new Uint8Array(ab);
-  if (buf.length >= 3 && buf[0] === 0xef && buf[1] === 0xbb && buf[2] === 0xbf) {
-    return { text: new TextDecoder('utf-8').decode(buf.subarray(3)), encoding: 'utf-8-bom', size: buf.length };
-  }
-  if (buf.length >= 2 && buf[0] === 0xff && buf[1] === 0xfe) {
-    return { text: new TextDecoder('utf-16le').decode(buf.subarray(2)), encoding: 'utf-16le', size: buf.length };
-  }
-  if (buf.length >= 2 && buf[0] === 0xfe && buf[1] === 0xff) {
-    return { text: new TextDecoder('utf-16be').decode(buf.subarray(2)), encoding: 'utf-16be', size: buf.length };
-  }
-  try {
-    return { text: new TextDecoder('utf-8', { fatal: true }).decode(buf), encoding: 'utf-8', size: buf.length };
-  } catch (_) {
-    try {
-      return { text: new TextDecoder('gbk').decode(buf), encoding: 'gbk', size: buf.length };
-    } catch (_) {
-      let s = '';
-      for (let i = 0; i < buf.length; i++) s += String.fromCharCode(buf[i]);
-      return { text: s, encoding: 'latin1', size: buf.length };
-    }
-  }
-}
-
-/**
- * 纯浏览器模式（Web 模式）下通过 <input type="file"> 或拖入 File 对象直接本地预览
- */
-async function openWebLocalFile(file, opts) {
-  if (!file || typeof file.name !== 'string') return false;
-  const o = opts || {};
-  await flushCompanionNote();
-  const seq = nextOpenSeq();
-  const prevFile = state.currentFile;
-  const prevIsWebLocal = state.isWebLocalFile;
-  if (prevFile && !o.fromTab) captureActiveTabSnapshot();
-  if (prevFile && !prevIsWebLocal) saveScroll(prevFile);
-  teardownView({ prevFile, prevIsWebLocal, nextFile: file.name, skipDomCache: Boolean(o.fromCloseTab) });
-  // 从磁盘文档切到 Web 本地文件时同样丢弃按目录生效的旧译文；
-  // Web 本地文件之间共享同一份无目录上下文的缓存。
-  if (!prevIsWebLocal) bi.cache.clear();
-  state.isWebLocalFile = true;
-  const fileName = file.name;
-  state.currentFile = fileName;
-
-  const crumb = $('#crumb');
-  if (crumb) {
-    crumb.innerHTML =
-      '<span class="crumb-cur">' + escapeHtml(fileName) + '</span>' +
-      '<span class="crumb-dir"> — 浏览器本地文件预览</span>';
-    crumb.title = fileName;
-  }
-  document.body.classList.remove('sidebar-open');
-
-  window.__reader.ready = false;
-  window.__reader.stats = null;
-
-  const c = $('#content');
-  c.innerHTML = '<div class="welcome"><h1>正在载入…</h1></div>';
-
-  const ext = extOf(fileName);
-  const kind = kindOf(fileName);
-  const isAnnotatable = kind === 'markdown' || kind === 'html' || kind === 'docx' || kind === 'pdf';
-  if (kind !== 'video' && kind !== 'audio') clearCompanionNoteView();
-  if (!isAnnotatable) clearAnnotationsView();
-  let ok = true;
-  try {
-    if (kind === 'markdown') {
-      const info = await readLocalFileTextSmart(file);
-      if (seq !== getOpenSeq()) return false;
-      renderMarkdownFromData({ path: fileName, size: info.size, encoding: info.encoding, text: info.text }, '', true);
-    } else if (kind === 'html') {
-      const info = await readLocalFileTextSmart(file);
-      if (seq !== getOpenSeq()) return false;
-      renderHtmlFromData({ path: fileName, size: info.size, encoding: info.encoding, text: info.text }, '', true);
-    } else if (kind === 'text') {
-      const info = await readLocalFileTextSmart(file);
-      if (seq !== getOpenSeq()) return false;
-      renderTextFromData({ path: fileName, size: info.size, encoding: info.encoding, text: info.text }, fileName);
-    } else if (kind === 'docx') {
-      await ensureLib(['mammoth']);
-      const buf = await file.arrayBuffer();
-      if (seq !== getOpenSeq()) return false;
-      await renderDocxBuffer(buf, fileName, seq, true);
-    } else if (kind === 'sheet') {
-      await ensureLib(['XLSX']);
-      const buf = await file.arrayBuffer();
-      if (seq !== getOpenSeq()) return false;
-      renderSheetBuffer(buf, fileName);
-    } else if (kind === 'image') {
-      const blobUrl = URL.createObjectURL(file);
-      state.activeBlobUrl = blobUrl;
-      renderImageFile(fileName, blobUrl, fileName + ' · ' + (file.size || 0) + ' 字节 · 浏览器本地预览');
-    } else if (kind === 'video') {
-      const blobUrl = URL.createObjectURL(file);
-      state.activeBlobUrl = blobUrl;
-      renderVideoFile(fileName, blobUrl, fileName + ' · ' + (file.size || 0) + ' 字节 · 浏览器本地预览');
-    } else if (kind === 'audio') {
-      const blobUrl = URL.createObjectURL(file);
-      state.activeBlobUrl = blobUrl;
-      renderAudioFile(fileName, blobUrl, fileName + ' · ' + (file.size || 0) + ' 字节 · 浏览器本地预览');
-    } else if (kind === 'pdf') {
-      const blobUrl = URL.createObjectURL(file);
-      state.activeBlobUrl = blobUrl;
-      renderLocalPdfBlob(fileName, blobUrl, file, seq);
-    } else if (kind === 'pptx') {
-      renderUnsupported(fileName, 'PPT 暂不支持内联预览', 'PPTX 是二进制压缩包格式，浏览器端没有可靠且轻量的渲染方案，因此这里不做内联预览。', true);
-    } else {
-      renderUnsupported(fileName, '暂不支持预览此格式', '无法识别的文件类型：' + (ext ? '.' + ext : (fileName || '(无扩展名)')) + '。', true);
-    }
-  } catch (e) {
-    if (seq !== getOpenSeq()) return false;
-    if (e && (e.status === 413 || e.code === 'too-large')) {
-      renderTooLarge(fileName, e, true);
-      ok = false;
-    } else {
-      renderError(e, fileName, () => openWebLocalFile(file));
-      ok = false;
-    }
-  }
-
-  if (seq !== getOpenSeq()) return false;
-  if (!o.skipTabRegister) {
-    registerTabForFile({ path: fileName, title: fileName, kind, isWebLocal: true, fileObj: file });
-  }
-  let restoredSnap = false;
-  if (ok && o.tabSnapshot) restoredSnap = await applyTabSnapshot(o.tabSnapshot, () => seq === getOpenSeq());
-  if (seq !== getOpenSeq()) return false;
-  if (!restoredSnap) window.scrollTo({ top: 0, left: 0, behavior: 'instant' });
-  await settleImages();
-  if (seq !== getOpenSeq()) return false;
-  updateStats();
-  updateProgress();
-  window.__reader.ready = true;
-  if (ok) { onActiveFileChanged(); onVocabDocChanged(); }
-  if (ok && isAnnotatable) {
-    loadAnnotationsForDoc({ filePath: fileName, docKind: kind, isLocal: true });
-  } else if (!ok) {
-    clearAnnotationsView();
-  }
-  return ok;
-}
+const { openWebLocalFile } = createWebLocal({ teardownView, updateStats });
 
 async function resetViewForVirtual(vPath, crumbTitle) {
   await flushCompanionNote();
@@ -522,6 +372,14 @@ async function boot() {
     initWordTip();
     initTts();
     initFind();
+  initCommandPalette({
+    openFile,
+    commands: [
+      { title: '切换双语对照模式', keywords: 'bilingual translate 翻译', hint: '双语/原文切换', run: () => setBilingualMode(bi.mode === 'off' ? 'dual' : 'off') },
+      { title: '打开翻译与引擎设置', keywords: 'settings config 设置', hint: '模型/术语表/引擎', run: () => openTranslateSettings() },
+      { title: '打开批注/生词右侧面板', keywords: 'vocab annotations 批注 生词', hint: '右侧栏', run: () => toggleCompanionNote() },
+    ],
+  });
     initTabs();
     initJumpHistory();
     initOnboarding();
@@ -659,6 +517,7 @@ window.__reader = {
   stateSync: { stats: getStateSyncStats, conflicts: getStateSyncConflicts, clearConflicts: clearStateSyncConflicts, setConflictResolver: setStateConflictResolver, flush: flushStateSync, hydrate: hydrateStateFromServer, recover: recoverStateSync, destroy: destroyStateSync },
   autoReload: { check: checkCurrentFileForReload, forceReload: forceReloadCurrentFile, state: getAutoReloadState },
   stats: null,
+  openCommandPalette,
   state: state,
   formats: formats,
   openFile: function (p, opts) { return openFile(p, opts); },

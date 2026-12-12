@@ -6,7 +6,7 @@
 
 仓库：https://github.com/Folio-io/FolioPrism
 默认分支：main
-最新版本：1.14.1
+最新版本：1.15.0
 许可证：MIT（Copyright (c) 2026 YJH）
 
 ## 项目定位
@@ -98,6 +98,7 @@ ELECTRON_ZIP_DIR="D:/path/to/electron-cache" npm run dist
 
 ## 版本历史
 
+- 1.15.0：P0 三项能力。音视频字幕联动：解析 SRT/VTT（双语行、ASS/HTML 消毒），按时间轴二分定位当前字幕，媒体键与耳机按键可控制字幕跳转，字幕一键引用入伴读笔记，新增 `GET /api/subtitles` 同目录轨道发现。原生 EPUB：零依赖 `src/server/zip.js` 读取 ZIP 并拦截 Zip Slip / Zip Bomb，`routes/epub.js` 解析 OPF/NCX、按 `mtime:size` 缓存并重写资源与链接，`renderers/epub.js` 复用 `.prose` 继承双语 / 查词 / 批注 / TTS。全局检索：零依赖中英 BM25 倒排索引与原子落盘，严格 Opt-In 的 `POST /api/search/index` 与 `GET /api/search/query` 覆盖 MD/TXT/HTML/SRT/VTT/EPUB 与批注生词本，`Ctrl+K` 命令面板支持 `>` 命令模式。另把 6 个接近 800 行的模块拆薄。单元测试 24 套 203 项。
 - 1.14.1：状态同步并发冲突闭环。客户端跟踪服务端 revision 并随写入发送 baseRevision，HTTP 409 后自动重读服务端状态：异键直接重提自动合并，同键按结构化并集合并（标签页 / 收藏 / 工作区 / 滚动位置 / 生词本 / 继续阅读）或显式策略解决，并保留双方快照至冲突记录（上限 50 条）；跨层内存状态（标签栏、收藏夹、工作区）通过 `folioprism:state-external-sync` 事件实时同步；测试辅助脚本去重为公共 `test/helpers/mock_dom.js`。单元测试 21 套 194 项。
 - 1.14.0：阅读与翻译提速。并发分批翻译（前段小批快速出字 + 3 路并发）、双语按可视区域优先；查词本地缓存与有道/翻译 450ms 对冲；PDF 流式懒渲染、按页号导航与在途请求可取消；标签页 DOM 保活（LRU 6）；后端重复实现收敛到 http_utils，TTS 预取扩展至下两块。单元测试 21 套 187 项。
 - 1.13.0：状态同步与热重载可靠性加固（写入失败退避重试、启动水合可恢复、脏键保护；强制刷新、删除/失败保留标签现场、批注迁移守卫）；本地状态备份 SHA-256 完整性摘要、只读恢复预览与事务回滚；`/api/state` 按键级乐观并发与 409 冲突、HTTPS Secure Cookie；新增 AI / RAG 本地知识工作台架构设计文档。单元测试 20 套 181 项。

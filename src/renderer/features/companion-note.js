@@ -11,6 +11,7 @@ import {
   setRightPanelMode, openRightPanel, toggleRightPanel,
   getRightPanelMode, isRightPanelOpen, clearRightPanel
 } from './right-panel.js';
+import { mountSubtitlesForMedia, teardownSubtitles } from './subtitles.js';
 
 const LOCAL_NOTE_PREFIX = 'media-reader/companionNote:';
 const AUTOSAVE_MS = 800;
@@ -269,6 +270,7 @@ function insertIntoTextarea(snippet) {
 }
 
 function insertTimestampAtCursor() {
+  mountSubtitlesForMedia({ filePath: cn.mediaPath, kind: cn.kind, isLocal: cn.isLocal }, { onQuote: appendCompanionQuote });
   if (!cn.mediaPath) return;
   if (cn.viewMode !== 'edit') switchView('edit');
   const media = activeMediaEl();
@@ -408,6 +410,18 @@ function exportMarkdown() {
   document.body.appendChild(a); a.click(); a.remove();
   setTimeout(() => { try { URL.revokeObjectURL(url); } catch (_) {} }, 1000);
 }
+export function appendCompanionQuote(line) {
+  const ui = ensureUi();
+  if (!ui || !line) return;
+  openRightPanel();
+  const cur = ui.textarea.value || '';
+  const sep = cur && !cur.endsWith('\n') ? '\n' : '';
+  ui.textarea.value = cur + sep + '- ' + String(line).trim() + '\n';
+  cn.dirty = true;
+  renderTsChips();
+  scheduleSave();
+}
+
 export async function onMediaOpenedForCompanion(info) {
   const o = info || {};
   const ui = ensureUi();
@@ -452,6 +466,7 @@ export function toggleCompanionNote() {
   return opened;
 }
 export function clearCompanionNoteView() {
+  teardownSubtitles();
   clearSaveTimer();
   cn.loadSeq += 1; cn.mediaPath = ''; cn.dirty = false; cn.conflict = false;
   cn.localFrameMap.clear();

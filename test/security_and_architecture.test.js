@@ -363,7 +363,7 @@ test('P1-2: translator modules are acyclic, strictly layered, <= 800 lines, relo
     .map((e) => e.name)
     .sort();
 
-  const BASE_LAYER = new Set(['http.js', 'config.js', 'runtime.js']);
+  const BASE_LAYER = new Set(['http.js', 'config.js', 'runtime.js', 'engines_helpers.js', 'tts_worker.js', 'pdf_args.js']);
   const DOMAIN_LAYER = new Set(['engines.js', 'tts.js', 'tts_local.js', 'pdf.js', 'installer.js']);
   const ENTRY = 'index.js';
 
@@ -539,11 +539,15 @@ test('P1-3: server modules are acyclic, strictly layered, zero third-party deps,
     'routes/state.js',
     'routes/static.js',
     'routes/translate.js',
+    'routes/epub.js',
     'routes/vocab.js',
-  ]);
+    'rag_bm25.js',
+    'routes/search.js',
+    'zip.js',
+  ].sort());
 
-  const BASE_LAYER = new Set(['http_utils.js', 'auth.js', 'backup.js', 'files.js', 'fingerprint.js']);
-  const ROUTE_LAYER = new Set(['routes/static.js', 'routes/files.js', 'routes/translate.js', 'routes/companion.js', 'routes/annotations.js', 'routes/vocab.js', 'routes/state.js']);
+  const BASE_LAYER = new Set(['http_utils.js', 'auth.js', 'backup.js', 'files.js', 'fingerprint.js', 'zip.js', 'rag_bm25.js']);
+  const ROUTE_LAYER = new Set(['routes/static.js', 'routes/files.js', 'routes/translate.js', 'routes/companion.js', 'routes/annotations.js', 'routes/vocab.js', 'routes/state.js', 'routes/epub.js', 'routes/search.js']);
   const edges = new Map();
 
   for (const rel of diskJs) {

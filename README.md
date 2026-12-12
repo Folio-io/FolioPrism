@@ -6,7 +6,7 @@
 **本地优先的多媒体文档阅读与双语伴读工作台。**
 
 ![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11-0078D4?style=flat-square)
-![Version](https://img.shields.io/badge/Version-1.14.1-blue?style=flat-square)
+![Version](https://img.shields.io/badge/Version-1.15.0-blue?style=flat-square)
 ![Electron](https://img.shields.io/badge/Electron-44%2B-47848F?style=flat-square)
 ![Node.js](https://img.shields.io/badge/Node.js-20%2B%20(22%20LTS)-339933?style=flat-square)
 ![Architecture](https://img.shields.io/badge/Server-Zero--Dependency%20HTTP-orange?style=flat-square)
@@ -37,6 +37,8 @@
   - **PDF Flow Reader**: toggle the PDF toolbar to a structured, page-by-page reading view that works **without `pdf2zh`**. Text is extracted locally with **PDF.js** (`src/shared/pdf_layout.js` reconstructs multi-column reading order, drop caps and hyphenation). Translate page-by-page or paragraph-by-paragraph (paragraph or sentence granularity), switch **Original / Dual / Translation-only**, and read each paragraph, each sentence or a whole page aloud with a voice matched to the target language. Long PDFs hydrate pages lazily as you scroll, and switching granularity or leaving the view cancels in-flight translations.
   - **Office & Data**: `.docx` rendering (`mammoth`); multi-sheet `.xlsx` / `.xls` / `.csv` tables (`SheetJS`), including WPS embedded cell images (`=DISPIMG(...)`) and standard Excel floating images anchored to their cells; and sanitized `.html` / `.htm`. (`.pptx` is recognized for download/external launch rather than inline preview.)
   - **Code, Configs & Special Files**: 45+ programming and config formats, plus dotfiles (`.gitignore`, `.env`, `.env.*`, `.editorconfig`, `.npmrc`, etc.) and extensionless project files (`Makefile`, `Dockerfile`, `LICENSE`, `README`, `CHANGELOG`), with automatic encoding detection (`UTF-8`, `UTF-8 BOM`, `UTF-16 LE/BE`, `GBK`, `Latin1`, up to 32 MB) and a unified format registry (`src/shared/formats.js`) shared between the native file dialog, HTTP server, and renderer.
+  - **EPUB**: native e-book reading with a zero-dependency ZIP reader (`src/server/zip.js`, hardened against Zip Slip and Zip Bomb). OPF/NCX parsing gives you the book's table of contents and chapter order; chapters render through the same `.prose` pipeline as Markdown, so bilingual translation, hover lookup, annotations and TTS all work inside an EPUB. Parsed books are cached by `mtime:size`, and internal images, styles and links are rewritten per chapter with scripts stripped.
+  - **Global Search (`Ctrl+K`)**: a zero-dependency bilingual BM25 index over Markdown, text, HTML, SRT/VTT, EPUB bodies, annotations and your vocabulary list. Indexing is strictly opt-in — nothing is scanned until you pick a directory and run an index build — and results are served incrementally, skipping unchanged files and pruning deleted ones. Type `>` in the palette to switch to command mode.
 
 <p align="center"><img src="assets/multi-format.png" alt="Markdown, DOCX, CSV and code rendered in FolioPrism" width="920"></p>
 <p align="center"><img src="assets/pdf-bilingual.png" alt="Bilingual PDF comparison: original and translated page" width="920"></p>
@@ -44,6 +46,7 @@
 - **Rich Media, Audio & Video Integration**
   - Resolves relative & remote images in Markdown with lazy loading and a full-screen **Lightbox** (zoom, pan, prev/next).
   - Embeds local audio (`.mp3`, `.wav`, `.m4a`, `.flac`, `.ogg`) and video (`.mp4`, `.webm`, `.ogv`, `.mov`, `.m4v`, `.mkv`) players with HTTP `206 Partial Content` (`Range`) seeking and playback-progress resume.
+  - **Subtitles & Media Keys**: discovers sibling `.srt` / `.vtt` tracks and highlights the cue under the playhead (bilingual lines and BOM handled; ASS/HTML neutralized). System media keys and headset buttons seek between cues through the `MediaSession` API, and one click quotes the current line with its timestamp into the companion note.
   - Automatically converts **Bilibili (`BV...`)** and **YouTube** URLs in Markdown into embedded players.
 - **Bilingual Reading & Smart Dictionary**
   - Sentence-level inline translation with a 3-state toggle (**Bilingual / Translation Only / Off**) persisted across files across **19 languages**.
@@ -159,14 +162,16 @@ src/
   server/index.js   Zero-dependency HTTP server: file browsing, smart encoding, range streaming, auth
   server/fingerprint.js  Path hashing, file sample hashes and mtime:size change fingerprints
   server/backup.js  Backup integrity digests, JSON safety limits, restore preview and rollback
+  server/zip.js     Zero-dependency ZIP reader with Zip Slip / Zip Bomb guards (EPUB, archives)
+  server/rag_bm25.js  Zero-dependency bilingual BM25 inverted index with atomic persistence
   translator/index.js  Text/PDF translation, hover dictionary, Edge TTS, cache pruning, uv installer
   shared/formats.js Shared UMD format registry (extensions, dotfiles, extensionless names, dialog filters)
   shared/pdf_layout.js  UMD PDF page-layout reconstruction for the flow reader (PDF.js text items → ordered blocks)
   renderer/
     index.html      App shell & translation/TTS/find UI
-    app.js          Renderers (Markdown/HTML/DOCX/XLSX/PDF/Media), bilingual engine, TTS, Lightbox
+    app.js          Renderers (Markdown/HTML/DOCX/XLSX/PDF/EPUB/Media), bilingual engine, TTS, Lightbox
     core/           Base layer (state, API helpers, DOM, sanitize, libs, state-sync bridge)
-    features/       Interaction layer (tabs, jump history, lookup, annotations, vocab, workspace, auto-reload, settings…)
+    features/       Interaction layer (tabs, jump history, lookup, annotations, vocab, workspace, auto-reload, settings, subtitles, Ctrl+K palette…)
     style.css       Light/dark themes & responsive reader styling
     vendor/         Local browser libraries generated by `npm run setup`
 scripts/
@@ -237,6 +242,8 @@ Released under the [MIT License](LICENSE). You are free to use, modify, distribu
   - **PDF 流式阅读**：PDF 工具栏可切到按页排版的流式阅读视图，**无需安装 `pdf2zh`** 即可使用。正文由本地 **PDF.js** 抽取，`src/shared/pdf_layout.js` 负责还原多栏阅读顺序、首字下沉与断词；支持逐页翻译 / 逐段翻译（逐段或逐句粒度）、**原文 / 双语 / 仅译文** 三态切换，并可逐段、逐句或整页朗读，音色按目标语言自动匹配。长文档按滚动懒加载页面，切换粒度或退出视图会取消在途翻译。
   - **Office 与网页**：支持 `.docx` 解析（`mammoth`）、多工作表 `.xlsx` / `.xls` / `.csv` 表格预览（`SheetJS`，含 WPS 嵌入式单元格图片 `=DISPIMG(...)` 与标准 Excel 浮动锚点图片）以及消毒后的 `.html` / `.htm`。（`.pptx` 识别后提供下载与路径复制卡片，不做内联渲染。）
   - **代码、配置与特殊文件**：通过前后端共享的统一格式注册表（`src/shared/formats.js`）支持 45+ 种编程语言与配置文件、常见点文件（`.gitignore`、`.env`、`.env.*`、`.editorconfig`、`.npmrc` 等）以及无扩展名工程文件（`Makefile`、`Dockerfile`、`LICENSE`、`README`、`CHANGELOG`），单文件上限 32 MB，自动识别 `UTF-8`、`UTF-8 BOM`、`UTF-16 LE/BE`、`GBK`、`Latin1` 编码，彻底对齐原生文件选择框筛选器与渲染器。
+  - **EPUB**：原生电子书阅读，零依赖 ZIP 读取器（`src/server/zip.js`，拦截 Zip Slip 与 Zip Bomb）；解析 OPF / NCX 得到目录与章节顺序，章节走与 Markdown 相同的 `.prose` 渲染管线，因此双语翻译、悬停查词、批注与朗读在 EPUB 里同样可用。解析结果按 `mtime:size` 缓存，章内图片、样式与链接逐章重写并剥离脚本。
+  - **全局检索（`Ctrl+K`）**：零依赖中英双语 BM25 索引，覆盖 Markdown、纯文本、HTML、SRT/VTT、EPUB 正文、批注与生词本。索引严格 Opt-In——未主动选择目录并建立索引前不会扫描任何文件；查询按文件增量跳过未变化内容并清理已删除文件。在面板中输入 `>` 可切换到命令模式。
 
 <p align="center"><img src="assets/multi-format.png" alt="FolioPrism 中阅读 Markdown、DOCX、CSV 与代码" width="920"></p>
 <p align="center"><img src="assets/pdf-bilingual.png" alt="双语 PDF 对照：原文页与译文页" width="920"></p>
@@ -244,6 +251,7 @@ Released under the [MIT License](LICENSE). You are free to use, modify, distribu
 - **富媒体、音频与视频嵌入**
   - 自动解析 Markdown 中的相对路径图片、远程图片及本地图片兜底目录，支持懒加载与全屏**图片灯箱**（缩放、拖拽、上下张切换）。
   - 支持本地音频（`.mp3`、`.wav`、`.m4a`、`.flac`、`.ogg`）与视频（`.mp4`、`.webm`、`.ogv`、`.mov`、`.m4v`、`.mkv`）内嵌播放，服务端完整实现 HTTP `206 Partial Content`（`Range`）分片拖拽，并记住本地视频播放进度。
+  - **字幕联动与系统媒体键**：自动发现同目录同名 `.srt` / `.vtt` 字幕轨道并高亮播放头所在字幕（兼容双语行与 BOM，ASS/HTML 一律消毒）；通过 `MediaSession` 让系统媒体键与耳机按键在字幕间前后跳转，一键把当前字幕连同时间戳引用进伴读笔记。
   - 自动将 Markdown 中的 **Bilibili（`BV...`）** 与 **YouTube** 视频链接转换为内嵌播放器。
 - **双语精读与悬停查词**
   - **逐句双语对照**：支持 **19 种语言**，提供「双语 / 仅译文 / 关闭」三态一键切换，偏好跨文件自动记忆。
@@ -359,14 +367,16 @@ src/
   server/index.js   零依赖本地 HTTP 服务：目录浏览、编码识别、Range 流媒体、鉴权与安全边界
   server/fingerprint.js  路径哈希、文件头尾采样哈希与 mtime:size 变更指纹
   server/backup.js  备份完整性摘要、结构安全边界、恢复预览与事务回滚
+  server/zip.js     零依赖 ZIP 读取器，含 Zip Slip / Zip Bomb 防护（EPUB 与压缩包）
+  server/rag_bm25.js  零依赖中英双语 BM25 倒排索引与原子落盘
   translator/index.js  文本/PDF 翻译、悬停查词、Edge TTS 合成、缓存清理、uv 一键安装
   shared/formats.js 前后端共享的统一格式注册表（UMD）
   shared/pdf_layout.js  流式阅读的 PDF 版面重建（PDF.js 文本项 → 按阅读顺序的段落块）
   renderer/
     index.html      前端骨架与翻译/朗读/查找面板
-    app.js          多格式渲染、双语引擎、TTS 控制、灯箱与阅读辅助逻辑
+    app.js          多格式渲染（Markdown/HTML/DOCX/XLSX/PDF/EPUB/媒体）、双语引擎、TTS 控制、灯箱与阅读辅助逻辑
     core/           底座层（状态、API、DOM、消毒、库加载、状态同步桥）
-    features/       交互层（标签页、跳转历史、查词、批注、生词本、工作区、热重载、设置…）
+    features/       交互层（标签页、跳转历史、查词、批注、生词本、工作区、热重载、设置、字幕联动、Ctrl+K 命令面板…）
     style.css       明暗主题与排版样式
     vendor/         由 `npm run setup` 生成的本地浏览器依赖
 scripts/
