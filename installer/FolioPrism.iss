@@ -14,7 +14,7 @@
 
 #define AppName "FolioPrism 棱阅"
 #define AppExeName "FolioPrism.exe"
-#define AppVersion "1.14.0"
+#define AppVersion "1.14.1"
 #define AppPublisher "YJH"
 #define AppURL "https://github.com/Folio-io/FolioPrism"
 #define AppProgId "FolioPrism.Document"
@@ -35,8 +35,8 @@ AppPublisherURL={#AppURL}
 AppSupportURL={#AppURL}
 AppUpdatesURL={#AppURL}
 
-; exe 文件属性里的版本信息（与 package.json 的 1.14.0 对应）
-VersionInfoVersion=1.14.0.0
+; exe 文件属性里的版本信息（与 package.json 的 1.14.1 对应）
+VersionInfoVersion=1.14.1.0
 VersionInfoCompany={#AppPublisher}
 VersionInfoDescription=FolioPrism 棱阅 安装程序
 VersionInfoProductName={#AppName}

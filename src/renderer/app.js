@@ -12,6 +12,7 @@ import {
 import { api, apiPost } from './core/api.js';
 import {
   hydrateStateFromServer, installStateSyncBridge, flushStateSync, getStateSyncStats,
+  getStateSyncConflicts, clearStateSyncConflicts, setStateConflictResolver,
   recoverStateSync, destroyStateSync, runWithoutSyncPush
 } from './core/state-sync.js';
 import { lib, ensureLib } from './core/libs.js';
@@ -655,7 +656,7 @@ function showWelcome() {
 
 window.__reader = {
   ready: false,
-  stateSync: { stats: getStateSyncStats, flush: flushStateSync, hydrate: hydrateStateFromServer, recover: recoverStateSync, destroy: destroyStateSync },
+  stateSync: { stats: getStateSyncStats, conflicts: getStateSyncConflicts, clearConflicts: clearStateSyncConflicts, setConflictResolver: setStateConflictResolver, flush: flushStateSync, hydrate: hydrateStateFromServer, recover: recoverStateSync, destroy: destroyStateSync },
   autoReload: { check: checkCurrentFileForReload, forceReload: forceReloadCurrentFile, state: getAutoReloadState },
   stats: null,
   state: state,

@@ -808,3 +808,817 @@ test('P1-2 server /api/annotations: skips sampleHash migration while original fi
     rmrf(tmpDir);
   }
 });
+
+/* ========================================================================== */
+/* 任务 3：客户端 baseRevision + HTTP 409 并发冲突闭环（双窗口对接真实服务端）   */
+/* ========================================================================== */
+
+async function startRealStateServer(tmpDir) {
+  const { createStateRoutes } = require('../src/server/routes/state');
+  const handleState = createStateRoutes({ appDir: tmpDir });
+  const server = http.createServer(async (req, res) => {
+    const parsed = new URL(req.url, 'http://127.0.0.1');
+    const handled = await handleState(req, res, parsed, parsed.pathname);
+    if (!handled) {
+      res.writeHead(404, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: 'not found' }));
+    }
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const port = server.address().port;
+  return { server, port };
+}
+
+async function bootAndSyncClients(port, clientsAndClocks, postLogs) {
+  for (const [c] of clientsAndClocks) await waitBootReady(c);
+  for (const [c, clk] of clientsAndClocks) await settleRealFlush(c, clk);
+  // 统一把所有客户端水合到当前最新基线 revision，清空启动期记录
+  for (const [c] of clientsAndClocks) {
+    await c.sandbox.__reader.stateSync.hydrate({ force: true });
+    c.sandbox.__reader.stateSync.clearConflicts();
+  }
+  for (const log of postLogs || []) log.length = 0;
+  const doc = await httpRequest(port, 'GET', '/api/state');
+  return doc.json.revision;
+}
+
+async function settleRealFlush(client, clock) {
+  await clock.advance(400);
+  for (let i = 0; i < 80; i++) {
+    const st = client.sandbox.__reader.stateSync.stats();
+    if (!st.flushing && st.pendingSetCount === 0 && st.pendingRemoveCount === 0) break;
+    await new Promise((r) => setTimeout(r, 5));
+  }
+}
+
+function createRealStateBackedClient(port, clock, postedBodies, opts) {
+  const o = opts || {};
+  return createDomHarness({
+    timers: clock.timers,
+    async customFetch(u, init, jsonRes) {
+      if (u.pathname !== '/api/state') return undefined;
+      const method = (init && init.method) || 'GET';
+      let bodyObj;
+      if (method === 'POST' && init && init.body) {
+        bodyObj = JSON.parse(init.body);
+        if (postedBodies) postedBodies.push(bodyObj);
+      }
+      if (typeof o.beforeStateFetch === 'function') {
+        await o.beforeStateFetch(method, bodyObj);
+      }
+      const r = await httpRequest(port, method, u.pathname, {}, bodyObj);
+      return jsonRes(r.status, r.json || {});
+    },
+  });
+}
+
+test('P0-3 client loop: tracks server revision, sends baseRevision, and auto-merges disjoint keys across two windows', async () => {
+  const tmpDir = makeTempDir('fp-p03-disjoint-');
+  const { server, port } = await startRealStateServer(tmpDir);
+  const clockA = createFakeClock();
+  const clockB = createFakeClock();
+  const postsA = [];
+  const postsB = [];
+  let clientA;
+  let clientB;
+
+  try {
+    // 预置初始服务端状态（revision = 1）
+    const seed = await httpRequest(port, 'POST', '/api/state', {}, {
+      values: { 'media-reader/theme': 'light', 'media-reader/font': '18' },
+    });
+    assert.equal(seed.status, 200);
+    assert.equal(seed.json.revision, 1);
+
+    clientA = createRealStateBackedClient(port, clockA, postsA);
+    clientB = createRealStateBackedClient(port, clockB, postsB);
+    const baseRev = await bootAndSyncClients(port, [[clientA, clockA], [clientB, clockB]], [postsA, postsB]);
+
+    assert.equal(clientA.sandbox.__reader.stateSync.stats().serverRevision, baseRev);
+    assert.equal(clientB.sandbox.__reader.stateSync.stats().serverRevision, baseRev);
+
+    // 窗口 A 修改 theme -> 携带 baseRevision -> 服务端推进至 baseRev + 1
+    clientA.sandbox.localStorage.setItem('media-reader/theme', 'dark');
+    await settleRealFlush(clientA, clockA);
+    assert.equal(postsA.length, 1);
+    assert.equal(postsA[0].baseRevision, baseRev);
+    assert.equal(clientA.sandbox.__reader.stateSync.stats().serverRevision, baseRev + 1);
+
+    // 窗口 B 仍停留在 baseRev，修改不同键 font -> 服务端安全合并并推进至 baseRev + 2（无 409）
+    const beforeConflictsB = clientB.sandbox.__reader.stateSync.stats().conflictCount;
+    clientB.sandbox.localStorage.setItem('media-reader/font', '20');
+    await settleRealFlush(clientB, clockB);
+    assert.equal(postsB.length, 1);
+    assert.equal(postsB[0].baseRevision, baseRev);
+    assert.equal(clientB.sandbox.__reader.stateSync.stats().serverRevision, baseRev + 2);
+    assert.equal(clientB.sandbox.__reader.stateSync.stats().conflictCount, beforeConflictsB);
+
+    const finalDoc = await httpRequest(port, 'GET', '/api/state');
+    assert.equal(finalDoc.json.revision, baseRev + 2);
+    assert.equal(finalDoc.json.values['media-reader/theme'], 'dark');
+    assert.equal(finalDoc.json.values['media-reader/font'], '20');
+  } finally {
+    if (clientA) clientA.sandbox.__reader.stateSync.destroy();
+    if (clientB) clientB.sandbox.__reader.stateSync.destroy();
+    server.close();
+    rmrf(tmpDir);
+  }
+});
+
+test('P0-3 client loop: HTTP 409 re-reads server state, merges structured collections preserving both sides, and commits disjoint keys', async () => {
+  const tmpDir = makeTempDir('fp-p03-merge-');
+  const { server, port } = await startRealStateServer(tmpDir);
+  const clockA = createFakeClock();
+  const clockB = createFakeClock();
+  const postsB = [];
+  let clientA;
+  let clientB;
+
+  try {
+    const seed = await httpRequest(port, 'POST', '/api/state', {}, {
+      values: {
+        'media-reader/favorites': JSON.stringify({ version: 1, items: [{ path: '/docs/base.md', type: 'file', name: 'base.md', pinnedAt: 100 }] }),
+        'media-reader/scroll': JSON.stringify({ '/docs/base.md': 0.2 }),
+      },
+    });
+    assert.equal(seed.json.revision, 1);
+
+    clientA = createRealStateBackedClient(port, clockA);
+    clientB = createRealStateBackedClient(port, clockB, postsB);
+    const baseRev = await bootAndSyncClients(port, [[clientA, clockA], [clientB, clockB]], [postsB]);
+
+    // 窗口 A 更新 favorites 与 scroll -> revision 推进至 baseRev + 1
+    clientA.sandbox.localStorage.setItem('media-reader/favorites', JSON.stringify({
+      version: 1,
+      items: [
+        { path: '/docs/a.md', type: 'file', name: 'a.md', pinnedAt: 200 },
+        { path: '/docs/base.md', type: 'file', name: 'base.md', pinnedAt: 100 },
+      ],
+    }));
+    clientA.sandbox.localStorage.setItem('media-reader/scroll', JSON.stringify({ '/docs/base.md': 0.2, '/docs/a.md': 0.35 }));
+    await settleRealFlush(clientA, clockA);
+    assert.equal(clientA.sandbox.__reader.stateSync.stats().serverRevision, baseRev + 1);
+
+    // 窗口 B 在旧 baseRev 上并发修改同键 favorites/scroll + 异键 wide
+    clientB.sandbox.localStorage.setItem('media-reader/favorites', JSON.stringify({
+      version: 1,
+      items: [
+        { path: '/docs/b.md', type: 'file', name: 'b.md', pinnedAt: 300 },
+        { path: '/docs/base.md', type: 'file', name: 'base.md', pinnedAt: 100 },
+      ],
+    }));
+    clientB.sandbox.localStorage.setItem('media-reader/scroll', JSON.stringify({ '/docs/base.md': 0.2, '/docs/b.md': 0.75 }));
+    clientB.sandbox.localStorage.setItem('media-reader/wide', '1');
+    await settleRealFlush(clientB, clockB);
+
+    // 窗口 B 应先发 baseRev 触发 409，再拉取最新状态并携带 baseRev + 1 重提成功（baseRev + 2）
+    assert.equal(postsB.length, 2);
+    assert.equal(postsB[0].baseRevision, baseRev);
+    assert.equal(postsB[1].baseRevision, baseRev + 1);
+    assert.equal(clientB.sandbox.__reader.stateSync.stats().serverRevision, baseRev + 2);
+
+    const finalDoc = await httpRequest(port, 'GET', '/api/state');
+    assert.equal(finalDoc.json.revision, baseRev + 2);
+    assert.equal(finalDoc.json.values['media-reader/wide'], '1');
+
+    const mergedFavs = JSON.parse(finalDoc.json.values['media-reader/favorites']);
+    const favPaths = mergedFavs.items.map((x) => x.path).sort();
+    assert.deepStrictEqual(favPaths, ['/docs/a.md', '/docs/b.md', '/docs/base.md']);
+
+    const mergedScroll = JSON.parse(finalDoc.json.values['media-reader/scroll']);
+    assert.equal(mergedScroll['/docs/a.md'], 0.35);
+    assert.equal(mergedScroll['/docs/b.md'], 0.75);
+    assert.equal(mergedScroll['/docs/base.md'], 0.2);
+
+    // 本地 localStorage 与冲突历史均完整保留双方数据
+    const localFavs = JSON.parse(clientB.sandbox.localStorage.getItem('media-reader/favorites'));
+    assert.deepStrictEqual(localFavs.items.map((x) => x.path).sort(), ['/docs/a.md', '/docs/b.md', '/docs/base.md']);
+    const conflicts = clientB.sandbox.__reader.stateSync.conflicts();
+    assert.equal(conflicts.length, 2);
+    assert.ok(conflicts.every((c) => c.localValue && c.serverValue && c.resolvedValue));
+  } finally {
+    if (clientA) clientA.sandbox.__reader.stateSync.destroy();
+    if (clientB) clientB.sandbox.__reader.stateSync.destroy();
+    server.close();
+    rmrf(tmpDir);
+  }
+});
+
+test('P0-3 client loop: scalar 409 preserves both values via explicit strategy, supports custom resolver, and caps livelock retries', async () => {
+  const tmpDir = makeTempDir('fp-p03-scalar-');
+  const { server, port } = await startRealStateServer(tmpDir);
+  const clockA = createFakeClock();
+  const clockB = createFakeClock();
+  let clientA;
+  let clientB;
+  let livelockClient;
+
+  try {
+    const seed = await httpRequest(port, 'POST', '/api/state', {}, {
+      values: { 'media-reader/theme': 'light' },
+    });
+    assert.equal(seed.json.revision, 1);
+
+    clientA = createRealStateBackedClient(port, clockA);
+    clientB = createRealStateBackedClient(port, clockB);
+    const baseRev = await bootAndSyncClients(port, [[clientA, clockA], [clientB, clockB]], []);
+
+    // 1) 默认 server-wins 策略：同键标量冲突以服务端为准，异键自动合并，双方数据保留在冲突记录中
+    clientA.sandbox.localStorage.setItem('media-reader/theme', 'sepia');
+    await settleRealFlush(clientA, clockA);
+    assert.equal(clientA.sandbox.__reader.stateSync.stats().serverRevision, baseRev + 1);
+
+    clientB.sandbox.localStorage.setItem('media-reader/theme', 'dark');
+    clientB.sandbox.localStorage.setItem('media-reader/tocOff', '1');
+    await settleRealFlush(clientB, clockB);
+
+    assert.equal(clientB.sandbox.localStorage.getItem('media-reader/theme'), 'sepia');
+    const afterDefault = await httpRequest(port, 'GET', '/api/state');
+    assert.equal(afterDefault.json.values['media-reader/theme'], 'sepia');
+    assert.equal(afterDefault.json.values['media-reader/tocOff'], '1');
+
+    const conflicts = clientB.sandbox.__reader.stateSync.conflicts();
+    assert.equal(conflicts.length, 1);
+    assert.equal(conflicts[0].key, 'media-reader/theme');
+    assert.equal(conflicts[0].localValue, 'dark');
+    assert.equal(conflicts[0].serverValue, 'sepia');
+    assert.equal(conflicts[0].resolvedValue, 'sepia');
+    assert.equal(conflicts[0].strategy, 'server-wins');
+
+    // 2) 自定义解决策略（local-wins）：冲突时用本地值覆盖并携带新 baseRevision 重提成功
+    clientB.sandbox.__reader.stateSync.setConflictResolver(({ localValue }) => ({
+      value: localValue,
+      strategy: 'local-wins',
+    }));
+    clientA.sandbox.localStorage.setItem('media-reader/theme', 'light');
+    await settleRealFlush(clientA, clockA);
+
+    clientB.sandbox.localStorage.setItem('media-reader/theme', 'dark');
+    await settleRealFlush(clientB, clockB);
+    const afterCustom = await httpRequest(port, 'GET', '/api/state');
+    assert.equal(afterCustom.json.values['media-reader/theme'], 'dark');
+    assert.equal(clientB.sandbox.__reader.stateSync.conflicts().at(-1).strategy, 'local-wins');
+
+    // 3) 持续 409 活锁守卫：单次 flush 最多自动解决 3 次后停止并退避，绝不死循环
+    const clockL = createFakeClock();
+    let postHits = 0;
+    let fakeRev = 1;
+    livelockClient = createDomHarness({
+      timers: clockL.timers,
+      customFetch(u, init, jsonRes) {
+        if (u.pathname === '/api/state' && (!init || !init.method || init.method === 'GET')) {
+          return jsonRes(200, { version: 1, revision: fakeRev, values: { 'media-reader/theme': 'srv-' + fakeRev } });
+        }
+        if (u.pathname === '/api/state' && init && init.method === 'POST') {
+          postHits += 1;
+          fakeRev += 1;
+          return jsonRes(409, {
+            error: 'conflict',
+            code: 'state-conflict',
+            revision: fakeRev,
+            conflictKeys: ['media-reader/theme'],
+            serverValues: { 'media-reader/theme': 'srv-' + fakeRev },
+          });
+        }
+        return undefined;
+      },
+    });
+    await waitBootReady(livelockClient, clockL);
+    livelockClient.sandbox.__reader.stateSync.setConflictResolver(({ localValue }) => ({
+      value: localValue,
+      strategy: 'local-wins',
+    }));
+    livelockClient.sandbox.localStorage.setItem('media-reader/theme', 'my-theme');
+    await clockL.advance(400);
+    assert.equal(postHits, 4, 'initial attempt + 3 conflict retries = 4 POSTs before backoff');
+    assert.equal(livelockClient.sandbox.__reader.stateSync.stats().lastError.status, 409);
+    assert.equal(livelockClient.sandbox.__reader.stateSync.stats().nextRetryDelayMs, 500);
+  } finally {
+    if (clientA) clientA.sandbox.__reader.stateSync.destroy();
+    if (clientB) clientB.sandbox.__reader.stateSync.destroy();
+    if (livelockClient) livelockClient.sandbox.__reader.stateSync.destroy();
+    server.close();
+    rmrf(tmpDir);
+  }
+});
+
+test('P0-3 client loop: in-flight writes on conflicting keys merge structured additions and preserve newer scalar writes', async () => {
+  const tmpDir = makeTempDir('fp-p03-inflight-');
+  const { server, port } = await startRealStateServer(tmpDir);
+  const clockA = createFakeClock();
+  const clockB = createFakeClock();
+  let gateFirstPost = null;
+  let postEntered = null;
+  let clientA;
+  let clientB;
+
+  try {
+    await httpRequest(port, 'POST', '/api/state', {}, {
+      values: {
+        'media-reader/favorites': JSON.stringify({
+          version: 1,
+          items: [{ path: '/docs/base.md', type: 'file', name: 'base.md', pinnedAt: 100 }],
+        }),
+        'media-reader/theme': 'light',
+      },
+    });
+
+    clientA = createRealStateBackedClient(port, clockA);
+    clientB = createRealStateBackedClient(port, clockB, null, {
+      async beforeStateFetch(method) {
+        if (method === 'POST' && gateFirstPost) {
+          const g = gateFirstPost;
+          gateFirstPost = null;
+          if (postEntered) postEntered.resolve();
+          await g.promise;
+        }
+      },
+    });
+    await bootAndSyncClients(port, [[clientA, clockA], [clientB, clockB]], []);
+
+    // 1) 结构化键 favorites：A 提交 a.md；B 提交 b1.md 在途时又写入 b2.md -> 409 恢复必须三方保留 a/b1/b2
+    clientA.sandbox.localStorage.setItem('media-reader/favorites', JSON.stringify({
+      version: 1,
+      items: [
+        { path: '/docs/a.md', type: 'file', name: 'a.md', pinnedAt: 200 },
+        { path: '/docs/base.md', type: 'file', name: 'base.md', pinnedAt: 100 },
+      ],
+    }));
+    await settleRealFlush(clientA, clockA);
+
+    const favGate = deferred();
+    gateFirstPost = favGate;
+    postEntered = deferred();
+    clientB.sandbox.localStorage.setItem('media-reader/favorites', JSON.stringify({
+      version: 1,
+      items: [
+        { path: '/docs/b1.md', type: 'file', name: 'b1.md', pinnedAt: 250 },
+        { path: '/docs/base.md', type: 'file', name: 'base.md', pinnedAt: 100 },
+      ],
+    }));
+    const flushFav = clientB.sandbox.__reader.stateSync.flush();
+    await postEntered.promise;
+
+    // 在途期间窗口 B 追加 b2.md（基于未合并本地数组）
+    clientB.sandbox.localStorage.setItem('media-reader/favorites', JSON.stringify({
+      version: 1,
+      items: [
+        { path: '/docs/b2.md', type: 'file', name: 'b2.md', pinnedAt: 300 },
+        { path: '/docs/b1.md', type: 'file', name: 'b1.md', pinnedAt: 250 },
+        { path: '/docs/base.md', type: 'file', name: 'base.md', pinnedAt: 100 },
+      ],
+    }));
+    favGate.resolve();
+    await flushFav;
+    await settleRealFlush(clientB, clockB);
+
+    const afterFav = await httpRequest(port, 'GET', '/api/state');
+    const serverFavPaths = JSON.parse(afterFav.json.values['media-reader/favorites']).items.map((x) => x.path).sort();
+    assert.deepStrictEqual(serverFavPaths, ['/docs/a.md', '/docs/b1.md', '/docs/b2.md', '/docs/base.md']);
+    const localFavPaths = JSON.parse(clientB.sandbox.localStorage.getItem('media-reader/favorites')).items.map((x) => x.path).sort();
+    assert.deepStrictEqual(localFavPaths, ['/docs/a.md', '/docs/b1.md', '/docs/b2.md', '/docs/base.md']);
+
+    // 2) 标量键 theme：A 提交 sepia；B 提交 dark 在途时用户又改为 light -> 保留最新在途写入且冲突记录真实反映
+    clientA.sandbox.localStorage.setItem('media-reader/theme', 'sepia');
+    await settleRealFlush(clientA, clockA);
+
+    clientB.sandbox.__reader.stateSync.clearConflicts();
+    const themeGate = deferred();
+    gateFirstPost = themeGate;
+    postEntered = deferred();
+    clientB.sandbox.localStorage.setItem('media-reader/theme', 'dark');
+    const flushTheme = clientB.sandbox.__reader.stateSync.flush();
+    await postEntered.promise;
+
+    clientB.sandbox.localStorage.setItem('media-reader/theme', 'light');
+    themeGate.resolve();
+    await flushTheme;
+    await settleRealFlush(clientB, clockB);
+
+    assert.equal(clientB.sandbox.localStorage.getItem('media-reader/theme'), 'light');
+    const afterTheme = await httpRequest(port, 'GET', '/api/state');
+    assert.equal(afterTheme.json.values['media-reader/theme'], 'light');
+    const themeConflict = clientB.sandbox.__reader.stateSync.conflicts().at(-1);
+    assert.equal(themeConflict.key, 'media-reader/theme');
+    assert.equal(themeConflict.localValue, 'light');
+    assert.equal(themeConflict.serverValue, 'sepia');
+    assert.equal(themeConflict.resolvedValue, 'light');
+    assert.equal(themeConflict.strategy, 'local-pending');
+  } finally {
+    if (clientA) clientA.sandbox.__reader.stateSync.destroy();
+    if (clientB) clientB.sandbox.__reader.stateSync.destroy();
+    server.close();
+    rmrf(tmpDir);
+  }
+});
+
+test('P0-3 client loop: third-window write between 409 and GET is detected instead of silently overwritten', async () => {
+  const tmpDir = makeTempDir('fp-p03-race-');
+  const { server, port } = await startRealStateServer(tmpDir);
+  const clockA = createFakeClock();
+  const clockB = createFakeClock();
+  const postsB = [];
+  let injectThirdWindowOnNextGet = false;
+  let clientA;
+  let clientB;
+
+  try {
+    await httpRequest(port, 'POST', '/api/state', {}, {
+      values: {
+        'media-reader/theme': 'light',
+        'media-reader/favorites': JSON.stringify({
+          version: 1,
+          items: [{ path: '/docs/base.md', type: 'file', name: 'base.md', pinnedAt: 100 }],
+        }),
+      },
+    });
+
+    clientA = createRealStateBackedClient(port, clockA);
+    clientB = createRealStateBackedClient(port, clockB, postsB, {
+      async beforeStateFetch(method) {
+        if (method === 'GET' && injectThirdWindowOnNextGet) {
+          injectThirdWindowOnNextGet = false;
+          // 模拟窗口 C 在窗口 B 收到 409 之后、执行 GET 之前更新了原非冲突键 favorites
+          const rC = await httpRequest(port, 'POST', '/api/state', {}, {
+            values: {
+              'media-reader/favorites': JSON.stringify({
+                version: 1,
+                items: [
+                  { path: '/docs/c.md', type: 'file', name: 'c.md', pinnedAt: 220 },
+                  { path: '/docs/base.md', type: 'file', name: 'base.md', pinnedAt: 100 },
+                ],
+              }),
+            },
+          });
+          assert.equal(rC.status, 200);
+        }
+      },
+    });
+    const baseRev = await bootAndSyncClients(port, [[clientA, clockA], [clientB, clockB]], [postsB]);
+
+    // 窗口 A 修改 theme 推进到 baseRev + 1
+    clientA.sandbox.localStorage.setItem('media-reader/theme', 'sepia');
+    await settleRealFlush(clientA, clockA);
+
+    // 窗口 B 在旧 baseRev 上同批修改 theme（冲突）与 favorites（初始非冲突），并在 409 后 GET 前插入窗口 C 写入 favorites
+    injectThirdWindowOnNextGet = true;
+    clientB.sandbox.localStorage.setItem('media-reader/theme', 'dark');
+    clientB.sandbox.localStorage.setItem('media-reader/favorites', JSON.stringify({
+      version: 1,
+      items: [
+        { path: '/docs/b.md', type: 'file', name: 'b.md', pinnedAt: 260 },
+        { path: '/docs/base.md', type: 'file', name: 'base.md', pinnedAt: 100 },
+      ],
+    }));
+    await settleRealFlush(clientB, clockB);
+
+    // 窗口 B 第 1 次 POST 携带 baseRev 遇 409（theme）；第 2 次携 errRev（baseRev+1）重提遇 409（favorites）；第 3 次合并成功
+    assert.equal(postsB.length, 3);
+    assert.equal(postsB[0].baseRevision, baseRev);
+    assert.equal(postsB[1].baseRevision, baseRev + 1);
+    assert.equal(postsB[2].baseRevision, baseRev + 2);
+
+    const finalDoc = await httpRequest(port, 'GET', '/api/state');
+    assert.equal(finalDoc.json.values['media-reader/theme'], 'sepia');
+    const favPaths = JSON.parse(finalDoc.json.values['media-reader/favorites']).items.map((x) => x.path).sort();
+    assert.deepStrictEqual(favPaths, ['/docs/b.md', '/docs/base.md', '/docs/c.md']);
+  } finally {
+    if (clientA) clientA.sandbox.__reader.stateSync.destroy();
+    if (clientB) clientB.sandbox.__reader.stateSync.destroy();
+    server.close();
+    rmrf(tmpDir);
+  }
+});
+
+test('P0-3 client loop: merges workspaces/continueFiles/vocab/tabs/videoProgress by timestamp and syncs in-memory workspace state', async () => {
+  const tmpDir = makeTempDir('fp-p03-struct-');
+  const { server, port } = await startRealStateServer(tmpDir);
+  const clockA = createFakeClock();
+  const clockB = createFakeClock();
+  let clientA;
+  let clientB;
+
+  try {
+    const initialTabs = Array.from({ length: 19 }, (_, idx) => ({
+      path: `/docs/t${idx}.md`,
+      title: `t${idx}.md`,
+      kind: 'markdown',
+      scrollRatio: 0.1,
+      bilingualMode: 'off',
+      pdfFlowActive: false,
+      pdfFlowPage: 1,
+      pdfFlowView: 'dual',
+      pdfFlowGran: 'para',
+      mediaTime: 0,
+      updatedAt: 100 + idx,
+    }));
+    await httpRequest(port, 'POST', '/api/state', {}, {
+      values: {
+        'media-reader/favorites': JSON.stringify({ version: 1, items: [{ path: '/docs/base.md', type: 'file', name: 'base.md', pinnedAt: 100 }] }),
+        'media-reader/workspaces': JSON.stringify({ version: 1, activeId: 'ws-s1', items: [{ id: 'ws-s1', path: 'D:/Notes/', name: 'Notes', addedAt: 100 }] }),
+        'media-reader/continueFiles': JSON.stringify([{ path: '/docs/base.md', at: 100, ratio: 0.2 }]),
+        'media-reader/vocab': JSON.stringify([{ id: 'v1', word: 'Attention', normalizedWord: 'attention', meanings: ['注意力'], updatedAt: 100 }]),
+        'media-reader/tabs': JSON.stringify({ version: 1, activePath: '/docs/t0.md', items: initialTabs }),
+        'media-reader/videoProgress': JSON.stringify({ '/api/raw?path=a.mp4': { t: 10, at: 100 } }),
+      },
+    });
+
+    clientA = createRealStateBackedClient(port, clockA);
+    clientB = createRealStateBackedClient(port, clockB);
+    await bootAndSyncClients(port, [[clientA, clockA], [clientB, clockB]], []);
+
+    // 窗口 A 推进 6 个结构化键
+    clientA.sandbox.localStorage.setItem('media-reader/favorites', JSON.stringify({
+      version: 1,
+      items: [
+        { path: '/docs/a.md', type: 'file', name: 'a.md', pinnedAt: 200 },
+        { path: '/docs/base.md', type: 'file', name: 'base.md', pinnedAt: 100 },
+      ],
+    }));
+    clientA.sandbox.localStorage.setItem('media-reader/workspaces', JSON.stringify({
+      version: 1,
+      activeId: 'ws-s1',
+      items: [
+        { id: 'ws-s1', path: 'D:/Notes/', name: 'Notes', addedAt: 100 },
+        { id: 'ws-posix-upper', path: '/Docs/CaseA', name: 'CaseA', addedAt: 200 },
+      ],
+    }));
+    clientA.sandbox.localStorage.setItem('media-reader/continueFiles', JSON.stringify([
+      { path: '/docs/a.md', at: 300, ratio: 0.8 },
+      { path: '/docs/base.md', at: 250, ratio: 0.5 },
+    ]));
+    clientA.sandbox.localStorage.setItem('media-reader/vocab', JSON.stringify([
+      { id: 'v1', word: 'attention', normalizedWord: 'attention', meanings: ['注意力机制'], updatedAt: 500 },
+      { id: 'v2', word: 'kernel', normalizedWord: 'kernel', meanings: ['内核'], updatedAt: 200 },
+    ]));
+    const tabsA = initialTabs.map((t) => (t.path === '/docs/t0.md' ? Object.assign({}, t, { scrollRatio: 0.9, updatedAt: 900 }) : t));
+    tabsA.push({ path: '/docs/a-tab.md', title: 'a-tab.md', kind: 'markdown', scrollRatio: 0.4, bilingualMode: 'off', pdfFlowActive: false, pdfFlowPage: 1, pdfFlowView: 'dual', pdfFlowGran: 'para', mediaTime: 0, updatedAt: 800 });
+    clientA.sandbox.localStorage.setItem('media-reader/tabs', JSON.stringify({ version: 1, activePath: '/docs/a-tab.md', items: tabsA }));
+    clientA.sandbox.localStorage.setItem('media-reader/videoProgress', JSON.stringify({
+      '/api/raw?path=a.mp4': { t: 180, at: 900 },
+      '/api/raw?path=onlyA.mp4': { t: 45, at: 300 },
+    }));
+    await settleRealFlush(clientA, clockA);
+
+    // 窗口 B 在旧基线上修改全部 6 个结构化键（含旧时间戳与超 20 标签上限）
+    clientB.sandbox.__reader.workspace.toggleFavorite({ path: '/docs/b.md', type: 'file', name: 'b.md' });
+    clientB.sandbox.localStorage.setItem('media-reader/workspaces', JSON.stringify({
+      version: 1,
+      activeId: '',
+      items: [
+        { id: 'ws-b1', path: 'd:\\notes', name: 'Notes-Local', addedAt: 150 },
+        { id: 'ws-posix-lower', path: '/docs/casea', name: 'casea', addedAt: 210 },
+      ],
+    }));
+    clientB.sandbox.localStorage.setItem('media-reader/continueFiles', JSON.stringify([
+      { path: '/docs/b.md', at: 400, ratio: 0.6 },
+      { path: '/docs/base.md', at: 120, ratio: 0.25 },
+    ]));
+    clientB.sandbox.localStorage.setItem('media-reader/vocab', JSON.stringify([
+      { id: 'v1', word: '  Attention  ', normalizedWord: 'attention', meanings: ['旧释义'], updatedAt: 150 },
+      { id: 'v3', word: 'tensor', normalizedWord: 'tensor', meanings: ['张量'], updatedAt: 260 },
+    ]));
+    const tabsB = initialTabs.map((t) => (t.path === '/docs/t0.md' ? Object.assign({}, t, { scrollRatio: 0.2, updatedAt: 200 }) : t));
+    tabsB.push({ path: '/docs/b-tab.md', title: 'b-tab.md', kind: 'markdown', scrollRatio: 0.7, bilingualMode: 'off', pdfFlowActive: false, pdfFlowPage: 1, pdfFlowView: 'dual', pdfFlowGran: 'para', mediaTime: 0, updatedAt: 950 });
+    clientB.sandbox.localStorage.setItem('media-reader/tabs', JSON.stringify({ version: 1, activePath: '/docs/b-tab.md', items: tabsB }));
+    clientB.sandbox.localStorage.setItem('media-reader/videoProgress', JSON.stringify({
+      '/api/raw?path=a.mp4': { t: 40, at: 200 },
+      '/api/raw?path=onlyB.mp4': { t: 99, at: 350 },
+    }));
+    await settleRealFlush(clientB, clockB);
+
+    const doc = await httpRequest(port, 'GET', '/api/state');
+    // workspaces：Windows 路径去重（D:/Notes/ 与 d:\notes），POSIX 区分大小写保留两项，activeId 不悬空
+    const ws = JSON.parse(doc.json.values['media-reader/workspaces']);
+    assert.equal(ws.items.length, 3);
+    assert.ok(ws.items.some((w) => w.path === '/Docs/CaseA'));
+    assert.ok(ws.items.some((w) => w.path === '/docs/casea'));
+    assert.ok(ws.items.some((w) => w.id === ws.activeId), 'activeId must always reference an existing workspace');
+
+    // continueFiles：按 at 降序，且 base.md 保留更新的 A 进度 0.5
+    const cont = JSON.parse(doc.json.values['media-reader/continueFiles']);
+    assert.deepStrictEqual(cont.map((x) => x.path), ['/docs/b.md', '/docs/a.md', '/docs/base.md']);
+    assert.equal(cont.find((x) => x.path === '/docs/base.md').ratio, 0.5);
+
+    // vocab：空白与大小写归一化去重，attention 保留更新的 updatedAt=500，同时保留 kernel 与 tensor
+    const voc = JSON.parse(doc.json.values['media-reader/vocab']);
+    assert.deepStrictEqual(voc.map((x) => x.word.trim().toLowerCase()).sort(), ['attention', 'kernel', 'tensor']);
+    assert.deepStrictEqual(voc.find((x) => x.word.trim().toLowerCase() === 'attention').meanings, ['注意力机制']);
+
+    // tabs：合并超 20 个时按 updatedAt 淘汰最旧非活动标签，保留 activePath 与双方新标签，且 t0 保留更新的 A 进度 0.9
+    const tabs = JSON.parse(doc.json.values['media-reader/tabs']);
+    assert.equal(tabs.items.length, 20);
+    assert.equal(tabs.activePath, '/docs/b-tab.md');
+    assert.ok(tabs.items.some((t) => t.path === '/docs/a-tab.md'));
+    assert.ok(tabs.items.some((t) => t.path === '/docs/b-tab.md'));
+    assert.equal(tabs.items.find((t) => t.path === '/docs/t0.md').scrollRatio, 0.9);
+
+    // videoProgress：a.mp4 按 at 保留较新的 180 秒，且保留 onlyA 与 onlyB
+    const vid = JSON.parse(doc.json.values['media-reader/videoProgress']);
+    assert.equal(vid['/api/raw?path=a.mp4'].t, 180);
+    assert.equal(vid['/api/raw?path=onlyA.mp4'].t, 45);
+    assert.equal(vid['/api/raw?path=onlyB.mp4'].t, 99);
+
+    // 跨层内存同步：窗口 B 内存中的 favorites 与 tabs 均已自动刷新，后续再次写入不得抹掉已合并的 A 条目
+    assert.ok(clientB.sandbox.__reader.workspace.state().favorites.some((f) => f.path === '/docs/a.md'));
+    assert.ok(clientB.sandbox.__reader.tabs.state().tabs.some((t) => t.path === '/docs/a-tab.md'));
+    clientB.sandbox.__reader.workspace.toggleFavorite({ path: '/docs/b2.md', type: 'file', name: 'b2.md' });
+    await settleRealFlush(clientB, clockB);
+    const afterSecondStar = await httpRequest(port, 'GET', '/api/state');
+    const favPathsFinal = JSON.parse(afterSecondStar.json.values['media-reader/favorites']).items.map((x) => x.path).sort();
+    assert.deepStrictEqual(favPathsFinal, ['/docs/a.md', '/docs/b.md', '/docs/b2.md', '/docs/base.md']);
+  } finally {
+    if (clientA) clientA.sandbox.__reader.stateSync.destroy();
+    if (clientB) clientB.sandbox.__reader.stateSync.destroy();
+    server.close();
+    rmrf(tmpDir);
+  }
+});
+
+test('P0-3 client loop: deletion conflicts, server-wins diagnostic reset, legacy no-revision compat, keepalive revision, and destroy during recover', async () => {
+  const tmpDir = makeTempDir('fp-p03-edge-');
+  const { server, port } = await startRealStateServer(tmpDir);
+  const clockA = createFakeClock();
+  const clockB = createFakeClock();
+  let clientA;
+  let clientB;
+  let legacyClient;
+  let keepaliveClient;
+  let resetClient;
+  let destroyClient;
+
+  try {
+    // 1) 删除冲突双向校验（本地删 vs 服务端改、本地改 vs 服务端删）
+    await httpRequest(port, 'POST', '/api/state', {}, {
+      values: { 'media-reader/theme': 'light', 'media-reader/wide': '0' },
+    });
+    clientA = createRealStateBackedClient(port, clockA);
+    clientB = createRealStateBackedClient(port, clockB);
+    await bootAndSyncClients(port, [[clientA, clockA], [clientB, clockB]], []);
+
+    clientA.sandbox.localStorage.setItem('media-reader/theme', 'dark');
+    clientA.sandbox.localStorage.removeItem('media-reader/wide');
+    await settleRealFlush(clientA, clockA);
+
+    clientB.sandbox.localStorage.removeItem('media-reader/theme');
+    clientB.sandbox.localStorage.setItem('media-reader/wide', '1');
+    await settleRealFlush(clientB, clockB);
+
+    assert.equal(clientB.sandbox.localStorage.getItem('media-reader/theme'), 'dark');
+    assert.equal(clientB.sandbox.localStorage.getItem('media-reader/wide'), null);
+    const delConflicts = clientB.sandbox.__reader.stateSync.conflicts();
+    const themeDel = delConflicts.find((c) => c.key === 'media-reader/theme');
+    const wideDel = delConflicts.find((c) => c.key === 'media-reader/wide');
+    assert.equal(themeDel.localValue, null);
+    assert.equal(themeDel.serverValue, 'dark');
+    assert.equal(themeDel.resolvedValue, 'dark');
+    assert.equal(wideDel.localValue, '1');
+    assert.equal(wideDel.serverValue, null);
+    assert.equal(wideDel.resolvedValue, null);
+
+    // 2) 旧服务端不返回 revision 或返回无效类型（"" / false）：不强加 baseRevision
+    const clockLeg = createFakeClock();
+    const legacyPosts = [];
+    let legacyGetCalls = 0;
+    legacyClient = createDomHarness({
+      timers: clockLeg.timers,
+      customFetch(u, init, jsonRes) {
+        if (u.pathname === '/api/state' && (!init || !init.method || init.method === 'GET')) {
+          legacyGetCalls += 1;
+          if (legacyGetCalls === 1) return jsonRes(200, { version: 1, values: {} });
+          return jsonRes(200, { version: 1, revision: '', values: {} });
+        }
+        if (u.pathname === '/api/state' && init && init.method === 'POST') {
+          legacyPosts.push(JSON.parse(init.body));
+          return jsonRes(200, { ok: true, revision: false });
+        }
+        return undefined;
+      },
+    });
+    await waitBootReady(legacyClient, clockLeg);
+    assert.equal(legacyClient.sandbox.__reader.stateSync.stats().serverRevision, null);
+    legacyClient.sandbox.localStorage.setItem('media-reader/wide', '1');
+    await clockLeg.advance(400);
+    assert.ok(legacyPosts.length >= 1);
+    assert.equal(Object.prototype.hasOwnProperty.call(legacyPosts.at(-1), 'baseRevision'), false);
+    assert.equal(legacyClient.sandbox.__reader.stateSync.stats().serverRevision, null);
+    await legacyClient.sandbox.__reader.stateSync.hydrate({ force: true });
+    assert.equal(legacyClient.sandbox.__reader.stateSync.stats().serverRevision, null);
+
+    // 3) keepalive POST 成功后正确更新 serverRevision
+    const clockKa = createFakeClock();
+    const kaPosts = [];
+    keepaliveClient = createDomHarness({
+      timers: clockKa.timers,
+      customFetch(u, init, jsonRes) {
+        if (u.pathname === '/api/state' && (!init || !init.method || init.method === 'GET')) {
+          return jsonRes(200, { version: 1, revision: 4, values: {} });
+        }
+        if (u.pathname === '/api/state' && init && init.method === 'POST') {
+          kaPosts.push({ body: JSON.parse(init.body), keepalive: Boolean(init.keepalive) });
+          return jsonRes(200, { ok: true, revision: 9 });
+        }
+        return undefined;
+      },
+    });
+    await waitBootReady(keepaliveClient, clockKa);
+    await keepaliveClient.sandbox.__reader.stateSync.flush();
+    kaPosts.length = 0;
+    keepaliveClient.sandbox.localStorage.setItem('media-reader/font', '20');
+    const kaOk = await keepaliveClient.sandbox.__reader.stateSync.flush({ keepalive: true });
+    assert.equal(kaOk, true);
+    assert.equal(kaPosts.length, 1);
+    assert.equal(kaPosts[0].keepalive, true);
+    assert.equal(keepaliveClient.sandbox.__reader.stateSync.stats().serverRevision, 9);
+
+    // 4) 先 503 退避后 409 纯 server-wins 收敛（无需二次 POST）：必须重置 retryCount / nextRetryDelayMs / lastError
+    const clockR = createFakeClock();
+    let resetMode = 'boot';
+    let postHitsR = 0;
+    resetClient = createDomHarness({
+      timers: clockR.timers,
+      customFetch(u, init, jsonRes) {
+        if (u.pathname === '/api/state' && (!init || !init.method || init.method === 'GET')) {
+          const isPostConflict = resetMode === 'conflict-409';
+          return jsonRes(200, {
+            version: 1,
+            revision: isPostConflict ? 2 : 1,
+            values: { 'media-reader/theme': isPostConflict ? 'sepia' : 'light' },
+          });
+        }
+        if (u.pathname === '/api/state' && init && init.method === 'POST') {
+          if (resetMode === 'boot') return jsonRes(200, { ok: true, revision: 1 });
+          postHitsR += 1;
+          if (resetMode === 'fail-503') {
+            resetMode = 'conflict-409';
+            return jsonRes(503, { error: 'busy' });
+          }
+          return jsonRes(409, {
+            error: 'conflict',
+            code: 'state-conflict',
+            revision: 2,
+            conflictKeys: ['media-reader/theme'],
+            serverValues: { 'media-reader/theme': 'sepia' },
+          });
+        }
+        return undefined;
+      },
+    });
+    await waitBootReady(resetClient, clockR);
+    await clockR.advance(400); // 先刷清启动期 lastRoot 等写入
+    resetMode = 'fail-503';
+    resetClient.sandbox.localStorage.setItem('media-reader/theme', 'dark');
+    await clockR.advance(400);
+    assert.equal(postHitsR, 1);
+    assert.equal(resetClient.sandbox.__reader.stateSync.stats().retryCount, 1);
+    assert.equal(resetClient.sandbox.__reader.stateSync.stats().nextRetryDelayMs, 500);
+    await clockR.advance(500);
+    assert.equal(postHitsR, 2, 'pure server-wins should converge without a second POST');
+    const stReset = resetClient.sandbox.__reader.stateSync.stats();
+    assert.equal(stReset.retryCount, 0);
+    assert.equal(stReset.nextRetryDelayMs, 0);
+    assert.equal(stReset.lastError, null);
+    assert.equal(stReset.serverRevision, 2);
+    assert.equal(resetClient.sandbox.localStorage.getItem('media-reader/theme'), 'sepia');
+
+    // 5) 409 恢复 GET 在途时 destroy()：终止副作用，不再改写 localStorage 或写入 conflictHistory
+    const clockD = createFakeClock();
+    let getCountD = 0;
+    const recoverGetGate = deferred();
+    const recoverGetStarted = deferred();
+    destroyClient = createDomHarness({
+      timers: clockD.timers,
+      customFetch(u, init, jsonRes) {
+        if (u.pathname === '/api/state' && (!init || !init.method || init.method === 'GET')) {
+          getCountD += 1;
+          if (getCountD === 1) return jsonRes(200, { version: 1, revision: 1, values: { 'media-reader/theme': 'light' } });
+          recoverGetStarted.resolve();
+          return recoverGetGate.promise.then(() => jsonRes(200, { version: 1, revision: 2, values: { 'media-reader/theme': 'sepia' } }));
+        }
+        if (u.pathname === '/api/state' && init && init.method === 'POST') {
+          return jsonRes(409, { error: 'conflict', code: 'state-conflict', revision: 2, conflictKeys: ['media-reader/theme'], serverValues: { 'media-reader/theme': 'sepia' } });
+        }
+        return undefined;
+      },
+    });
+    await waitBootReady(destroyClient, clockD);
+    destroyClient.sandbox.localStorage.setItem('media-reader/theme', 'dark');
+    const flushDestroy = destroyClient.sandbox.__reader.stateSync.flush();
+    await recoverGetStarted.promise;
+    destroyClient.sandbox.__reader.stateSync.destroy();
+    recoverGetGate.resolve();
+    const resDestroy = await flushDestroy;
+    assert.equal(resDestroy, false);
+    assert.equal(destroyClient.sandbox.localStorage.getItem('media-reader/theme'), 'dark');
+    assert.equal(destroyClient.sandbox.__reader.stateSync.conflicts().length, 0);
+  } finally {
+    if (clientA) clientA.sandbox.__reader.stateSync.destroy();
+    if (clientB) clientB.sandbox.__reader.stateSync.destroy();
+    if (legacyClient) legacyClient.sandbox.__reader.stateSync.destroy();
+    if (keepaliveClient) keepaliveClient.sandbox.__reader.stateSync.destroy();
+    if (resetClient) resetClient.sandbox.__reader.stateSync.destroy();
+    if (destroyClient) destroyClient.sandbox.__reader.stateSync.destroy();
+    server.close();
+    rmrf(tmpDir);
+  }
+});

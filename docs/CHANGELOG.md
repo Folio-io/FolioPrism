@@ -2,6 +2,30 @@
 
 FolioPrism（棱阅）的版本改动记录。每个版本对应一个 GitHub Release。
 
+## 1.14.1（2026-12-12）
+
+打通客户端 `baseRevision` 与 HTTP 409 并发冲突恢复闭环，并把状态变化同步到渲染层内存状态；同时把各测试里重复的 DOM 桩代码收敛为公共辅助模块。
+
+### 状态同步并发冲突闭环（前端）
+
+- `src/renderer/core/state-sync.js`：客户端跟踪服务端 `revision`，每次写入携带 `baseRevision`；收到 `409 state-conflict` 后重新读取服务端状态，未冲突键按新的安全 `baseRevision` 重新提交自动合并，同键冲突按结构化并集合并——标签页、收藏夹、工作区、滚动位置、视频进度、生词本、继续阅读各自按时间戳或路径键去重合并（标签页上限 20，保留当前活动页）；无法结构化合并的标量键回退「服务端优先」或用户自定义 `setStateConflictResolver()` 策略。
+- 冲突记录写入环形历史（上限 50 条），带 `localValue` / `serverValue` / `resolvedValue` / `strategy` / `baseRevision` / `serverRevision`，可通过 `window.__reader.stateSync.conflicts()` 与 `clearConflicts()` 查看与清空；单次刷新最多重试 3 轮，防止活锁。
+- 冲突恢复过程中检测「409 与重新读取之间第三方窗口又推进了 revision」的情况，避免静默覆盖；`keepalive` 写入同样携带 revision，页面卸载前的最后一次写入也参与并发校验。
+- 合并结果写回本地时以 `folioprism:state-external-sync` 事件广播，携带键名、值与 revision。
+
+### 跨层内存状态同步（前端）
+
+- `src/renderer/features/tabs.js`：监听 `folioprism:state-external-sync`，标签页键变化时按路径合并持久化记录与内存标签（活动标签不覆盖自身快照），刷新标签栏。
+- `src/renderer/features/workspace.js`：收藏夹与工作区键变化时重新加载并刷新星标、收藏列表与工作区栏，不再需要重启窗口才能看到其他窗口的改动。
+- `src/renderer/app.js`：`window.__reader.stateSync` 暴露 `conflicts` / `clearConflicts` / `setConflictResolver`。
+
+### 测试
+
+- `test/p0_state_sync_and_reload.test.js` 新增 7 项：跨窗口异键自动合并、409 后结构化合并保留双方数据、标量冲突显式策略与自定义 resolver、在途写入合并、409 与 GET 之间的第三方写入检测、多类集合按时间戳合并与内存状态同步、删除冲突 / 诊断重置 / 旧版无 revision 兼容 / keepalive 与 destroy。
+- `test/helpers/mock_dom.js`：新增公共 DOM 桩模块，`glossary_and_style` / `onboarding_and_settings_tabs` / `pdf_view_and_flow` / `tabs_and_jump_history` 及 4 个 harness 改为复用，删除约 2,500 行重复代码，测试数量与断言口径不变。
+- 全量 21 套单元测试 194 项全部通过（0 失败 / 0 跳过）。
+- 版本号同步至 `1.14.1`：`package.json`、`package-lock.json`、`installer/FolioPrism.iss`、`llms.txt` 与 `README.md`。
+
 ## 1.14.0（2026-12-11）
 
 阅读与翻译链路的第一阶段提速：并发分批翻译、可视区域优先、查词缓存与有道/翻译对冲、PDF 流式懒渲染与可取消，以及标签页 DOM 保活；同时收敛后端重复实现与样式体积。
