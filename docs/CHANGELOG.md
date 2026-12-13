@@ -2,6 +2,37 @@
 
 FolioPrism（棱阅）的版本改动记录。每个版本对应一个 GitHub Release。
 
+## 1.15.1（2026-12-13）
+
+本地 HTTP 服务访问控制加固，以及跨文档检索的汉英分离双通道分词与内存倒排重构。服务端继续保持零第三方依赖、严格单向分层，单文件不超过 800 行。
+
+### 本地服务访问控制加固（后端）
+
+- `src/server/auth.js`：
+  - `isCrossSiteRequest()` 同时拦截 `cross-site` 与 `same-site` 请求，`Origin` 必须是 `http:` / `https:` 协议加回环主机与**精确监听端口**；缺少 `Origin` 时用同一规则校验 `Referer`，堵住同机跨端口携带 Cookie 的 CSRF。
+  - `isLocalHostHeader()` 端口限定 `1..65535` 并拒绝前导零；传入 `expectedPort` 时强制与实际监听端口一致，单参调用保持兼容。
+  - `createAuth()`：`setToken` 拒绝空字符串，`tokenMatches` 在空值或过期状态直接返回 `false`；新增 `tokenTtlMs`、`now` 时钟注入、`isTokenExpired()` 与 `rotateToken()`，默认 TTL 为 0（不误踢桌面端长会话）。
+  - `redactUrl()` 把 `ticket=` 纳入脱敏正则，与 `token=` 一样替换为 `***`。
+- `src/server/index.js`：初始化 `createAuth` 时注入 `{ getPort: () => ACTUAL_PORT }`，入口校验始终按真实监听端口比对 `Host` / `Origin` / `Referer`。
+- `src/server/routes/static.js`：首页路由不再以「Cookie 已存在」为前提——URL 带合法 `?token=` 时无条件 `302` 到 `/` 并附 `Set-Cookie` 与 `Cache-Control: no-store`，令牌不残留在地址栏与历史记录。
+
+### 检索双通道倒排重构（后端）
+
+- `src/server/rag_bm25.js`：
+  - 新增 `tokenizeDualChannel()`、`stemEnglish()`、`parseQueryLanguage()`，保留原 `tokenizeBilingual` 导出与返回值兼容。
+  - 中文通道：按 CJK 字符流复用缓存的 `Intl.Segmenter` 产出主词并过滤 15 个高频虚词；连续汉字（长度 ≥ 2）生成权重 `0.3` 的 2-gram 兜底词；单字单独写入 `zh:c:` 通道，查询端在总汉字数 ≥ 2 时禁止单字召回与计分，仅显式单字查询放行。
+  - 英文通道：Latin / 数字流小写化、驼峰与下划线连字符拆分、确定性词干归一；查询端对长度 ≥ 2 的英文词支持前缀匹配，精确 / 词干 / 前缀权重为 `1.0 / 0.85 / 0.65`，同词多变体按 DisMax 取最高分。
+  - `createBm25Index()` 内存层维护带通道前缀的 `postings` 倒排表与排序去重的 `enVocab`；英文前缀用二分查找取前 32 个高频词；`load` / `upsertDoc` / `removeDoc` / `pruneMissingFiles` 同步更新内存倒排。
+  - 磁盘 `index.json` 升级为 `version: 2`；`load` 读到旧版 `version: 1` 时静默清空并返回 `false`，触发干净重建。
+- `src/server/routes/search.js`：`/api/search/query` 接入 `lang=all|zh|en`，并解析查询内联指令 `lang:zh` / `lang:en`，响应同步返回生效的 `lang`。
+
+### 测试
+
+- 新增 `test/p0_http_access_control.test.js`（已接入 `npm test`）：无令牌拦截全部敏感 `/api/*`、令牌 TTL 过期与轮换失效、10 并发抢占同一一次性票据严格 1 次 `200` + 9 次 `403`、Cookie 属性与重复 `?token=` 的 `302` 清洗、跨站与同机跨端口 CSRF 拦截、恶意 Host 与错误端口拦截、日志脱敏核验；同时拉起 Web（`localhost`）与 Electron（`127.0.0.1`）两种监听跑同一套鉴权矩阵。
+- `test/global_search_and_palette.test.js` 新增 6 组 P0 验收用例：汉英通道隔离与内联语言指令、中文单字抗噪、英文前缀 / 驼峰 / 连字符拆分与前 32 上限、v1→v2 索引平滑迁移、HTTP 接口语言过滤、2,000 切片性能基线（单次中英混合前缀查询实测 0.86ms）。
+- `npm test` 25 套 212 项全部通过（0 失败 / 0 跳过）；`npm run verify` 9 PASS / 0 FAIL。
+- 版本号同步至 `1.15.1`：`package.json`、`package-lock.json`、`installer/FolioPrism.iss`、`llms.txt`、`README.md`。
+
 ## 1.15.0（2026-12-12）
 
 P0 三项能力落地：音视频字幕联动与系统媒体键、零依赖 ZIP 与原生 EPUB 阅读、全局 BM25 检索与 `Ctrl+K` 命令面板；同时把 6 个接近 800 行的模块拆薄，为本次功能腾出结构空间。

@@ -11,12 +11,12 @@ src/
   server/              本地 HTTP 服务（零第三方依赖，严格单向分层）
     index.js           薄总装入口：CLI 参数、HTTP 服务生命周期与总装配
     http_utils.js      JSON/纯文本响应、请求体解析、并发限流与批量异步日志
-    auth.js            本机访问令牌、HttpOnly Cookie、一次性票据、DNS 重绑定与 CSRF 防护
+    auth.js            本机访问令牌（TTL / 轮换 / 时钟注入）、HttpOnly Cookie、一次性票据、回环 Host+端口固定、same-site CSRF 防护与日志脱敏
     files.js           safeJoin 路径校验、MIME 策略、Range 传输、mtime/size 指纹头、编码探测与递归找图
     fingerprint.js     统一路径哈希、文件头尾采样哈希、mtime:size 变更指纹与工作区相对路径工具
     backup.js          备份 SHA-256 完整性摘要、JSON 结构安全边界、恢复预览与事务回滚
     zip.js             零依赖 ZIP 读取（Store / Deflate，中央目录校验、Zip Slip 与 Zip Bomb 防护）
-    rag_bm25.js        零依赖中英双语 BM25 倒排索引、增量建索引与原子落盘
+    rag_bm25.js        零依赖汉英分离双通道 BM25（Intl.Segmenter 主词 + 2-gram 兜底、英文词干 / 前缀 DisMax）、内存 postings 倒排、增量建索引与原子落盘（index v2）
     routes/            按业务域拆分的路由处理器（static.js / files.js / epub.js / search.js / translate.js / companion.js / annotations.js / vocab.js / state.js）
   translator/          服务端翻译、查词、语音与 PDF 引擎（工厂装配，严格单向分层）
     index.js           薄总装入口，对外统一导出全部 41 个接口

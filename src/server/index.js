@@ -108,7 +108,7 @@ let ACTUAL_PORT = PORT;
 /* ------------------------------------------------------------------ */
 
 const logger = createLogger(LOG_FILE);
-const auth = createAuth(INITIAL_TOKEN);
+const auth = createAuth(INITIAL_TOKEN, { getPort: () => ACTUAL_PORT });
 
 const handleStatic = createStaticRoutes({
   publicDir: PUBLIC_DIR,

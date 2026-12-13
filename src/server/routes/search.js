@@ -10,7 +10,7 @@ const path = require('node:path');
 const { sendJson, readJsonBody } = require('../http_utils');
 const { readTextSmart } = require('../files');
 const { openZipArchive, normalizeZipEntryPath, resolveZipRelativePath } = require('../zip');
-const { createBm25Index, docIdOf } = require('../rag_bm25');
+const { createBm25Index, docIdOf, parseQueryLanguage } = require('../rag_bm25');
 
 const INDEXABLE_TEXT_EXT = new Set(['md', 'markdown', 'txt', 'html', 'htm', 'srt', 'vtt']);
 const SKIP_DIRS = new Set(['node_modules', '.git', '.hg', '.svn', 'dist', 'build', '.venv', '__pycache__']);
@@ -257,9 +257,11 @@ function createSearchRoutes({ appDir }) {
       const q = (parsed.searchParams.get('q') || '').trim();
       const limit = parseInt(parsed.searchParams.get('limit') || '20', 10);
       const sourceType = parsed.searchParams.get('type') || '';
+      const rawLang = parsed.searchParams.get('lang') || '';
+      const { cleanQuery, lang } = parseQueryLanguage(q, rawLang);
       const s = idx.stats();
-      const results = q ? idx.search(q, { limit, sourceType }) : [];
-      sendJson(res, 200, { query: q, results, totalDocs: s.totalDocs, totalChunks: s.totalChunks });
+      const results = cleanQuery ? idx.search(cleanQuery, { limit, sourceType, lang }) : [];
+      sendJson(res, 200, { query: q, lang, results, totalDocs: s.totalDocs, totalChunks: s.totalChunks });
       return true;
     }
 
