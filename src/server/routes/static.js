@@ -7,7 +7,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { sendJson, readJsonBody } = require('../http_utils');
-const { ACCESS_COOKIE, CSP, TICKET_TTL, getCookie, sendUnauthorized } = require('../auth');
+const { CSP, TICKET_TTL, sendUnauthorized } = require('../auth');
 const { INLINE_RAW_EXT, safeJoin, sendFile } = require('../files');
 
 function createStaticRoutes({
@@ -30,10 +30,10 @@ function createStaticRoutes({
       }
 
       const cookie = auth.buildAuthCookie(req);
-      // 首次加载的 URL 带 ?token=…：先写 Cookie，再 302 到不带令牌的地址，
-      // 否则令牌会长期留在地址栏和浏览器历史里。
+      // 只要 URL 携带合法 ?token=…，无论是否已有 Cookie 都先写 Cookie 并 302 清洗地址栏，
+      // 避免令牌残留在地址栏与浏览器历史记录里。
       const q = parsed.searchParams.get('token');
-      if (q && auth.tokenMatches(q) && getCookie(req, ACCESS_COOKIE) !== auth.getToken()) {
+      if (q && auth.tokenMatches(q)) {
         res.writeHead(302, { Location: '/', 'Set-Cookie': cookie, 'Cache-Control': 'no-store' });
         res.end();
         return true;

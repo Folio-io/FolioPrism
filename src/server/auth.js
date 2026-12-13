@@ -9,6 +9,8 @@ const { sendJson, sendPlain } = require('./http_utils');
 
 const ACCESS_COOKIE = 'mr_token';
 const TICKET_TTL = 60 * 1000;
+const LOOPBACK_HOST_RE = /^(127\.0\.0\.1|localhost|\[::1\])$/i;
+const LOCAL_HOST_HEADER_RE = /^(127\.0\.0\.1|localhost|\[::1\])(?::([1-9]\d{0,4}))?$/;
 
 const CSP =
   "default-src 'self'; " +
@@ -36,30 +38,89 @@ function getCookie(req, name) {
   return '';
 }
 
-/**
- * 只接受本机回环 Host，并拒绝明显的跨站请求。
- *
- * 服务虽然只监听 127.0.0.1，但 DNS rebinding 可以让任意网站用 attacker.com
- * 指向本机端口；带 Origin 的跨站 fetch 也能直接调用这些文件 API。
- */
-function isLocalHostHeader(req) {
-  const host = String((req && req.headers && req.headers.host) || '').toLowerCase();
-  return /^(127\.0\.0\.1|localhost|\[::1\])(:\d+)?$/.test(host);
+function parsePortNumber(value) {
+  if (value === undefined || value === null || value === '') return null;
+  if (typeof value === 'number') {
+    return Number.isInteger(value) && value >= 1 && value <= 65535 ? value : null;
+  }
+  const s = String(value).trim();
+  if (!/^[1-9]\d{0,4}$/.test(s)) return null;
+  const n = Number(s);
+  return Number.isInteger(n) && n >= 1 && n <= 65535 ? n : null;
 }
 
-function isCrossSiteRequest(req) {
-  const headers = (req && req.headers) || {};
-  const site = String(headers['sec-fetch-site'] || '').toLowerCase();
-  if (site === 'cross-site') return true;
+function isEncryptedRequest(req) {
+  return Boolean(
+    req &&
+    ((req.socket && req.socket.encrypted) || (req.connection && req.connection.encrypted))
+  );
+}
 
-  const origin = String(headers.origin || '');
-  if (!origin) return false;
-  try {
-    const u = new URL(origin);
-    return !/^(127\.0\.0\.1|localhost|\[::1\])$/i.test(u.hostname);
-  } catch (_) {
-    return true;
+/**
+ * 只接受本机回环 Host（端口范围 1..65535），当传入 expectedPort 时要求与实际监听端口精确一致。
+ *
+ * 服务虽然只监听 127.0.0.1，但 DNS rebinding 可以让任意网站用 attacker.com
+ * 指向本机端口；带 Origin / Referer 的跨站或同机跨端口请求也能借 Cookie 发起 CSRF。
+ */
+function isLocalHostHeader(req, expectedPort) {
+  const host = String((req && req.headers && req.headers.host) || '').toLowerCase();
+  const m = LOCAL_HOST_HEADER_RE.exec(host);
+  if (!m) return false;
+
+  let headerPort = null;
+  if (m[2] !== undefined) {
+    headerPort = parsePortNumber(m[2]);
+    if (!headerPort) return false;
   }
+
+  if (expectedPort !== undefined && expectedPort !== null) {
+    const exp = parsePortNumber(expectedPort);
+    if (!exp) return false;
+    const effectivePort = headerPort !== null ? headerPort : (isEncryptedRequest(req) ? 443 : 80);
+    if (effectivePort !== exp) return false;
+  }
+
+  return true;
+}
+
+function isAllowedLocalUrl(rawUrl, expectedPort) {
+  try {
+    const u = new URL(String(rawUrl || ''));
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') return false;
+    if (u.username || u.password) return false;
+    if (!LOOPBACK_HOST_RE.test(u.hostname)) return false;
+
+    const port = u.port
+      ? parsePortNumber(u.port)
+      : (u.protocol === 'https:' ? 443 : 80);
+    if (!port) return false;
+
+    if (expectedPort !== undefined && expectedPort !== null) {
+      const exp = parsePortNumber(expectedPort);
+      if (!exp || port !== exp) return false;
+    }
+    return true;
+  } catch (_) {
+    return false;
+  }
+}
+
+function isCrossSiteRequest(req, expectedPort) {
+  const headers = (req && req.headers) || {};
+  const site = String(headers['sec-fetch-site'] || '').trim().toLowerCase();
+  if (site === 'cross-site' || site === 'same-site') return true;
+
+  const origin = String(headers.origin || '').trim();
+  if (origin) {
+    return !isAllowedLocalUrl(origin, expectedPort);
+  }
+
+  const referer = String(headers.referer || '').trim();
+  if (referer) {
+    return !isAllowedLocalUrl(referer, expectedPort);
+  }
+
+  return false;
 }
 
 function sendUnauthorized(res) {
@@ -74,17 +135,29 @@ function sendUnauthorized(res) {
 
 /**
  * 日志脱敏：
- *   token —— 访问凭据不能落盘
+ *   token / ticket —— 访问凭据与一次性票据不能落盘
  *   text/word —— 朗读原文和查词内容也算阅读隐私
  */
 function redactUrl(u) {
   return String(u || '')
-    .replace(/([?&]token=)[^&]*/g, '$1***')
-    .replace(/([?&](?:text|word)=)[^&]*/g, '$1***');
+    .replace(/([?&](?:token|ticket)=)[^&#]*/gi, '$1***')
+    .replace(/([?&](?:text|word)=)[^&#]*/gi, '$1***');
 }
 
-function createAuth(initialToken) {
-  let accessToken = initialToken || crypto.randomBytes(16).toString('hex');
+function generateToken() {
+  return crypto.randomBytes(16).toString('hex');
+}
+
+function createAuth(initialToken, options) {
+  const opts = options && typeof options === 'object' ? options : {};
+  const getPort = typeof opts.getPort === 'function' ? opts.getPort : null;
+  const nowFn = typeof opts.now === 'function' ? opts.now : () => Date.now();
+  const parsedTtl = Number(opts.tokenTtlMs);
+  const tokenTtlMs = Number.isFinite(parsedTtl) && parsedTtl > 0 ? parsedTtl : 0;
+
+  const init = typeof initialToken === 'string' ? initialToken.trim() : '';
+  let accessToken = init || generateToken();
+  let tokenIssuedAt = nowFn();
 
   /**
    * 一次性打开票据：
@@ -98,57 +171,100 @@ function createAuth(initialToken) {
     return accessToken;
   }
 
+  function isTokenExpired() {
+    if (!accessToken) return true;
+    if (tokenTtlMs <= 0) return false;
+    return nowFn() - tokenIssuedAt >= tokenTtlMs;
+  }
+
   function setToken(t) {
-    accessToken = String(t || '');
+    if (typeof t !== 'string' || !t.trim()) {
+      throw new Error('access token must be a non-empty string');
+    }
+    accessToken = t.trim();
+    tokenIssuedAt = nowFn();
+    return accessToken;
+  }
+
+  function rotateToken(nextToken) {
+    if (nextToken !== undefined) {
+      return setToken(nextToken);
+    }
+    let next = generateToken();
+    while (next === accessToken) next = generateToken();
+    accessToken = next;
+    tokenIssuedAt = nowFn();
+    return accessToken;
   }
 
   function tokenMatches(value) {
-    const a = Buffer.from(String(value || ''), 'utf8');
+    if (typeof value !== 'string' || !value || !accessToken || isTokenExpired()) {
+      return false;
+    }
+    const a = Buffer.from(value, 'utf8');
     const b = Buffer.from(accessToken, 'utf8');
-    return a.length === b.length && crypto.timingSafeEqual(a, b);
+    if (a.length === 0 || b.length === 0 || a.length !== b.length) return false;
+    return crypto.timingSafeEqual(a, b);
   }
 
   /** 令牌可以放 query（首次加载 / 自动化）、请求头或 Cookie（页面子资源） */
   function isAuthorized(req, parsed) {
+    if (isTokenExpired()) return false;
     const q = parsed && parsed.searchParams ? parsed.searchParams.get('token') : null;
     if (q && tokenMatches(q)) return true;
-    if (tokenMatches(req && req.headers && req.headers['x-reader-token'])) return true;
+    const hdr = req && req.headers ? req.headers['x-reader-token'] : '';
+    if (typeof hdr === 'string' && tokenMatches(hdr)) return true;
     return tokenMatches(getCookie(req, ACCESS_COOKIE));
   }
 
   function buildAuthCookie(req) {
-    const isEncrypted = Boolean(
-      req &&
-      ((req.socket && req.socket.encrypted) || (req.connection && req.connection.encrypted))
+    return (
+      ACCESS_COOKIE +
+      '=' +
+      accessToken +
+      '; Path=/; HttpOnly; SameSite=Strict' +
+      (isEncryptedRequest(req) ? '; Secure' : '')
     );
-    return ACCESS_COOKIE + '=' + accessToken + '; Path=/; HttpOnly; SameSite=Strict' + (isEncrypted ? '; Secure' : '');
   }
 
   function createTicket(filePath) {
     const t = crypto.randomBytes(24).toString('hex');
-    const now = Date.now();
+    const now = nowFn();
     tickets.set(t, { path: filePath, exp: now + TICKET_TTL });
     if (tickets.size > 100) {
       for (const [k, v] of tickets) {
-        if (v.exp < now) tickets.delete(k);
+        if (v.exp <= now) tickets.delete(k);
       }
     }
     return t;
   }
 
   function consumeTicket(t) {
+    if (typeof t !== 'string' || !t) return '';
     const rec = tickets.get(t);
     tickets.delete(t);
-    if (!rec || rec.exp < Date.now()) return '';
+    if (!rec || rec.exp <= nowFn()) return '';
     return rec.path;
+  }
+
+  function resolveExpectedPort(req) {
+    if (getPort) {
+      const p = getPort();
+      if (p !== undefined && p !== null) return p;
+    }
+    if (req && req.socket && Number.isInteger(req.socket.localPort) && req.socket.localPort > 0) {
+      return req.socket.localPort;
+    }
+    return undefined;
   }
 
   /**
    * 统一入口鉴权校验：返回 true 表示放行，false 表示已写入 403/401 响应。
    */
   function checkRequestAccess(req, res, parsed, pathname) {
-    // 防 DNS rebinding / 跨站请求：Host 必须是本机回环，跨站 Origin 直接拒绝
-    if (!isLocalHostHeader(req) || isCrossSiteRequest(req)) {
+    const expectedPort = resolveExpectedPort(req);
+    // 防 DNS rebinding / 跨站及同机跨端口 CSRF：Host 须匹配本机回环与实际监听端口，跨站/跨端口 Origin/Referer 直接拒绝
+    if (!isLocalHostHeader(req, expectedPort) || isCrossSiteRequest(req, expectedPort)) {
       sendJson(res, 403, { error: 'forbidden host or origin' });
       return false;
     }
@@ -178,6 +294,8 @@ function createAuth(initialToken) {
     TICKET_TTL,
     getToken,
     setToken,
+    rotateToken,
+    isTokenExpired,
     tokenMatches,
     isAuthorized,
     buildAuthCookie,

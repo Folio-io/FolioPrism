@@ -6,7 +6,7 @@
 **本地优先的多媒体文档阅读与双语伴读工作台。**
 
 ![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11-0078D4?style=flat-square)
-![Version](https://img.shields.io/badge/Version-1.15.0-blue?style=flat-square)
+![Version](https://img.shields.io/badge/Version-1.15.1-blue?style=flat-square)
 ![Electron](https://img.shields.io/badge/Electron-44%2B-47848F?style=flat-square)
 ![Node.js](https://img.shields.io/badge/Node.js-20%2B%20(22%20LTS)-339933?style=flat-square)
 ![Architecture](https://img.shields.io/badge/Server-Zero--Dependency%20HTTP-orange?style=flat-square)
@@ -38,7 +38,7 @@
   - **Office & Data**: `.docx` rendering (`mammoth`); multi-sheet `.xlsx` / `.xls` / `.csv` tables (`SheetJS`), including WPS embedded cell images (`=DISPIMG(...)`) and standard Excel floating images anchored to their cells; and sanitized `.html` / `.htm`. (`.pptx` is recognized for download/external launch rather than inline preview.)
   - **Code, Configs & Special Files**: 45+ programming and config formats, plus dotfiles (`.gitignore`, `.env`, `.env.*`, `.editorconfig`, `.npmrc`, etc.) and extensionless project files (`Makefile`, `Dockerfile`, `LICENSE`, `README`, `CHANGELOG`), with automatic encoding detection (`UTF-8`, `UTF-8 BOM`, `UTF-16 LE/BE`, `GBK`, `Latin1`, up to 32 MB) and a unified format registry (`src/shared/formats.js`) shared between the native file dialog, HTTP server, and renderer.
   - **EPUB**: native e-book reading with a zero-dependency ZIP reader (`src/server/zip.js`, hardened against Zip Slip and Zip Bomb). OPF/NCX parsing gives you the book's table of contents and chapter order; chapters render through the same `.prose` pipeline as Markdown, so bilingual translation, hover lookup, annotations and TTS all work inside an EPUB. Parsed books are cached by `mtime:size`, and internal images, styles and links are rewritten per chapter with scripts stripped.
-  - **Global Search (`Ctrl+K`)**: a zero-dependency bilingual BM25 index over Markdown, text, HTML, SRT/VTT, EPUB bodies, annotations and your vocabulary list. Indexing is strictly opt-in — nothing is scanned until you pick a directory and run an index build — and results are served incrementally, skipping unchanged files and pruning deleted ones. Type `>` in the palette to switch to command mode.
+  - **Global Search (`Ctrl+K`)**: a zero-dependency BM25 index over Markdown, text, HTML, SRT/VTT, EPUB bodies, annotations and your vocabulary list, with separate Chinese and English channels. Chinese is segmented with `Intl.Segmenter` (plus weighted 2-gram fallback and single-character suppression); English gets camelCase/hyphen splitting, deterministic stemming and prefix matching, with DisMax scoring across exact/stem/prefix variants. A query can be scoped with `lang=zh|en` or the inline `lang:zh` / `lang:en` directive. Indexing is strictly opt-in — nothing is scanned until you pick a directory and run an index build — and results are served incrementally, skipping unchanged files and pruning deleted ones. Type `>` in the palette to switch to command mode.
 
 <p align="center"><img src="assets/multi-format.png" alt="Markdown, DOCX, CSV and code rendered in FolioPrism" width="920"></p>
 <p align="center"><img src="assets/pdf-bilingual.png" alt="Bilingual PDF comparison: original and translated page" width="920"></p>
@@ -163,7 +163,7 @@ src/
   server/fingerprint.js  Path hashing, file sample hashes and mtime:size change fingerprints
   server/backup.js  Backup integrity digests, JSON safety limits, restore preview and rollback
   server/zip.js     Zero-dependency ZIP reader with Zip Slip / Zip Bomb guards (EPUB, archives)
-  server/rag_bm25.js  Zero-dependency bilingual BM25 inverted index with atomic persistence
+  server/rag_bm25.js  Zero-dependency dual-channel (zh/en) BM25 inverted index with atomic persistence
   translator/index.js  Text/PDF translation, hover dictionary, Edge TTS, cache pruning, uv installer
   shared/formats.js Shared UMD format registry (extensions, dotfiles, extensionless names, dialog filters)
   shared/pdf_layout.js  UMD PDF page-layout reconstruction for the flow reader (PDF.js text items → ordered blocks)
@@ -207,7 +207,7 @@ Logs are written asynchronously with 5 MB rotation to `runtime.log` (source mode
 
 Although the server only listens on `127.0.0.1`, localhost is still exposed to other local processes and cross-site browser attacks. FolioPrism enforces defense-in-depth:
 - **Token + Cookie Auth**: All endpoints (except `/api/health`) require a 128-bit random token checked with `crypto.timingSafeEqual`. Initial URL tokens are stripped via `302` redirect into an `HttpOnly; SameSite=Strict` cookie; external browser previews use 60-second single-use bound tickets (`/api/ticket`).
-- **Anti-DNS Rebinding & CSRF**: Rejects non-loopback `Host` headers, cross-site `Sec-Fetch-Site`, and external `Origin` headers.
+- **Anti-DNS Rebinding & CSRF**: Rejects non-loopback `Host` headers and pins the port to the actual listener; blocks both `cross-site` and `same-site` `Sec-Fetch-Site`, and requires any `Origin` (or, when absent, `Referer`) to be an `http:`/`https:` loopback origin on the exact listening port — closing the same-machine cross-port CSRF gap. `?token=` URLs are always `302`-cleaned into an `HttpOnly` cookie, even when one already exists.
 - **Strict CSP & Sanitization**: Zero external CDN scripts (`script-src 'self'`). Markdown, HTML, and DOCX outputs are sanitized via `DOMPurify` (with a built-in fallback whitelist stripping `id`, inline `style`, and dangerous URI schemes); XLSX tables are built purely via `textContent`.
 - **Path & File Boundary**: `/api/raw` restricts inline rendering to safe media/PDF/Office types and forces `Content-Disposition: attachment` with `sandbox` CSP on active content (e.g., HTML/SVG/JS); `/api/asset` restricts extensions to media types and verifies symlinks via `fs.promises.realpath`.
 - **Credential Isolation**: API keys are stored only on disk and never returned by `/api/translate/config` (only `hasKey: boolean` is exposed).
@@ -243,7 +243,7 @@ Released under the [MIT License](LICENSE). You are free to use, modify, distribu
   - **Office 与网页**：支持 `.docx` 解析（`mammoth`）、多工作表 `.xlsx` / `.xls` / `.csv` 表格预览（`SheetJS`，含 WPS 嵌入式单元格图片 `=DISPIMG(...)` 与标准 Excel 浮动锚点图片）以及消毒后的 `.html` / `.htm`。（`.pptx` 识别后提供下载与路径复制卡片，不做内联渲染。）
   - **代码、配置与特殊文件**：通过前后端共享的统一格式注册表（`src/shared/formats.js`）支持 45+ 种编程语言与配置文件、常见点文件（`.gitignore`、`.env`、`.env.*`、`.editorconfig`、`.npmrc` 等）以及无扩展名工程文件（`Makefile`、`Dockerfile`、`LICENSE`、`README`、`CHANGELOG`），单文件上限 32 MB，自动识别 `UTF-8`、`UTF-8 BOM`、`UTF-16 LE/BE`、`GBK`、`Latin1` 编码，彻底对齐原生文件选择框筛选器与渲染器。
   - **EPUB**：原生电子书阅读，零依赖 ZIP 读取器（`src/server/zip.js`，拦截 Zip Slip 与 Zip Bomb）；解析 OPF / NCX 得到目录与章节顺序，章节走与 Markdown 相同的 `.prose` 渲染管线，因此双语翻译、悬停查词、批注与朗读在 EPUB 里同样可用。解析结果按 `mtime:size` 缓存，章内图片、样式与链接逐章重写并剥离脚本。
-  - **全局检索（`Ctrl+K`）**：零依赖中英双语 BM25 索引，覆盖 Markdown、纯文本、HTML、SRT/VTT、EPUB 正文、批注与生词本。索引严格 Opt-In——未主动选择目录并建立索引前不会扫描任何文件；查询按文件增量跳过未变化内容并清理已删除文件。在面板中输入 `>` 可切换到命令模式。
+  - **全局检索（`Ctrl+K`）**：零依赖汉英分离双通道 BM25 索引，覆盖 Markdown、纯文本、HTML、SRT/VTT、EPUB 正文、批注与生词本。中文通道用 `Intl.Segmenter` 分词，辅以加权 2-gram 兜底并收敛单字噪声；英文通道支持驼峰 / 连字符拆分、确定性词干与前缀匹配，精确 / 词干 / 前缀按 DisMax 取最高分。查询可用 `lang=zh|en` 或内联 `lang:zh` / `lang:en` 限定通道。索引严格 Opt-In——未主动选择目录并建立索引前不会扫描任何文件；查询按文件增量跳过未变化内容并清理已删除文件。在面板中输入 `>` 可切换到命令模式。
 
 <p align="center"><img src="assets/multi-format.png" alt="FolioPrism 中阅读 Markdown、DOCX、CSV 与代码" width="920"></p>
 <p align="center"><img src="assets/pdf-bilingual.png" alt="双语 PDF 对照：原文页与译文页" width="920"></p>
@@ -368,7 +368,7 @@ src/
   server/fingerprint.js  路径哈希、文件头尾采样哈希与 mtime:size 变更指纹
   server/backup.js  备份完整性摘要、结构安全边界、恢复预览与事务回滚
   server/zip.js     零依赖 ZIP 读取器，含 Zip Slip / Zip Bomb 防护（EPUB 与压缩包）
-  server/rag_bm25.js  零依赖中英双语 BM25 倒排索引与原子落盘
+  server/rag_bm25.js  零依赖汉英分离双通道 BM25 倒排索引（内存 postings + 原子落盘）
   translator/index.js  文本/PDF 翻译、悬停查词、Edge TTS 合成、缓存清理、uv 一键安装
   shared/formats.js 前后端共享的统一格式注册表（UMD）
   shared/pdf_layout.js  流式阅读的 PDF 版面重建（PDF.js 文本项 → 按阅读顺序的段落块）
@@ -412,7 +412,7 @@ build/              应用图标（icon.ico）
 
 服务虽然只监听 `127.0.0.1`，但「本机」不等于「本应用」，因此针对本地越权与浏览器跨站攻击做了纵深防护：
 - **令牌与 Cookie 鉴权**：除 `/api/health` 外，所有接口均校验 128 位随机令牌（`crypto.timingSafeEqual`）；首次 URL 令牌通过 `302` 写入 `HttpOnly; SameSite=Strict` Cookie 后抹除；外部浏览器打开文件使用 60 秒单次有效票据（`/api/ticket`）。
-- **防 DNS Rebinding 与 CSRF**：严格校验回环 `Host`、拒绝跨站 `Sec-Fetch-Site` 与非本机 `Origin`。
+- **防 DNS Rebinding 与 CSRF**：严格校验回环 `Host` 并把端口固定为真实监听端口；同时拦截 `cross-site` 与 `same-site` 的 `Sec-Fetch-Site`，`Origin`（缺失时回退 `Referer`）必须是精确监听端口上的 `http:` / `https:` 回环来源，堵住同机跨端口 CSRF；带 `?token=` 的地址一律 `302` 清洗进 `HttpOnly` Cookie，即使已存在 Cookie 也不例外。
 - **严格 CSP 与内容消毒**：零外部 CDN 脚本（`script-src 'self'`）；Markdown / HTML / DOCX 经 `DOMPurify` 消毒（内置白名单兜底，剥离 `id`、内联 `style` 及危险 URI 协议）；XLSX 表格纯以 `textContent` 构建。
 - **文件与路径边界**：`/api/raw` 仅对图片、音视频、PDF 和 Office 放行内联，其余类型强制附件下载并附加 `sandbox` CSP；`/api/asset` 限制仅允许媒体扩展名并通过 `realpath` 校验防符号链接越界。
 - **凭据隔离**：API Key 仅保存在本地磁盘，接口仅回传 `hasKey` 状态而不回传明文。
