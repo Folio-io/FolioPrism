@@ -2,99 +2,91 @@
 
 /**
  * 跨文档全局检索路由：POST /api/search/index、GET /api/search/query
- * 严格 Opt-In：仅索引用户显式指定的工作区目录 + 本地批注与生词本，绝不后台扫描全盘。
+ * 直连共享 SQLite WAL + FTS5（零 56MB index.json，毫秒启动），严格 Opt-In 工作区索引 + 批注/生词实时同步。
  */
 
 const fs = require('node:fs');
 const path = require('node:path');
-const { sendJson, readJsonBody } = require('../http_utils');
+const { sendJson, readJsonOr400, mapLimit } = require('../http_utils');
 const { readTextSmart } = require('../files');
-const { openZipArchive, normalizeZipEntryPath, resolveZipRelativePath } = require('../zip');
+const { openZipArchive, parseEpubPackage, decodeXmlEntities } = require('../zip');
 const { createBm25Index, docIdOf, parseQueryLanguage } = require('../rag_bm25');
+const { openAppDb, attachServerClose } = require('../db');
 
-const INDEXABLE_TEXT_EXT = new Set(['md', 'markdown', 'txt', 'html', 'htm', 'srt', 'vtt']);
+const INDEXABLE_EXT = new Set([
+  'md', 'markdown', 'txt', 'html', 'htm', 'srt', 'vtt', 'epub',
+  'js', 'ts', 'py', 'go', 'rs', 'java', 'c', 'cpp', 'h', 'css', 'json', 'yaml', 'yml', 'toml', 'sh', 'sql',
+]);
 const SKIP_DIRS = new Set(['node_modules', '.git', '.hg', '.svn', 'dist', 'build', '.venv', '__pycache__']);
 const MAX_FILE_BYTES = 2 * 1024 * 1024;
 const MAX_WALK_FILES = 600;
+const WATCH_DEBOUNCE_MS = 350;
 
 function stripHtmlTags(raw) {
-  return String(raw || '')
-    .replace(/<script[\s\S]*?<\/script>/gi, ' ')
-    .replace(/<style[\s\S]*?<\/style>/gi, ' ')
-    .replace(/<[^>]+>/g, ' ')
-    .replace(/\s+/g, ' ')
+  return decodeXmlEntities(
+    String(raw || '')
+      .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+      .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+      .replace(/<\/(?:p|div|h[1-6]|li|tr|blockquote|section|article)\b[^>]*>|<br\s*\/?>/gi, '\n\n')
+      .replace(/<[^>]+>/g, ' ')
+  )
+    .replace(/[ \t\f\v]+/g, ' ')
+    .replace(/ *\n */g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
     .trim();
 }
 
 function splitParagraphChunks(text, baseLocator = {}) {
-  const paras = String(text || '').replace(/\r\n?/g, '\n').split(/\n{2,}/);
   const chunks = [];
   let buf = '';
-  for (const p of paras) {
-    const clean = p.trim();
+  const flush = () => {
+    if (buf) { chunks.push({ text: buf, locator: Object.assign({ chunkIndex: chunks.length }, baseLocator) }); buf = ''; }
+  };
+  for (const para of String(text || '').replace(/\r\n?/g, '\n').split(/\n{2,}/)) {
+    const clean = para.trim();
     if (!clean) continue;
-    if (buf.length + clean.length > 600 && buf) {
-      chunks.push({ text: buf, locator: Object.assign({ chunkIndex: chunks.length }, baseLocator) });
-      buf = clean;
-    } else {
-      buf = buf ? buf + '\n' + clean : clean;
+    for (let off = 0; off < clean.length; off += 600) {
+      const part = clean.slice(off, off + 600).trim();
+      if (!part) continue;
+      if (buf && buf.length + part.length > 600) flush();
+      buf = buf ? buf + '\n' + part : part;
     }
   }
-  if (buf) chunks.push({ text: buf, locator: Object.assign({ chunkIndex: chunks.length }, baseLocator) });
+  flush();
   return chunks;
 }
 
 function extractEpubChunks(filePath) {
   const zip = openZipArchive(filePath, 64 * 1024 * 1024);
-  const cXml = zip.readEntryText('META-INF/container.xml', 256 * 1024) || '';
-  const rm = cXml.match(/<rootfile\b[^>]*full-path\s*=\s*(?:"([^"]+)"|'([^']+)')/i);
-  const opfPath = normalizeZipEntryPath((rm && (rm[1] || rm[2])) || '');
-  if (!opfPath) return [];
-  const opf = zip.readEntryText(opfPath, 2 * 1024 * 1024) || '';
-  const manifest = new Map();
-  const itemRe = /<item\b([^>]*)\/?>/gi;
-  let m;
-  while ((m = itemRe.exec(opf)) !== null) {
-    const idm = m[1].match(/\bid\s*=\s*(?:"([^"]+)"|'([^']+)')/i);
-    const hm = m[1].match(/\bhref\s*=\s*(?:"([^"]+)"|'([^']+)')/i);
-    if (idm && hm) {
-      const resolved = resolveZipRelativePath(opfPath, hm[1] || hm[2]);
-      if (resolved) manifest.set(idm[1] || idm[2], resolved);
-    }
-  }
+  const pkg = parseEpubPackage(zip);
   const chunks = [];
-  const spineRe = /<itemref\b[^>]*idref\s*=\s*(?:"([^"]+)"|'([^']+)')/gi;
-  let chIdx = 0;
-  let sm;
-  while ((sm = spineRe.exec(opf)) !== null) {
-    const href = manifest.get(sm[1] || sm[2]);
-    if (!href) continue;
+  pkg.spine.forEach((href, chapterIndex) => {
     const raw = zip.readEntryText(href, 1024 * 1024);
     if (raw) {
       const plain = stripHtmlTags(raw);
-      if (plain) chunks.push(...splitParagraphChunks(plain, { mode: 'epub', chapterIndex: chIdx }));
+      if (plain) chunks.push(...splitParagraphChunks(plain, { mode: 'epub', chapterIndex }));
     }
-    chIdx++;
-  }
+  });
   return chunks;
 }
 
-function collectWorkspaceFiles(rootDir) {
+const sourceTypeOf = (ext) => (ext === 'epub' ? 'epub' : (ext === 'srt' || ext === 'vtt' ? 'subtitle' : 'document'));
+
+async function collectWorkspaceFiles(rootDir) {
   const out = [];
   const stack = [path.resolve(rootDir)];
   while (stack.length && out.length < MAX_WALK_FILES) {
     const cur = stack.pop();
     let ents = [];
-    try { ents = fs.readdirSync(cur, { withFileTypes: true }); } catch (_) { continue; }
+    try { ents = await fs.promises.readdir(cur, { withFileTypes: true }); } catch (_) { continue; }
     for (const ent of ents) {
       if (out.length >= MAX_WALK_FILES) break;
       if (ent.name.startsWith('.') && ent.name !== '.env') continue;
       const full = path.join(cur, ent.name);
-      if (ent.isDirectory()) {
-        if (!SKIP_DIRS.has(ent.name)) stack.push(full);
-      } else if (ent.isFile()) {
+      if (ent.isDirectory()) { if (!SKIP_DIRS.has(ent.name)) stack.push(full); }
+      else if (ent.isFile()) {
         const ext = path.extname(ent.name).slice(1).toLowerCase();
-        if (INDEXABLE_TEXT_EXT.has(ext) || ext === 'epub') out.push({ full, ext });
+        if (INDEXABLE_EXT.has(ext)) out.push({ full, ext });
       }
     }
   }
@@ -102,173 +94,160 @@ function collectWorkspaceFiles(rootDir) {
 }
 
 function createSearchRoutes({ appDir }) {
-  const indexDir = path.join(appDir, 'rag', 'lexical');
-  const idx = createBm25Index({ indexDir });
+  const appDb = openAppDb(appDir);
+  const idx = createBm25Index({ db: appDb.db });
   idx.load();
 
-  function indexAnnotationsAndVocab() {
-    let indexed = 0;
-    const annDir = path.join(appDir, 'annotations');
-    if (fs.existsSync(annDir)) {
-      let files = [];
-      try { files = fs.readdirSync(annDir); } catch (_) { files = []; }
-      for (const f of files) {
-        if (!f.endsWith('.json')) continue;
-        const full = path.join(annDir, f);
-        try {
-          const st = fs.statSync(full);
-          const fp = `${Math.trunc(st.mtimeMs)}:${st.size}`;
-          const did = docIdOf(full, 'annotation');
-          const prev = idx.getDoc(did);
-          if (prev && prev.fingerprint === fp) continue;
-          const data = JSON.parse(fs.readFileSync(full, 'utf8'));
-          const items = Array.isArray(data && data.items) ? data.items : [];
-          const chunks = items.map((it, i) => ({
-            chunkId: `${did}:${it.id || i}`,
-            text: [it.quote, it.note].filter(Boolean).join(' — '),
-            locator: { mode: 'annotation', id: it.id || '', page: it.page || null },
-          }));
-          idx.upsertDoc({
-            docId: did,
-            filePath: (data && data.filePath) || '',
-            sourceType: 'annotation',
-            title: '批注 · ' + path.basename((data && data.filePath) || f),
-            fingerprint: fp,
-            chunks,
-          });
-          indexed++;
-        } catch (_) { /* ignore malformed annotation */ }
-      }
+  const watchers = new Map(); // resolvedDir -> { watcher, timers }
+  const closeWatchers = () => {
+    for (const { watcher, timers } of watchers.values()) {
+      for (const t of timers.values()) clearTimeout(t);
+      timers.clear();
+      try { watcher.close(); } catch (_) {}
     }
+    watchers.clear();
+  };
+  const origClose = appDb.close;
+  appDb.close = () => { closeWatchers(); origClose(); };
 
-    const vocabFile = path.join(appDir, 'vocab.json');
-    if (fs.existsSync(vocabFile)) {
-      try {
-        const st = fs.statSync(vocabFile);
-        const fp = `${Math.trunc(st.mtimeMs)}:${st.size}`;
-        const did = docIdOf(vocabFile, 'vocab');
-        const prev = idx.getDoc(did);
-        if (!prev || prev.fingerprint !== fp) {
-          const data = JSON.parse(fs.readFileSync(vocabFile, 'utf8'));
-          const items = Array.isArray(data && data.items) ? data.items : (Array.isArray(data) ? data : []);
-          const chunks = items.map((it, i) => ({
-            chunkId: `${did}:${i}`,
-            text: [it.word, it.meaning, it.context].filter(Boolean).join(' · '),
-            locator: { mode: 'vocab', word: it.word || '', sourcePath: it.sourcePath || '' },
-          }));
-          idx.upsertDoc({
-            docId: did,
-            filePath: '',
-            sourceType: 'vocab',
-            title: '生词本',
-            fingerprint: fp,
-            chunks,
-          });
-          indexed++;
-        }
-      } catch (_) { /* ignore malformed vocab */ }
+  function syncAnnotationDoc(pathHash, filePath, items, updatedAt, force = false) {
+    const did = docIdOf(pathHash, 'annotation');
+    const list = Array.isArray(items) ? items : [];
+    if (!list.length) return idx.removeDoc(did) ? 1 : 0;
+    const fp = `${updatedAt || 0}:${list.length}`;
+    if (!force && idx.getDoc(did)?.fingerprint === fp) return 0;
+    const chunks = list.map((it, i) => ({
+      chunkId: `${did}:${it.id || i}`,
+      text: [it.quote, it.note, it.translation].filter(Boolean).join(' — '),
+      locator: { mode: 'annotation', id: it.id || '', page: (it.anchor && it.anchor.page) || it.page || null },
+    }));
+    idx.upsertDoc({ docId: did, filePath: filePath || '', sourceType: 'annotation', title: '批注 · ' + (path.basename(filePath || '') || pathHash.slice(0, 8)), fingerprint: fp, chunks });
+    return 1;
+  }
+
+  function syncVocabDoc(items, updatedAt, force = false) {
+    const did = docIdOf('vocab', 'vocab');
+    const list = Array.isArray(items) ? items : [];
+    if (!list.length) return idx.removeDoc(did) ? 1 : 0;
+    const fp = `${updatedAt || 0}:${list.length}`;
+    if (!force && idx.getDoc(did)?.fingerprint === fp) return 0;
+    const chunks = list.map((it, i) => ({
+      chunkId: `${did}:${it.normalizedWord || it.word || i}`,
+      text: [it.word, Array.isArray(it.meanings) ? it.meanings.join('；') : (it.meaning || ''), it.context].filter(Boolean).join(' · '),
+      locator: { mode: 'vocab', word: it.word || '', sourcePath: it.sourceFile || it.sourcePath || '' },
+    }));
+    idx.upsertDoc({ docId: did, filePath: '', sourceType: 'vocab', title: '生词本', fingerprint: fp, chunks });
+    return 1;
+  }
+
+  function indexAnnotationsAndVocab(force = false) {
+    let indexed = 0;
+    for (const r of appDb.stmts.allAnno.all()) {
+      try { indexed += syncAnnotationDoc(r.path_hash, r.file_path, JSON.parse(r.items_json || '[]'), r.updated_at, force); } catch (_) {}
     }
+    const vocabItems = [];
+    let vocabUpd = appDb.getMetaInt('vocab_updated_at', 0);
+    for (const r of appDb.stmts.allVocab.all()) {
+      try { const it = JSON.parse(r.data_json); if (it && typeof it === 'object') vocabItems.push(it); } catch (_) {}
+      if (r.updated_at > vocabUpd) vocabUpd = r.updated_at;
+    }
+    indexed += syncVocabDoc(vocabItems, vocabUpd, force);
     return indexed;
   }
 
+  appDb.onSearchSync = (ev) => {
+    if (!ev || appDb.closed) return;
+    if (ev.type === 'annotation') syncAnnotationDoc(ev.pathHash, ev.filePath, ev.items, Date.now(), true);
+    else if (ev.type === 'vocab') syncVocabDoc(ev.items, Date.now(), true);
+    else if (ev.type === 'reload') indexAnnotationsAndVocab(true);
+  };
+
+  async function indexSingleFile(full, ext) {
+    const fst = await fs.promises.stat(full).catch(() => null);
+    if (!fst || !fst.isFile() || fst.size > MAX_FILE_BYTES) return 'skip';
+    const fp = `${Math.trunc(fst.mtimeMs)}:${fst.size}`;
+    const sourceType = sourceTypeOf(ext);
+    const did = docIdOf(full, sourceType);
+    if (idx.getDoc(did)?.fingerprint === fp) return 'unchanged';
+    let chunks = [];
+    if (ext === 'epub') chunks = extractEpubChunks(full);
+    else {
+      const { text } = await readTextSmart(full);
+      chunks = splitParagraphChunks(ext === 'html' || ext === 'htm' ? stripHtmlTags(text) : text, { mode: sourceType });
+    }
+    idx.upsertDoc({ docId: did, filePath: full, sourceType, title: path.basename(full), fingerprint: fp, chunks });
+    return 'indexed';
+  }
+
+  function ensureWatcher(resolvedDir) {
+    if (watchers.has(resolvedDir) || watchers.size >= 8) return;
+    const timers = new Map();
+    try {
+      const watcher = fs.watch(resolvedDir, { recursive: true }, (_ev, rel) => {
+        if (appDb.closed || !rel) return;
+        const relStr = String(rel);
+        const segs = relStr.split(/[\\/]+/);
+        if (segs.some((s) => !s || SKIP_DIRS.has(s) || (s.startsWith('.') && s !== '.env'))) return;
+        const ext = path.extname(relStr).slice(1).toLowerCase();
+        if (!INDEXABLE_EXT.has(ext)) return;
+        const full = path.join(resolvedDir, relStr);
+        clearTimeout(timers.get(full));
+        const t = setTimeout(async () => {
+          timers.delete(full);
+          if (appDb.closed) return;
+          const exists = await fs.promises.stat(full).then((s) => s.isFile(), () => false);
+          if (exists) await indexSingleFile(full, ext).catch(() => {});
+          else idx.removeDoc(docIdOf(full, sourceTypeOf(ext)));
+        }, WATCH_DEBOUNCE_MS);
+        if (t.unref) t.unref();
+        timers.set(full, t);
+      });
+      if (watcher.unref) watcher.unref();
+      watcher.on('error', () => {});
+      watchers.set(resolvedDir, { watcher, timers });
+    } catch (_) {}
+  }
+
   return async function handleSearchRoutes(req, res, parsed, pathname) {
+    if (pathname !== '/api/search/index' && pathname !== '/api/search/query') return false;
+    attachServerClose(req, appDir);
+
     if (pathname === '/api/search/index') {
-      if (req.method !== 'POST') {
-        sendJson(res, 405, { error: 'method not allowed' });
-        return true;
-      }
-      let body = {};
-      try {
-        body = (await readJsonBody(req, 64 * 1024)) || {};
-      } catch (_) {
-        sendJson(res, 400, { error: 'invalid json' });
-        return true;
-      }
+      if (req.method !== 'POST') { sendJson(res, 405, { error: 'method not allowed' }); return true; }
+      const body = await readJsonOr400(req, res, 64 * 1024);
+      if (!body) return true;
       const dir = typeof body.dir === 'string' ? body.dir.trim() : '';
-      let indexedFiles = 0;
-      let skippedUnchanged = 0;
-      let pruned = 0;
+      let indexedFiles = 0, skippedUnchanged = 0, pruned = 0;
 
       if (dir) {
         const resolvedDir = path.resolve(dir);
-        let st;
-        try { st = fs.statSync(resolvedDir); } catch (_) { st = null; }
-        if (!st || !st.isDirectory()) {
-          sendJson(res, 400, { error: 'workspace directory not found' });
-          return true;
-        }
+        const st = await fs.promises.stat(resolvedDir).catch(() => null);
+        if (!st || !st.isDirectory()) { sendJson(res, 400, { error: 'workspace directory not found' }); return true; }
+        const existingWatch = watchers.get(resolvedDir);
+        if (existingWatch) { for (const t of existingWatch.timers.values()) clearTimeout(t); existingWatch.timers.clear(); }
         pruned = idx.pruneMissingFiles(resolvedDir);
-        const files = collectWorkspaceFiles(resolvedDir);
-        for (let i = 0; i < files.length; i++) {
-          if (i > 0 && i % 10 === 0) await new Promise((r) => setImmediate(r));
-          const { full, ext } = files[i];
-          try {
-            const fst = fs.statSync(full);
-            if (!fst.isFile() || fst.size > MAX_FILE_BYTES) continue;
-            const fp = `${Math.trunc(fst.mtimeMs)}:${fst.size}`;
-            const sourceType = ext === 'epub' ? 'epub' : (ext === 'srt' || ext === 'vtt' ? 'subtitle' : 'document');
-            const did = docIdOf(full, sourceType);
-            const prev = idx.getDoc(did);
-            if (prev && prev.fingerprint === fp) {
-              skippedUnchanged++;
-              continue;
-            }
-            let chunks = [];
-            if (ext === 'epub') {
-              chunks = extractEpubChunks(full);
-            } else {
-              const { text } = await readTextSmart(full);
-              const plain = ext === 'html' || ext === 'htm' ? stripHtmlTags(text) : text;
-              chunks = splitParagraphChunks(plain, { mode: sourceType });
-            }
-            idx.upsertDoc({
-              docId: did,
-              filePath: full,
-              sourceType,
-              title: path.basename(full),
-              fingerprint: fp,
-              chunks,
-            });
-            indexedFiles++;
-          } catch (_) { /* skip unreadable file */ }
-        }
+        const files = await collectWorkspaceFiles(resolvedDir);
+        const statuses = await mapLimit(files, 6, ({ full, ext }) => indexSingleFile(full, ext).catch(() => 'skip'));
+        for (const s of statuses) { if (s === 'indexed') indexedFiles++; else if (s === 'unchanged') skippedUnchanged++; }
+        ensureWatcher(resolvedDir);
       }
 
       const metaIndexed = indexAnnotationsAndVocab();
-      idx.save();
       const s = idx.stats();
-      sendJson(res, 200, {
-        ok: true,
-        indexedFiles,
-        metaIndexed,
-        skippedUnchanged,
-        pruned,
-        totalDocs: s.totalDocs,
-        totalChunks: s.totalChunks,
-      });
+      sendJson(res, 200, { ok: true, indexedFiles, metaIndexed, skippedUnchanged, pruned, totalDocs: s.totalDocs, totalChunks: s.totalChunks });
       return true;
     }
 
-    if (pathname === '/api/search/query') {
-      if (req.method !== 'GET') {
-        sendJson(res, 405, { error: 'method not allowed' });
-        return true;
-      }
-      const q = (parsed.searchParams.get('q') || '').trim();
-      const limit = parseInt(parsed.searchParams.get('limit') || '20', 10);
-      const sourceType = parsed.searchParams.get('type') || '';
-      const rawLang = parsed.searchParams.get('lang') || '';
-      const { cleanQuery, lang } = parseQueryLanguage(q, rawLang);
-      const s = idx.stats();
-      const results = cleanQuery ? idx.search(cleanQuery, { limit, sourceType, lang }) : [];
-      sendJson(res, 200, { query: q, lang, results, totalDocs: s.totalDocs, totalChunks: s.totalChunks });
-      return true;
-    }
-
-    return false;
+    if (req.method !== 'GET') { sendJson(res, 405, { error: 'method not allowed' }); return true; }
+    const q = (parsed.searchParams.get('q') || '').trim();
+    const limit = parseInt(parsed.searchParams.get('limit') || '20', 10);
+    const sourceType = parsed.searchParams.get('type') || '';
+    const { cleanQuery, lang } = parseQueryLanguage(q, parsed.searchParams.get('lang') || '');
+    const s = idx.stats();
+    const results = cleanQuery ? idx.search(cleanQuery, { limit, sourceType, lang }) : [];
+    sendJson(res, 200, { query: q, lang, results, totalDocs: s.totalDocs, totalChunks: s.totalChunks });
+    return true;
   };
 }
 
-module.exports = {
-  createSearchRoutes,
-};
+module.exports = { createSearchRoutes };

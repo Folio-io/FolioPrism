@@ -529,6 +529,7 @@ test('P1-3: server modules are acyclic, strictly layered, zero third-party deps,
   assert.deepStrictEqual(diskJs, [
     'auth.js',
     'backup.js',
+    'db.js',
     'files.js',
     'fingerprint.js',
     'http_utils.js',
@@ -546,7 +547,7 @@ test('P1-3: server modules are acyclic, strictly layered, zero third-party deps,
     'zip.js',
   ].sort());
 
-  const BASE_LAYER = new Set(['http_utils.js', 'auth.js', 'backup.js', 'files.js', 'fingerprint.js', 'zip.js', 'rag_bm25.js']);
+  const BASE_LAYER = new Set(['http_utils.js', 'auth.js', 'backup.js', 'db.js', 'files.js', 'fingerprint.js', 'zip.js', 'rag_bm25.js']);
   const ROUTE_LAYER = new Set(['routes/static.js', 'routes/files.js', 'routes/translate.js', 'routes/companion.js', 'routes/annotations.js', 'routes/vocab.js', 'routes/state.js', 'routes/epub.js', 'routes/search.js']);
   const edges = new Map();
 
