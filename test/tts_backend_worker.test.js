@@ -143,97 +143,161 @@ test('dictLookup rejects empty or overlong word with bad-request error naming wo
 });
 
 /* ------------------------------------------------------------------ */
-/* 2. server.js + translator.js: 持久化 worker 流式 / 缓存 / 错误 / 清理  */
+/* 2. 原生 Node Edge WSS 引擎 + Mock RFC 6455 服务端测试辅助             */
 /* ------------------------------------------------------------------ */
 
-test('server /api/tts streams progressively from persistent worker, caches atomically, handles errors and shutdown', async (t) => {
-  const realPy = path.join(
-    process.env.APPDATA || path.join(os.homedir(), 'AppData', 'Roaming'),
-    'uv', 'tools', 'edge-tts', 'Scripts', 'python.exe'
-  );
-  if (!fs.existsSync(realPy)) {
-    t.skip('uv edge-tts python.exe not installed on host');
-    return;
-  }
+function createMockEdgeWsServer(onConn) {
+  const http = require('node:http');
+  const crypto = require('node:crypto');
+  const WS_GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
+  const records = [];
+  let seq = 0;
 
+  const encodeServerFrame = (op, data, fin = true) => {
+    const buf = Buffer.isBuffer(data) ? data : Buffer.from(String(data || ''), 'utf8');
+    const len = buf.length;
+    const h = len < 126 ? 2 : len < 65536 ? 4 : 10;
+    const out = Buffer.allocUnsafe(h + len);
+    out[0] = (fin ? 0x80 : 0) | (op & 0x0f);
+    if (len < 126) out[1] = len;
+    else if (len < 65536) { out[1] = 126; out.writeUInt16BE(len, 2); }
+    else { out[1] = 127; out.writeBigUInt64BE(BigInt(len), 2); }
+    buf.copy(out, h);
+    return out;
+  };
+
+  const makeEdgeAudioFrame = (audioBuf) => {
+    const hdr = Buffer.from('X-RequestId:abc\r\nContent-Type:audio/mpeg\r\nPath:audio\r\n', 'utf8');
+    const out = Buffer.allocUnsafe(2 + hdr.length + audioBuf.length);
+    out.writeUInt16BE(hdr.length, 0);
+    hdr.copy(out, 2);
+    audioBuf.copy(out, 2 + hdr.length);
+    return out;
+  };
+
+  const srv = http.createServer((_req, res) => { res.writeHead(404); res.end(); });
+  srv.on('upgrade', (req, sock) => {
+    const key = req.headers['sec-websocket-key'] || '';
+    const accept = crypto.createHash('sha1').update(key + WS_GUID).digest('base64');
+    sock.write(
+      'HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n' +
+      `Sec-WebSocket-Accept: ${accept}\r\n\r\n`
+    );
+    const cid = ++seq;
+    const rec = {
+      cid, url: req.url, headers: req.headers, sock, closed: false, ssmls: [], pongs: [],
+      sendText: (s) => { if (!sock.destroyed) sock.write(encodeServerFrame(0x1, s, true)); },
+      sendBinary: (b) => { if (!sock.destroyed) sock.write(encodeServerFrame(0x2, b, true)); },
+      sendBinaryFragmented: (b, splitAt) => {
+        if (sock.destroyed) return;
+        sock.write(encodeServerFrame(0x2, b.subarray(0, splitAt), false));
+        sock.write(encodeServerFrame(0x0, b.subarray(splitAt), true));
+      },
+      sendAudio: (audioBuf, fragAt) => {
+        const frame = makeEdgeAudioFrame(audioBuf);
+        if (fragAt) rec.sendBinaryFragmented(frame, fragAt);
+        else rec.sendBinary(frame);
+      },
+      sendTurnEnd: () => rec.sendText('X-RequestId:abc\r\nContent-Type:application/json; charset=utf-8\r\nPath:turn.end\r\n\r\n{}'),
+      sendPing: (payload = 'hi') => { if (!sock.destroyed) sock.write(encodeServerFrame(0x9, payload, true)); },
+      close: (code) => {
+        if (sock.destroyed) return;
+        if (code) { const b = Buffer.alloc(2); b.writeUInt16BE(code, 0); try { sock.write(encodeServerFrame(0x8, b, true)); } catch (_) {} }
+        sock.destroy();
+      },
+    };
+    records.push(rec);
+    let rbuf = Buffer.alloc(0);
+    const handlers = { onSsml: null };
+    sock.on('data', (chunk) => {
+      rbuf = rbuf.length ? Buffer.concat([rbuf, chunk]) : chunk;
+      while (rbuf.length >= 2) {
+        const op = rbuf[0] & 0x0f, masked = !!(rbuf[1] & 0x80);
+        let len = rbuf[1] & 0x7f, off = 2;
+        if (len === 126) { if (rbuf.length < 4) break; len = rbuf.readUInt16BE(2); off = 4; }
+        else if (len === 127) { if (rbuf.length < 10) break; len = Number(rbuf.readBigUInt64BE(2)); off = 10; }
+        const need = off + (masked ? 4 : 0) + len;
+        if (rbuf.length < need) break;
+        const data = Buffer.from(rbuf.subarray(off + (masked ? 4 : 0), need));
+        if (masked) { const mk = rbuf.subarray(off, off + 4); for (let i = 0; i < data.length; i++) data[i] ^= mk[i & 3]; }
+        rbuf = rbuf.subarray(need);
+        if (op === 0x8) { sock.destroy(); return; }
+        if (op === 0xA) { rec.pongs.push(data.toString('utf8')); continue; }
+        if (op === 0x1) {
+          const txt = data.toString('utf8');
+          if (txt.includes('Path:ssml')) {
+            const m = /<prosody[^>]*>([\s\S]*?)<\/prosody>/.exec(txt);
+            const spoken = m ? m[1] : txt;
+            rec.ssmls.push(spoken);
+            if (handlers.onSsml) handlers.onSsml(spoken, rec, txt);
+          }
+        }
+      }
+    });
+    sock.on('close', () => { rec.closed = true; });
+    sock.on('error', () => { rec.closed = true; });
+    if (onConn) onConn(rec, handlers);
+  });
+
+  return new Promise((resolve) => {
+    srv.listen(0, '127.0.0.1', () => {
+      const port = srv.address().port;
+      resolve({
+        url: `ws://127.0.0.1:${port}/ws`,
+        records,
+        close: () => new Promise((r) => {
+          for (const rec of records) { try { rec.sock.destroy(); } catch (_) {} }
+          srv.close(() => r());
+        }),
+      });
+    });
+  });
+}
+
+/* ------------------------------------------------------------------ */
+/* 3. server.js + translator.js: 原生 Edge WSS 流式 / RAM LRU / 清理    */
+/* ------------------------------------------------------------------ */
+
+test('server /api/tts streams progressively from native Edge WSS, serves RAM LRU hits + Range 206, deduplicates, and cleans up', async () => {
   const tmpRoot = makeTempDir('fp-tts-int-');
   const fakeLocalAppData = path.join(tmpRoot, 'localapp');
   const appDir = path.join(fakeLocalAppData, 'folioprism');
-  const fakeToolsDir = path.join(tmpRoot, 'fake-tools');
-  const fakeSiteDir = path.join(tmpRoot, 'fake-site');
-  const fakeEdgePkg = path.join(fakeSiteDir, 'edge_tts');
   fs.mkdirSync(appDir, { recursive: true });
-  fs.mkdirSync(fakeToolsDir, { recursive: true });
-  fs.mkdirSync(fakeEdgePkg, { recursive: true });
 
-  // 复制真实 python.exe 到临时目录（避免修改全局环境），但其实 uv venv python.exe 需要 pyvenv.cfg；
-  // 更简单稳妥：把 sibling python.exe 放在真实 venv 的话会找到真实 edge_tts，
-  // 因此这里用 .cmd/.bat? 不行，spawn 不走 shell。我们把 fake-site 放进 PYTHONPATH，
-  // 并在 fake_edge_tts 中实现异步流式 yield（块1在 20ms，块2在 350ms），
-  // 通过在 fake-tools 创建 python.exe? 注意 Windows venv python.exe 可从标准 Python 或复制 python3.dll。
-  // 验证 PYTHONPATH 是否能覆盖真实 venv 的 edge_tts：
-  const countFile = path.join(tmpRoot, 'synth_count.txt');
-  fs.writeFileSync(
-    path.join(fakeEdgePkg, '__init__.py'),
-    [
-      'import asyncio, os, pathlib',
-      'class Communicate:',
-      '    def __init__(self, text, voice="en-US-AriaNeural", rate="+0%", connector=None):',
-      '        self.text = text',
-      '        self.voice = voice',
-      '        self.rate = rate',
-      '        self.connector = connector',
-      '    async def stream(self):',
-      '        cnt_path = pathlib.Path(' + JSON.stringify(countFile) + ')',
-      '        prev = int(cnt_path.read_text()) if cnt_path.exists() else 0',
-      '        cnt_path.write_text(str(prev + 1))',
-      '        if "__FAIL_BEFORE_AUDIO__" in self.text:',
-      '            raise RuntimeError("simulated upstream failure")',
-      '        await asyncio.sleep(0.02)',
-      '        yield {"type": "audio", "data": b"ID3\\x03\\x00\\x00\\x00\\x00\\x00\\x00" + (b"A" * 120)}',
-      '        await asyncio.sleep(0.35)',
-      '        if "__FAIL_MID_STREAM__" in self.text:',
-      '            raise RuntimeError("simulated mid-stream failure")',
-      '        yield {"type": "audio", "data": b"B" * 200}',
-    ].join('\n'),
-    'utf8'
-  );
-
-  // 配置 tts.edgeTtsPath 指向真实 uv edge-tts.exe（同目录有 python.exe），
-  // 并把 fakeSiteDir 放在 PYTHONPATH 最前，使 worker 里的 `import edge_tts` 加载可控的 fake edge_tts
-  const realEdgeExe = path.join(path.dirname(realPy), 'edge-tts.exe');
-  fs.writeFileSync(
-    path.join(appDir, 'config.json'),
-    JSON.stringify({ tts: { edgeTtsPath: realEdgeExe } }),
-    'utf8'
-  );
+  let synthCount = 0;
+  const mockWs = await createMockEdgeWsServer((_rec, h) => {
+    h.onSsml = async (txt, rec) => {
+      synthCount++;
+      if (txt.includes('__FAIL_BEFORE_AUDIO__')) {
+        rec.close(1011);
+        return;
+      }
+      await new Promise((r) => setTimeout(r, 20));
+      if (rec.closed) return;
+      rec.sendAudio(Buffer.concat([Buffer.from('ID3\x03\x00\x00\x00\x00\x00\x00'), Buffer.alloc(120, 0x41)]));
+      await new Promise((r) => setTimeout(r, 340));
+      if (rec.closed) return;
+      rec.sendAudio(Buffer.alloc(200, 0x42));
+      rec.sendTurnEnd();
+    };
+  });
 
   const port = 7895;
   const token = 'test-tts-token-1234';
-  const childCode = `
-    const server = require(${JSON.stringify(path.join(ROOT_DIR, 'src', 'server', 'index.js'))});
-    const translator = require(${JSON.stringify(path.join(ROOT_DIR, 'src', 'translator', 'index.js'))});
-    server.start({ port: ${port}, root: ${JSON.stringify(ROOT_DIR)}, openBrowser: false }).then(async (p) => {
-      await translator.warmTtsWorker();
-      process.stdout.write(JSON.stringify({ ready: true, port: p, token: server.getToken() }) + '\\n');
-    });
-    process.stdin.setEncoding('utf8');
-    process.stdin.on('data', (d) => {
-      if (d.includes('shutdown')) {
-        server.shutdown();
-        setTimeout(() => process.exit(0), 100);
-      }
-    });
-  `;
-
-  // 通过命令行 --token 启动，并把子进程放进独立脚本执行
   const harnessPath = path.join(tmpRoot, 'run_server.js');
   fs.writeFileSync(
     harnessPath,
     [
       `'use strict';`,
       `process.argv.push('--port=${port}', '--token=${token}', '--no-open');`,
-      childCode,
+      `const server = require(${JSON.stringify(path.join(ROOT_DIR, 'src', 'server', 'index.js'))});`,
+      `const translator = require(${JSON.stringify(path.join(ROOT_DIR, 'src', 'translator', 'index.js'))});`,
+      `server.start({ port: ${port}, root: ${JSON.stringify(ROOT_DIR)}, openBrowser: false }).then(async (p) => {`,
+      `  await translator.warmTtsWorker();`,
+      `  process.stdout.write(JSON.stringify({ ready: true, port: p, token: server.getToken() }) + '\\n');`,
+      `});`,
+      `process.stdin.setEncoding('utf8');`,
+      `process.stdin.on('data', (d) => { if (d.includes('shutdown')) { server.shutdown(); setTimeout(() => process.exit(0), 100); } });`,
     ].join('\n'),
     'utf8'
   );
@@ -243,7 +307,8 @@ test('server /api/tts streams progressively from persistent worker, caches atomi
     windowsHide: true,
     env: Object.assign({}, process.env, {
       LOCALAPPDATA: fakeLocalAppData,
-      PYTHONPATH: fakeSiteDir,
+      XDG_DATA_HOME: fakeLocalAppData,
+      FOLIOPRISM_EDGE_WS_URL: mockWs.url,
     }),
     stdio: ['pipe', 'pipe', 'pipe'],
   });
@@ -257,22 +322,14 @@ test('server /api/tts streams progressively from persistent worker, caches atomi
       const timer = setTimeout(() => reject(new Error('server start timeout: ' + stderr)), 15000);
       srv.stdout.on('data', (d) => {
         buf += d.toString();
-        const line = buf.split('\n').find((l) => l.includes('"ready":true'));
-        if (line) {
-          clearTimeout(timer);
-          resolve();
-        }
+        if (buf.split('\n').some((l) => l.includes('"ready":true'))) { clearTimeout(timer); resolve(); }
       });
-      srv.on('exit', (code) => {
-        clearTimeout(timer);
-        reject(new Error('server exited early code=' + code + ' stderr=' + stderr));
-      });
+      srv.on('exit', (code) => { clearTimeout(timer); reject(new Error('server exited early code=' + code + ' stderr=' + stderr)); });
     });
 
-    // 确认 python worker 确实在启动后已常驻（warmTtsWorker 完成）
-    await new Promise((r) => setTimeout(r, 150));
+    await new Promise((r) => setTimeout(r, 80));
 
-    // A. 验证流式 TTFB 显著小于总响应时间（chunk 1 @20ms，chunk 2 @370ms）
+    // A. 验证流式 TTFB 显著小于总响应时间（chunk 1 @20ms，chunk 2 @360ms）
     const startA = Date.now();
     const r1 = await httpRequest(
       port,
@@ -292,17 +349,19 @@ test('server /api/tts streams progressively from persistent worker, caches atomi
     // 等后台缓存原子落盘完成
     await new Promise((r) => setTimeout(r, 100));
     const cacheDir = path.join(appDir, 'cache', 'tts');
-    const cachedFiles = fs.readdirSync(cacheDir).filter((f) => f.endsWith('.mp3') && !f.includes('.tmp.'));
+    const cachedFiles = fs.readdirSync(cacheDir).filter((f) => f.endsWith('.mp3') && !f.includes('.tmp'));
     assert.equal(cachedFiles.length, 1, 'clean completion should persist 1 cached mp3');
 
-    // B. 缓存命中支持 200 Content-Length 与 206 Range
+    // B. RAM LRU 命中支持 200 Content-Length、X-TTS-Cache: ram-hit 与 206 Range（跳过磁盘）
     const rHit = await httpRequest(
       port,
       '/api/tts?token=' + token + '&text=' + encodeURIComponent('Progressive streaming test sentence.')
     );
     assert.equal(rHit.status, 200);
+    assert.equal(rHit.headers['x-tts-cache'], 'ram-hit');
     assert.equal(rHit.headers['accept-ranges'], 'bytes');
     assert.equal(Number(rHit.headers['content-length']), 330);
+    assert.equal(rHit.body.length, 330);
 
     const rRange = await httpRequest(
       port,
@@ -310,10 +369,11 @@ test('server /api/tts streams progressively from persistent worker, caches atomi
       { headers: { Range: 'bytes=0-49' } }
     );
     assert.equal(rRange.status, 206);
+    assert.equal(rRange.headers['x-tts-cache'], 'ram-hit');
     assert.equal(rRange.body.length, 50);
 
     // C. 并发请求同一个未缓存文本应共享 ttsPending，只触发一次上游合成
-    const countBefore = parseInt(fs.readFileSync(countFile, 'utf8'), 10);
+    const countBefore = synthCount;
     const sharedText = encodeURIComponent('Concurrent deduplication check.');
     const [c1, c2] = await Promise.all([
       httpRequest(port, '/api/tts?token=' + token + '&text=' + sharedText),
@@ -323,28 +383,23 @@ test('server /api/tts streams progressively from persistent worker, caches atomi
     assert.equal(c2.status, 200);
     assert.equal(c1.body.length, 330);
     assert.equal(c2.body.length, 330);
-    const countAfter = parseInt(fs.readFileSync(countFile, 'utf8'), 10);
-    assert.equal(countAfter - countBefore, 1, 'ttsPending should deduplicate concurrent requests');
+    assert.equal(synthCount - countBefore, 1, 'ttsPending should deduplicate concurrent requests');
 
-    // D. 中途取消不能留下污染的缓存文件
+    // D. 中途取消不能留下污染的缓存文件或 .tmp 残留
     await new Promise((r) => setTimeout(r, 100));
     const filesBeforeAbort = fs.readdirSync(cacheDir).length;
     await assert.rejects(() =>
       httpRequest(
         port,
         '/api/tts?token=' + token + '&text=' + encodeURIComponent('Abort mid stream test.'),
-        {
-          onChunk: (_chunk, req) => {
-            req.destroy(new Error('client_aborted'));
-          },
-        }
+        { onChunk: (_chunk, req) => { req.destroy(new Error('client_aborted')); } }
       )
     );
     await new Promise((r) => setTimeout(r, 150));
-    const filesAfterAbort = fs.readdirSync(cacheDir).filter((f) => !f.includes('.tmp.'));
-    const tmpLeftovers = fs.readdirSync(cacheDir).filter((f) => f.includes('.tmp.'));
+    const filesAfterAbort = fs.readdirSync(cacheDir).filter((f) => !f.includes('.tmp'));
+    const tmpLeftovers = fs.readdirSync(cacheDir).filter((f) => f.includes('.tmp'));
     assert.equal(filesAfterAbort.length, filesBeforeAbort, 'aborted stream must NOT commit to cache');
-    assert.equal(tmpLeftovers.length, 0, 'aborted stream must clean up .tmp.mp3');
+    assert.equal(tmpLeftovers.length, 0, 'aborted stream must clean up .tmp');
 
     // E. 首字节前失败返回 502 JSON，超过 1200 字返回 400 JSON
     const rFail = await httpRequest(
@@ -353,117 +408,98 @@ test('server /api/tts streams progressively from persistent worker, caches atomi
     );
     assert.equal(rFail.status, 502);
     const failJson = JSON.parse(rFail.body.toString('utf8'));
-    assert.ok(failJson.error.includes('simulated upstream failure'));
+    assert.ok(failJson.error);
 
-    const tooLong = 'a'.repeat(1201);
     const rLong = await httpRequest(
       port,
-      '/api/tts?token=' + token + '&text=' + encodeURIComponent(tooLong)
+      '/api/tts?token=' + token + '&text=' + encodeURIComponent('a'.repeat(1201))
     );
     assert.equal(rLong.status, 400);
     assert.equal(JSON.parse(rLong.body.toString('utf8')).code, 'bad-request');
 
-    // F. shutdown 清理 worker 进程验证（通过子进程调用 shutdown 确认无报错且退出）
     const rHealth = await httpRequest(port, '/api/health');
     assert.equal(rHealth.status, 200);
   } finally {
     try { srv.stdin.write('shutdown\n'); srv.stdin.end(); } catch (_) {}
-    await new Promise((r) => setTimeout(r, 350));
+    await new Promise((r) => setTimeout(r, 300));
     if (srv.exitCode === null) {
       try { cp.spawnSync('taskkill', ['/pid', String(srv.pid), '/T', '/F'], { windowsHide: true }); } catch (_) {}
     }
     try { srv.stdout.destroy(); } catch (_) {}
     try { srv.stderr.destroy(); } catch (_) {}
+    await mockWs.close();
     rmrf(tmpRoot);
   }
 });
 
-test('translator.killAllChildren terminates persistent TTS worker cleanly', async (t) => {
-  const realPy = path.join(
-    process.env.APPDATA || path.join(os.homedir(), 'AppData', 'Roaming'),
-    'uv', 'tools', 'edge-tts', 'Scripts', 'python.exe'
-  );
-  if (!fs.existsSync(realPy)) {
-    t.skip('uv edge-tts python.exe not installed on host');
-    return;
-  }
+test('translator.killAllChildren closes native standby & active Edge WebSockets cleanly', async () => {
+  const mockWs = await createMockEdgeWsServer();
+  const prevUrl = process.env.FOLIOPRISM_EDGE_WS_URL;
+  process.env.FOLIOPRISM_EDGE_WS_URL = mockWs.url;
   const translatorPath = require.resolve('../src/translator');
   delete require.cache[translatorPath];
   const translator = require('../src/translator');
 
-  const w = await translator.warmTtsWorker();
-  assert.ok(w && w.proc && w.proc.pid, 'warmTtsWorker should spawn persistent worker');
-  const workerPid = w.proc.pid;
-
-  translator.killAllChildren();
-  await new Promise((r) => setTimeout(r, 400));
-
-  let alive = true;
   try {
-    process.kill(workerPid, 0);
-  } catch (_) {
-    alive = false;
+    const w = await translator.warmTtsWorker();
+    assert.ok(w && w.ready === true && w.native === true, 'warmTtsWorker should return native WSS pool handle');
+    const deadline = Date.now() + 2000;
+    while (mockWs.records.length < 2 && Date.now() < deadline) await new Promise((r) => setTimeout(r, 15));
+    assert.ok(mockWs.records.length >= 2, 'standby pool should pre-open 2 WebSockets');
+
+    translator.killAllChildren();
+    const closeDeadline = Date.now() + 1500;
+    while (mockWs.records.some((r) => !r.closed) && Date.now() < closeDeadline) await new Promise((r) => setTimeout(r, 15));
+    assert.equal(mockWs.records.filter((r) => !r.closed).length, 0, 'all standby sockets must close on killAllChildren()');
+  } finally {
+    translator.killAllChildren();
+    delete require.cache[translatorPath];
+    if (prevUrl === undefined) delete process.env.FOLIOPRISM_EDGE_WS_URL;
+    else process.env.FOLIOPRISM_EDGE_WS_URL = prevUrl;
+    await mockWs.close();
   }
-  assert.equal(alive, false, 'worker process should be terminated after killAllChildren()');
-  delete require.cache[translatorPath];
 });
 
-test('translator worker tolerates intentional kill & transient pre-ready failures and passes --text= in CLI fallback', async () => {
+test('Edge protocol helpers generate deterministic Sec-MS-GEC/SSML and CLI fallback passes --text= safely', async () => {
+  const crypto = require('node:crypto');
   const { EventEmitter } = require('node:events');
   const { PassThrough } = require('node:stream');
+  const { generateSecMsGec, buildEdgeSsml } = require('../src/translator/tts_worker');
+
+  // 1. Verify Sec-MS-GEC exact formula & 5-minute bucketing
+  const expected = crypto
+    .createHash('sha256')
+    .update('1334447340000000006A5AA1D4EAFF4E9FB37E23D68491D6F4', 'ascii')
+    .digest('hex')
+    .toUpperCase();
+  assert.equal(generateSecMsGec(1700000000), expected);
+  assert.equal(generateSecMsGec(1700000099), expected);
+  assert.match(buildEdgeSsml('A < B & C > D\x00', 'en-US-AriaNeural', '+10%'), /A &lt; B &amp; C &gt; D/);
+
+  // 2. Explicit CLI fallback (FOLIOPRISM_DISABLE_NATIVE_EDGE=1) passes --text=--help safely
   const tmpLocal = makeTempDir('fp-worker-guard-');
   const prevLocal = process.env.LOCALAPPDATA;
+  const prevDisable = process.env.FOLIOPRISM_DISABLE_NATIVE_EDGE;
   process.env.LOCALAPPDATA = tmpLocal;
+  process.env.FOLIOPRISM_DISABLE_NATIVE_EDGE = '1';
 
   const fakeExe = path.join(tmpLocal, 'edge-tts.exe');
-  // findEdgeTtsPython() 在非 Windows 上找的是同目录的 `python`，不是 `python.exe`
-  const fakePy = path.join(tmpLocal, process.platform === 'win32' ? 'python.exe' : 'python');
   fs.writeFileSync(fakeExe, 'stub', 'utf8');
-  fs.writeFileSync(fakePy, 'stub', 'utf8');
   fs.mkdirSync(path.join(tmpLocal, 'folioprism'), { recursive: true });
-  fs.writeFileSync(
-    path.join(tmpLocal, 'folioprism', 'config.json'),
-    JSON.stringify({ tts: { edgeTtsPath: fakeExe } }),
-    'utf8'
-  );
+  fs.writeFileSync(path.join(tmpLocal, 'folioprism', 'config.json'), JSON.stringify({ tts: { edgeTtsPath: fakeExe } }), 'utf8');
 
   const origSpawn = cp.spawn;
   const spawnedCmds = [];
-  let pythonBehavior = 'exit-1'; // 'exit-1' | 'ready' | 'hang'
-
   cp.spawn = function patchedSpawn(cmd, args) {
     spawnedCmds.push({ cmd, args: args ? args.slice() : [] });
     const proc = new EventEmitter();
-    proc.pid = 90000 + spawnedCmds.length;
-    proc.killed = false;
-    proc.exitCode = null;
-    proc.stdin = new PassThrough();
-    proc.stdout = new PassThrough();
-    proc.stderr = new PassThrough();
-    proc.kill = () => {
-      proc.killed = true;
-      proc.exitCode = 1;
-      setImmediate(() => proc.emit('close', 1));
-    };
-
-    if (cmd === fakePy) {
-      if (pythonBehavior === 'exit-1') {
-        setImmediate(() => {
-          proc.exitCode = 1;
-          proc.emit('close', 1);
-        });
-      } else if (pythonBehavior === 'ready') {
-        setImmediate(() => {
-          proc.stdout.write(JSON.stringify({ type: 'ready' }) + '\n');
-        });
-      }
-    } else if (cmd === fakeExe) {
-      setImmediate(() => {
-        proc.stdout.write(Buffer.from('ID3\x03\x00\x00\x00\x00\x00\x00' + 'A'.repeat(120)));
-        proc.exitCode = 0;
-        proc.emit('close', 0);
-      });
-    }
+    proc.pid = 90001; proc.killed = false; proc.exitCode = null;
+    proc.stdin = new PassThrough(); proc.stdout = new PassThrough(); proc.stderr = new PassThrough();
+    proc.kill = () => { proc.killed = true; proc.exitCode = 1; setImmediate(() => proc.emit('close', 1)); };
+    setImmediate(() => {
+      proc.stdout.write(Buffer.from('ID3\x03\x00\x00\x00\x00\x00\x00' + 'A'.repeat(120)));
+      proc.exitCode = 0; proc.emit('close', 0);
+    });
     return proc;
   };
 
@@ -472,45 +508,10 @@ test('translator worker tolerates intentional kill & transient pre-ready failure
   const translator = require('../src/translator');
 
   try {
-    // 1. Intentional killAllChildren() before ready must NOT blacklist python.exe
-    pythonBehavior = 'hang';
-    const pWarm = translator.warmTtsWorker();
-    translator.killAllChildren();
-    const wKilled = await pWarm;
-    assert.equal(wKilled, null);
-
-    // Next attempt with healthy ready succeeds (was not blacklisted!)
-    pythonBehavior = 'ready';
-    const wOk = await translator.warmTtsWorker();
-    assert.ok(wOk && wOk.ready === true, 'intentional pre-ready kill must NOT blacklist python');
-    translator.killAllChildren();
-
-    // 2. Two unexpected pre-ready failures must NOT permanently blacklist; 3rd ready succeeds & resets count
-    pythonBehavior = 'exit-1';
     assert.equal(await translator.warmTtsWorker(), null);
-    assert.equal(await translator.warmTtsWorker(), null);
-    pythonBehavior = 'ready';
-    const wRecovered = await translator.warmTtsWorker();
-    assert.ok(wRecovered && wRecovered.ready === true, '2 pre-ready failures must not blacklist python');
-    translator.killAllChildren();
-
-    // 3. Three consecutive unexpected pre-ready failures DO blacklist python, falling back to CLI with --text=
-    pythonBehavior = 'exit-1';
-    assert.equal(await translator.warmTtsWorker(), null);
-    assert.equal(await translator.warmTtsWorker(), null);
-    assert.equal(await translator.warmTtsWorker(), null);
-    const pyCallsBefore = spawnedCmds.filter((c) => c.cmd === fakePy).length;
-    assert.equal(await translator.warmTtsWorker(), null);
-    assert.equal(spawnedCmds.filter((c) => c.cmd === fakePy).length, pyCallsBefore, 'blacklisted python should not respawn');
-
-    // CLI fallback passes --text=--help as single flag-safe argument
     const stream = await translator.streamSpeech('--help', { voice: 'en-US-AriaNeural', rate: 0 });
     await new Promise((resolve, reject) => {
-      const unsub = stream.subscribe({
-        onChunk: () => {},
-        onEnd: () => { unsub(); resolve(); },
-        onError: reject,
-      });
+      const unsub = stream.subscribe({ onChunk: () => {}, onEnd: () => { unsub(); resolve(); }, onError: reject });
     });
     const cliCall = spawnedCmds.find((c) => c.cmd === fakeExe);
     assert.ok(cliCall, 'CLI fallback should be invoked');
@@ -520,44 +521,28 @@ test('translator worker tolerates intentional kill & transient pre-ready failure
     cp.spawn = origSpawn;
     delete require.cache[translatorPath];
     process.env.LOCALAPPDATA = prevLocal;
+    if (prevDisable === undefined) delete process.env.FOLIOPRISM_DISABLE_NATIVE_EDGE;
+    else process.env.FOLIOPRISM_DISABLE_NATIVE_EDGE = prevDisable;
     rmrf(tmpLocal);
   }
 });
 
-test('server shutdown closes HTTP socket and HEAD /api/tts synchronous replay unsubscribes cleanly', async (t) => {
-  const realPy = path.join(
-    process.env.APPDATA || path.join(os.homedir(), 'AppData', 'Roaming'),
-    'uv', 'tools', 'edge-tts', 'Scripts', 'python.exe'
-  );
-  if (!fs.existsSync(realPy)) {
-    t.skip('uv edge-tts python.exe not installed on host');
-    return;
-  }
-
+test('server shutdown closes HTTP socket and HEAD /api/tts synchronous replay unsubscribes cleanly', async () => {
   const tmpRoot = makeTempDir('fp-srv-hard-');
   const fakeLocalAppData = path.join(tmpRoot, 'localapp');
-  const appDir = path.join(fakeLocalAppData, 'folioprism');
-  const fakeSiteDir = path.join(tmpRoot, 'fake-site');
-  const fakeEdgePkg = path.join(fakeSiteDir, 'edge_tts');
-  fs.mkdirSync(appDir, { recursive: true });
-  fs.mkdirSync(fakeEdgePkg, { recursive: true });
-  fs.writeFileSync(
-    path.join(fakeEdgePkg, '__init__.py'),
-    [
-      'import asyncio',
-      'class Communicate:',
-      '    def __init__(self, text, voice="en-US-AriaNeural", rate="+0%", connector=None):',
-      '        self.text = text',
-      '    async def stream(self):',
-      '        await asyncio.sleep(0.02)',
-      '        yield {"type": "audio", "data": b"ID3\\x03\\x00\\x00\\x00\\x00\\x00\\x00" + (b"A" * 120)}',
-      '        await asyncio.sleep(0.35)',
-      '        yield {"type": "audio", "data": b"B" * 200}',
-    ].join('\n'),
-    'utf8'
-  );
-  const realEdgeExe = path.join(path.dirname(realPy), 'edge-tts.exe');
-  fs.writeFileSync(path.join(appDir, 'config.json'), JSON.stringify({ tts: { edgeTtsPath: realEdgeExe } }), 'utf8');
+  fs.mkdirSync(path.join(fakeLocalAppData, 'folioprism'), { recursive: true });
+
+  const mockWs = await createMockEdgeWsServer((_rec, h) => {
+    h.onSsml = async (_txt, rec) => {
+      await new Promise((r) => setTimeout(r, 20));
+      if (rec.closed) return;
+      rec.sendAudio(Buffer.concat([Buffer.from('ID3\x03\x00\x00\x00\x00\x00\x00'), Buffer.alloc(120, 0x41)]));
+      await new Promise((r) => setTimeout(r, 350));
+      if (rec.closed) return;
+      rec.sendAudio(Buffer.alloc(200, 0x42));
+      rec.sendTurnEnd();
+    };
+  });
 
   const port = 7896;
   const token = 'hardening-token-1234';
@@ -582,7 +567,11 @@ test('server shutdown closes HTTP socket and HEAD /api/tts synchronous replay un
   const srv = cp.spawn(process.execPath, [harnessPath], {
     cwd: ROOT_DIR,
     windowsHide: true,
-    env: Object.assign({}, process.env, { LOCALAPPDATA: fakeLocalAppData, PYTHONPATH: fakeSiteDir }),
+    env: Object.assign({}, process.env, {
+      LOCALAPPDATA: fakeLocalAppData,
+      XDG_DATA_HOME: fakeLocalAppData,
+      FOLIOPRISM_EDGE_WS_URL: mockWs.url,
+    }),
     stdio: ['pipe', 'pipe', 'pipe'],
   });
 
@@ -590,13 +579,9 @@ test('server shutdown closes HTTP socket and HEAD /api/tts synchronous replay un
     await new Promise((resolve, reject) => {
       let out = '';
       const timer = setTimeout(() => reject(new Error('timeout')), 15000);
-      srv.stdout.on('data', (d) => {
-        out += d.toString();
-        if (out.includes('READY')) { clearTimeout(timer); resolve(); }
-      });
+      srv.stdout.on('data', (d) => { out += d.toString(); if (out.includes('READY')) { clearTimeout(timer); resolve(); } });
     });
 
-    // Start GET request so job buffers chunk 1 while still in-flight, then issue HEAD /api/tts on same text
     const txt = encodeURIComponent('Synchronous replay HEAD test.');
     const getPromise = httpRequest(port, '/api/tts?token=' + token + '&text=' + txt);
     await new Promise((r) => setTimeout(r, 120));
@@ -607,7 +592,6 @@ test('server shutdown closes HTTP socket and HEAD /api/tts synchronous replay un
     assert.equal(getRes.status, 200);
     assert.equal(getRes.body.length, 330);
 
-    // Trigger server.shutdown() and verify HTTP listening socket is closed immediately
     srv.stdin.write('shutdown\n');
     srv.stdin.end();
     await new Promise((r) => setTimeout(r, 120));
@@ -616,349 +600,148 @@ test('server shutdown closes HTTP socket and HEAD /api/tts synchronous replay un
     if (srv.exitCode === null) {
       try { cp.spawnSync('taskkill', ['/pid', String(srv.pid), '/T', '/F'], { windowsHide: true }); } catch (_) {}
     }
+    await mockWs.close();
     rmrf(tmpRoot);
   }
 });
 
-test('TTS_WORKER_SCRIPT closes all non-winning WS on dual-completion/cancel, partitions standby_pool atomically, and avoids bad-IP mark on non-speakable NoAudioReceived', async (t) => {
-  const realPy = path.join(
-    process.env.APPDATA || path.join(os.homedir(), 'AppData', 'Roaming'),
-    'uv', 'tools', 'edge-tts', 'Scripts', 'python.exe'
-  );
-  if (!fs.existsSync(realPy)) {
-    t.skip('uv edge-tts python.exe not installed on host');
-    return;
-  }
+test('Native Edge WSS pool handles RFC 6455 framing/Ping/fragments, 0.35s dual-probe hedging, non-blocking standby eviction, and bad-IP cooldown', async () => {
+  const { createTtsWorkerPool } = require('../src/translator/tts_worker');
+  let dualGateResolve = null;
 
-  const tmpRoot = makeTempDir('fp-ws-races-');
-  const tmpLocal = path.join(tmpRoot, 'localapp');
-  const appDir = path.join(tmpLocal, 'folioprism');
-  fs.mkdirSync(appDir, { recursive: true });
-  const realEdgeExe = path.join(path.dirname(realPy), 'edge-tts.exe');
-  fs.writeFileSync(path.join(appDir, 'config.json'), JSON.stringify({ tts: { edgeTtsPath: realEdgeExe } }), 'utf8');
+  const mockWs = await createMockEdgeWsServer((_rec, h) => {
+    h.onSsml = async (txt, rec) => {
+      const mp3 = Buffer.concat([Buffer.from([0xff, 0xf3, 0x64, 0xc4]), Buffer.alloc(160, 0x55)]);
+      if (txt.trim() === '...') {
+        rec.sendTurnEnd();
+        return;
+      }
+      if (txt.includes('FORCE_BAD_IP')) {
+        rec.close(1011);
+        return;
+      }
+      if (txt.includes('PING_AND_FRAG')) {
+        rec.sendPing('ping-check');
+        rec.sendAudio(mp3, 25); // 16-bit (>125B) + fragmented binary frame
+        rec.sendTurnEnd();
+        return;
+      }
+      if (txt.includes('DUAL_HEDGE')) {
+        if (!dualGateResolve) {
+          await new Promise((r) => { dualGateResolve = r; });
+        } else {
+          dualGateResolve();
+        }
+        if (!rec.closed) {
+          rec.sendAudio(mp3);
+          await new Promise((r) => setTimeout(r, 10));
+          rec.sendTurnEnd();
+        }
+        return;
+      }
+      if (txt.includes('CANCEL_HEDGE')) {
+        await new Promise((r) => setTimeout(r, 3000));
+        return;
+      }
+      rec.sendAudio(mp3);
+      rec.sendTurnEnd();
+    };
+  });
 
-  // Extract the exact TTS_WORKER_SCRIPT string via warmTtsWorker() spawn interception
-  const origSpawn = cp.spawn;
-  const prevLocal = process.env.LOCALAPPDATA;
-  process.env.LOCALAPPDATA = tmpLocal;
-  let capturedWorkerScript = '';
-  const { EventEmitter } = require('node:events');
-  const { PassThrough } = require('node:stream');
-  cp.spawn = function captureSpawn(cmd, args) {
-    if (args && args[0] === '-u' && args[1] === '-c') {
-      capturedWorkerScript = args[2];
-    }
-    const p = new EventEmitter();
-    p.pid = 99999;
-    p.killed = false;
-    p.exitCode = null;
-    p.stdin = new PassThrough();
-    p.stdout = new PassThrough();
-    p.stderr = new PassThrough();
-    p.kill = () => { p.killed = true; p.exitCode = 0; setImmediate(() => p.emit('close', 0)); };
-    setImmediate(() => p.stdout.write(JSON.stringify({ type: 'ready' }) + '\n'));
-    return p;
-  };
-  const translatorPath = require.resolve('../src/translator');
-  delete require.cache[translatorPath];
-  const translator = require('../src/translator');
-  try {
-    await translator.warmTtsWorker();
-  } finally {
-    translator.killAllChildren();
-    cp.spawn = origSpawn;
-    delete require.cache[translatorPath];
-    process.env.LOCALAPPDATA = prevLocal;
-  }
-  assert.ok(capturedWorkerScript.includes('stream_part_hedged'), 'captured TTS_WORKER_SCRIPT');
-
-  const workerFile = path.join(tmpRoot, 'worker_script.py');
-  fs.writeFileSync(workerFile, capturedWorkerScript, 'utf8');
-
-  const pyHarness = path.join(tmpRoot, 'run_ws_races.py');
-  fs.writeFileSync(
-    pyHarness,
-    [
-      'import asyncio, json, os, re, sys, threading, time',
-      'from aiohttp import web',
-      'import aiohttp',
-      '',
-      'server_port = 0',
-      'server_ready = threading.Event()',
-      'server_loop_box = [None]',
-      'ws_records = {}',
-      'server_ws_by_cid = {}',
-      'ssml_by_cid = {}',
-      'dual_gate = None',
-      'burst_stale_cid = None',
-      '',
-      'def make_audio_frame():',
-      '    hdr = b"X-RequestId:abc\\r\\nContent-Type:audio/mpeg\\r\\nPath:audio"',
-      '    return (2 + len(hdr)).to_bytes(2, "big") + hdr + b"\\r\\n" + (b"\\xff\\xf3\\x64\\xc4" + b"\\x00" * 140)',
-      '',
-      'def make_turn_end():',
-      '    return "X-RequestId:abc\\r\\nContent-Type:application/json; charset=utf-8\\r\\nPath:turn.end\\r\\n\\r\\n{}"',
-      '',
-      'async def ws_handler(request):',
-      '    global dual_gate',
-      '    cid = int(request.headers.get("X-Test-Cid", "0"))',
-      '    ws = web.WebSocketResponse()',
-      '    await ws.prepare(request)',
-      '    server_ws_by_cid[cid] = ws',
-      '    ssml_by_cid[cid] = []',
-      '    try:',
-      '        async for msg in ws:',
-      '            if msg.type == aiohttp.WSMsgType.TEXT:',
-      '                if "Path:ssml" in msg.data:',
-      '                    m = re.search(r"<prosody[^>]*>(.*?)</prosody>", msg.data, re.S)',
-      '                    txt = m.group(1) if m else msg.data',
-      '                    ssml_by_cid[cid].append(txt)',
-      '                    if "DUAL_HEDGE" in txt:',
-      '                        if dual_gate is None:',
-      '                            dual_gate = asyncio.Event()',
-      '                            await asyncio.wait_for(dual_gate.wait(), timeout=4.0)',
-      '                        else:',
-      '                            dual_gate.set()',
-      '                        await ws.send_bytes(make_audio_frame())',
-      '                        await asyncio.sleep(0.01)',
-      '                        await ws.send_str(make_turn_end())',
-      '                    elif "CANCEL_HEDGE" in txt:',
-      '                        await asyncio.sleep(3.0)',
-      '                    elif "NON_SPEAKABLE" in txt or txt.strip() == "...":',
-      '                        await ws.send_str(make_turn_end())',
-      '                    else:',
-      '                        await ws.send_bytes(make_audio_frame())',
-      '                        await ws.send_str(make_turn_end())',
-      '    except Exception:',
-      '        pass',
-      '    return ws',
-      '',
-      'def run_server():',
-      '    global server_port',
-      '    loop = asyncio.new_event_loop()',
-      '    asyncio.set_event_loop(loop)',
-      '    server_loop_box[0] = loop',
-      '    app = web.Application()',
-      '    app.router.add_get("/ws", ws_handler)',
-      '    runner = web.AppRunner(app)',
-      '    loop.run_until_complete(runner.setup())',
-      '    site = web.TCPSite(runner, "127.0.0.1", 0)',
-      '    loop.run_until_complete(site.start())',
-      '    server_port = site._server.sockets[0].getsockname()[1]',
-      '    server_ready.set()',
-      '    loop.run_forever()',
-      '',
-      't = threading.Thread(target=run_server, daemon=True)',
-      't.start()',
-      'server_ready.wait(timeout=5.0)',
-      '',
-      'captured_connectors = []',
-      'orig_init = aiohttp.ClientSession.__init__',
-      'def hooked_init(self, *args, **kwargs):',
-      '    if kwargs.get("connector") is not None:',
-      '        captured_connectors.append(kwargs["connector"])',
-      '    return orig_init(self, *args, **kwargs)',
-      'aiohttp.ClientSession.__init__ = hooked_init',
-      '',
-      'cid_counter = [0]',
-      'orig_ws_connect = aiohttp.ClientSession.ws_connect',
-      'async def hooked_ws_connect(self, url, **kwargs):',
-      '    cid_counter[0] += 1',
-      '    cid = cid_counter[0]',
-      '    hdrs = dict(kwargs.get("headers") or {})',
-      '    hdrs["X-Test-Cid"] = str(cid)',
-      '    kwargs["headers"] = hdrs',
-      '    kwargs.pop("ssl", None)',
-      '    local_url = f"ws://127.0.0.1:{server_port}/ws?cid={cid}"',
-      '    ws = await orig_ws_connect(self, local_url, **kwargs)',
-      '    ws_records[cid] = {"cid": cid, "closed": False, "ws": ws}',
-      '    orig_close = ws.close',
-      '    async def tracked_close(*a, **kw):',
-      '        if cid == burst_stale_cid:',
-      '            await asyncio.sleep(0.08)',
-      '        try:',
-      '            return await orig_close(*a, **kw)',
-      '        finally:',
-      '            ws_records[cid]["closed"] = True',
-      '    ws.close = tracked_close',
-      '    return ws',
-      'aiohttp.ClientSession.ws_connect = hooked_ws_connect',
-      '',
-      'r_in, w_in = os.pipe()',
-      'r_out, w_out = os.pipe()',
-      'orig_stdin = sys.stdin',
-      'orig_stdout = sys.stdout',
-      'sys.stdin = os.fdopen(r_in, "r", encoding="utf-8", buffering=1)',
-      'sys.stdout = os.fdopen(w_out, "w", encoding="utf-8", buffering=1)',
-      'cmd_writer = os.fdopen(w_in, "w", encoding="utf-8", buffering=1)',
-      'ev_reader = os.fdopen(r_out, "r", encoding="utf-8", buffering=1)',
-      '',
-      'events = []',
-      'events_lock = threading.Lock()',
-      'ready_ev = threading.Event()',
-      'job_done_evs = {}',
-      'def read_events():',
-      '    for line in ev_reader:',
-      '        line = line.strip()',
-      '        if not line:',
-      '            continue',
-      '        obj = json.loads(line)',
-      '        with events_lock:',
-      '            events.append(obj)',
-      '        if obj.get("type") == "ready":',
-      '            ready_ev.set()',
-      '        jid = obj.get("id")',
-      '        if jid in job_done_evs and obj.get("type") in ("end", "error", "pong"):',
-      '            job_done_evs[jid].set()',
-      '',
-      'threading.Thread(target=read_events, daemon=True).start()',
-      '',
-      'def send_cmd(obj):',
-      '    jid = obj.get("id")',
-      '    if jid is not None and obj.get("type") in ("synth", "ping"):',
-      '        job_done_evs[jid] = threading.Event()',
-      '    cmd_writer.write(json.dumps(obj) + "\\n")',
-      '    cmd_writer.flush()',
-      '',
-      'driver_err = [None]',
-      'def driver():',
-      '    global burst_stale_cid',
-      '    try:',
-      '        _run_driver()',
-      '    except BaseException as exc:',
-      '        driver_err[0] = exc',
-      '        import traceback',
-      '        traceback.print_exc()',
-      '        try:',
-      '            cmd_writer.close()',
-      '        except Exception:',
-      '            pass',
-      '',
-      'def _run_driver():',
-      '    global burst_stale_cid',
-      '    ready_ev.wait(timeout=5.0)',
-      '    # Wait for initial standby pool (4 connections) to populate',
-      '    deadline = time.monotonic() + 3.0',
-      '    while len(ws_records) < 4 and time.monotonic() < deadline:',
-      '        time.sleep(0.02)',
-      '    assert len(ws_records) >= 4, f"expected 4 standby ws, got {len(ws_records)}"',
-      '',
-      '    # 1. Non-speakable NoAudioReceived must NOT mark IP bad',
-      '    send_cmd({"type": "synth", "id": 10, "text": "...", "voice": "en-US-AriaNeural", "rate": "+0%"})',
-      '    assert job_done_evs[10].wait(timeout=5.0)',
-      '    err_10 = [e for e in events if e.get("id") == 10 and e.get("type") == "error"]',
-      '    assert len(err_10) == 1 and "No audio" in err_10[0].get("error", ""), f"unexpected err_10: {err_10}"',
-      '    assert len(captured_connectors[0]._ip_penalty) == 0, f"IP penalized on non-speakable NoAudioReceived: {captured_connectors[0]._ip_penalty}"',
-      '',
-      '    # 2. Dual-completion in stream_part_hedged (t1 and t2 resolve together) -> zero WS leak',
-      '    send_cmd({"type": "synth", "id": 11, "text": "DUAL_HEDGE test sentence.", "voice": "en-US-AriaNeural", "rate": "+0%"})',
-      '    assert job_done_evs[11].wait(timeout=5.0)',
-      '    ev_11 = [e for e in events if e.get("id") == 11]',
-      '    assert any(e.get("type") == "end" for e in ev_11), f"job 11 failed: {ev_11}"',
-      '    dual_cids = [cid for cid, texts in ssml_by_cid.items() if any("DUAL_HEDGE" in t for t in texts)]',
-      '    assert len(dual_cids) == 2, f"expected 2 hedged WS, got {dual_cids}"',
-      '    time.sleep(0.05)',
-      '    for cid in dual_cids:',
-      '        assert ws_records[cid]["closed"] or ws_records[cid]["ws"].closed, f"dual-hedge WS {cid} leaked!"',
-      '',
-      '    # 3. CancelledError mid-wait in stream_part_hedged -> zero WS leak',
-      '    send_cmd({"type": "synth", "id": 12, "text": "CANCEL_HEDGE test sentence.", "voice": "en-US-AriaNeural", "rate": "+0%"})',
-      '    time.sleep(0.85)',
-      '    send_cmd({"type": "cancel", "id": 12})',
-      '    time.sleep(0.15)',
-      '    cancel_cids = [cid for cid, texts in ssml_by_cid.items() if any("CANCEL_HEDGE" in t for t in texts)]',
-      '    assert len(cancel_cids) >= 2, f"expected >=2 cancel-hedge WS, got {cancel_cids}"',
-      '    for cid in cancel_cids:',
-      '        assert ws_records[cid]["closed"] or ws_records[cid]["ws"].closed, f"cancelled hedge WS {cid} leaked!"',
-      '',
-      '    # 4. Staggered burst + stale eviction in checkout_ws/prune_standby -> no stranded or double-used WS',
-      '    deadline = time.monotonic() + 3.0',
-      '    while sum(1 for r in ws_records.values() if not r["closed"] and not r["ws"].closed) < 4 and time.monotonic() < deadline:',
-      '        time.sleep(0.02)',
-      '    open_cids = [cid for cid, r in ws_records.items() if not r["closed"] and not r["ws"].closed]',
-      '    burst_stale_cid = open_cids[0]',
-      '    fut = asyncio.run_coroutine_threadsafe(server_ws_by_cid[burst_stale_cid].close(), server_loop_box[0])',
-      '    fut.result(timeout=2.0)',
-      '    time.sleep(0.05)',
-      '    for b in range(5):',
-      '        send_cmd({"type": "synth", "id": 20 + b, "text": f"BURST_{b} test.", "voice": "en-US-AriaNeural", "rate": "+0%"})',
-      '        time.sleep(0.015)',
-      '    for b in range(5):',
-      '        assert job_done_evs[20 + b].wait(timeout=5.0)',
-      '        assert any(e.get("id") == 20 + b and e.get("type") == "end" for e in events)',
-      '    for cid, texts in ssml_by_cid.items():',
-      '        assert len(texts) <= 1, f"WS {cid} double-checked-out for {texts}"',
-      '',
-      '    # Shutdown worker and verify every opened WS is closed cleanly',
-      '    cmd_writer.close()',
-      '',
-      'threading.Thread(target=driver, daemon=True).start()',
-      'with open(' + JSON.stringify(workerFile) + ', "r", encoding="utf-8") as f:',
-      '    exec(f.read(), {"__name__": "__main__"})',
-      'time.sleep(0.05)',
-      'if driver_err[0] is not None:',
-      '    raise driver_err[0]',
-      'unclosed = [cid for cid, r in ws_records.items() if not r["closed"] and not r["ws"].closed]',
-      'assert not unclosed, f"WS leaked after shutdown: {unclosed}"',
-      'orig_stdout.write(json.dumps({"ok": True, "total_ws": len(ws_records)}) + "\\n")',
-      'orig_stdout.flush()',
-    ].join('\n'),
-    'utf8'
-  );
-
-  try {
-    const res = cp.spawnSync(realPy, [pyHarness], {
-      cwd: tmpRoot,
-      encoding: 'utf8',
-      timeout: 25000,
-      windowsHide: true,
+  const pool = createTtsWorkerPool({ wsUrl: mockWs.url, standbyTarget: 2, hedgeDelayMs: 120, connectTimeoutMs: 2000 });
+  const runSynth = (text) => new Promise((resolve, reject) => {
+    const chunks = [];
+    pool.dispatchWorkerJob(null, { text, voice: 'en-US-AriaNeural', rateStr: '+0%' }, {
+      onChunk: (c) => chunks.push(c),
+      onEnd: () => resolve(Buffer.concat(chunks)),
+      onError: reject,
     });
-    assert.equal(res.status, 0, 'Python WS race harness failed (status=' + res.status + '): stderr=' + res.stderr + ' stdout=' + res.stdout);
-    const parsed = JSON.parse(res.stdout.trim().split('\n').pop());
-    assert.equal(parsed.ok, true);
-    assert.ok(parsed.total_ws >= 10, 'expected >=10 mock WS opened, got ' + parsed.total_ws);
+  });
+
+  try {
+    await pool.warmTtsWorker();
+    const waitStandby = async (n) => {
+      const dl = Date.now() + 2000;
+      while (pool.getPoolState().standby < n && Date.now() < dl) await new Promise((r) => setTimeout(r, 15));
+    };
+    await waitStandby(2);
+    assert.equal(pool.getPoolState().standby, 2, 'standby pool should maintain 2 pre-warmed sockets');
+    assert.equal(mockWs.records[0].headers.origin, 'chrome-extension://jdiccldimpdaibmpdkjnbmckianbfold');
+    assert.match(String(mockWs.records[0].headers.cookie || ''), /^muid=[A-F0-9]{32};$/);
+    assert.ok(mockWs.records[0].url.includes('Sec-MS-GEC-Version=1-130.0.2849.68'));
+
+    // 1. RFC 6455 Ping->Pong + 16-bit (>125B) + fragmented binary frame
+    const fragBuf = await runSynth('PING_AND_FRAG check.');
+    assert.equal(fragBuf.length, 164);
+    await new Promise((r) => setTimeout(r, 20));
+    assert.ok(mockWs.records.some((r) => r.pongs.includes('ping-check')), 'client must answer server Ping with Pong');
+
+    // 2. Non-speakable NoAudioReceived must NOT mark IP bad
+    await assert.rejects(() => runSynth('...'), (e) => e.code === 'NoAudioReceived');
+    assert.equal(pool.getPoolState().ipPenalty.size, 0, 'non-speakable NoAudioReceived must not penalize IP');
+
+    // 3. Dual-completion in dual-probe hedging -> zero WS leak
+    const dualBuf = await runSynth('DUAL_HEDGE test sentence.');
+    assert.equal(dualBuf.length, 164);
+    await new Promise((r) => setTimeout(r, 40));
+    const dualRecs = mockWs.records.filter((r) => r.ssmls.some((s) => s.includes('DUAL_HEDGE')));
+    assert.equal(dualRecs.length, 2, 'expected 2 hedged WS probes');
+    for (const r of dualRecs) assert.equal(r.closed, true, `dual-hedge WS ${r.cid} leaked!`);
+
+    // 4. Cancel mid-hedge -> all probes destroyed immediately, zero WS leak
+    const cancelFn = pool.dispatchWorkerJob(null, { text: 'CANCEL_HEDGE test sentence.', voice: 'en-US-AriaNeural', rateStr: '+0%' }, {
+      onChunk: () => {}, onEnd: () => {}, onError: () => {},
+    });
+    await new Promise((r) => setTimeout(r, 200));
+    cancelFn();
+    await new Promise((r) => setTimeout(r, 50));
+    const cancelRecs = mockWs.records.filter((r) => r.ssmls.some((s) => s.includes('CANCEL_HEDGE')));
+    assert.ok(cancelRecs.length >= 2, 'expected >=2 cancel-hedge WS probes');
+    for (const r of cancelRecs) assert.equal(r.closed, true, `cancelled hedge WS ${r.cid} leaked!`);
+
+    // 5. Stale closed standby eviction + 5-job staggered burst -> atomic checkout, zero double-use
+    await waitStandby(2);
+    const openRec = mockWs.records.find((r) => !r.closed && r.ssmls.length === 0);
+    assert.ok(openRec, 'expected an open standby socket');
+    openRec.close();
+    await new Promise((r) => setTimeout(r, 30));
+    const burst = await Promise.all(Array.from({ length: 5 }, (_, i) => runSynth(`BURST_${i} test.`)));
+    assert.equal(burst.every((b) => b.length === 164), true);
+    for (const r of mockWs.records) assert.ok(r.ssmls.length <= 1, `WS ${r.cid} double-checked-out`);
+
+    // 6. Real error on speakable text DOES penalize peer IP
+    await assert.rejects(() => runSynth('FORCE_BAD_IP test.'));
+    assert.ok(pool.getPoolState().ipPenalty.size >= 1, 'real upstream error must penalize peer IP');
+
+    // 7. resetTtsWorker() closes every active and standby socket cleanly
+    pool.resetTtsWorker();
+    await new Promise((r) => setTimeout(r, 60));
+    assert.equal(mockWs.records.filter((r) => !r.closed).length, 0, 'no WS may remain open after resetTtsWorker()');
   } finally {
-    rmrf(tmpRoot);
+    pool.resetTtsWorker();
+    await mockWs.close();
   }
 });
 
-test('P2-5: offline local TTS worker synthesizes WAV, auto-falls back when Edge fails offline, and WebAudio decodes WAV cleanly', async () => {
+test('P2-5: offline local TTS worker synthesizes WAV, trips 60s circuit breaker on offline Edge, caches in RAM LRU, and WebAudio decodes WAV cleanly', async () => {
   // 1) WebAudio player handles audio/wav without MP3 frame mis-slicing
   const { sandbox } = loadFrontendHarness();
   await new Promise((r) => setTimeout(r, 20));
   const decodedSizes = [];
-  let wavEnded = false;
-  let wavStarted = false;
   const fakeWav = new Uint8Array(128);
-  // RIFF....WAVE header + bytes including 0xFF 0xE0 false MP3 sync pattern
   fakeWav.set([0x52, 0x49, 0x46, 0x46, 0x78, 0, 0, 0, 0x57, 0x41, 0x56, 0x45], 0);
-  fakeWav[44] = 0xff;
-  fakeWav[45] = 0xf3;
-  fakeWav[46] = 0x64;
-  fakeWav[47] = 0xc4;
+  fakeWav[44] = 0xff; fakeWav[45] = 0xf3; fakeWav[46] = 0x64; fakeWav[47] = 0xc4;
 
   sandbox.AudioContext = function MockWavAudioContext() {
     return {
-      state: 'running',
-      currentTime: 0,
-      destination: {},
-      resume: async () => {},
-      suspend: async () => {},
-      decodeAudioData: async (ab) => {
-        decodedSizes.push(ab.byteLength);
-        return { duration: 0.4 };
-      },
+      state: 'running', currentTime: 0, destination: {},
+      resume: async () => {}, suspend: async () => {},
+      decodeAudioData: async (ab) => { decodedSizes.push(ab.byteLength); return { duration: 0.4 }; },
       createBufferSource: () => {
         const src = {
-          buffer: null,
-          playbackRate: { value: 1 },
-          onended: null,
-          connect() {},
-          disconnect() {},
-          stop() {},
-          start() {
-            setTimeout(() => { if (src.onended) src.onended(); }, 5);
-          },
+          buffer: null, playbackRate: { value: 1 }, onended: null,
+          connect() {}, disconnect() {}, stop() {},
+          start() { setTimeout(() => { if (src.onended) src.onended(); }, 5); },
         };
         return src;
       },
@@ -966,16 +749,13 @@ test('P2-5: offline local TTS worker synthesizes WAV, auto-falls back when Edge 
   };
   sandbox.ReadableStream = function () {};
   sandbox.fetch = async () => ({
-    ok: true,
-    status: 200,
+    ok: true, status: 200,
     headers: { get: (k) => (String(k).toLowerCase() === 'content-type' ? 'audio/wav' : null) },
     body: {
       getReader: () => {
         let i = 0;
         const parts = [fakeWav.slice(0, 64), fakeWav.slice(64)];
-        return {
-          read: async () => (i < parts.length ? { done: false, value: parts[i++] } : { done: true }),
-        };
+        return { read: async () => (i < parts.length ? { done: false, value: parts[i++] } : { done: true }) };
       },
     },
   });
@@ -983,7 +763,7 @@ test('P2-5: offline local TTS worker synthesizes WAV, auto-falls back when Edge 
   await new Promise((r) => setTimeout(r, 80));
   assert.deepStrictEqual(decodedSizes, [128], 'WebAudio must buffer full WAV and decode once instead of MP3 slicing');
 
-  // 2) Backend translator: mode=local & mode=auto seamless Edge -> local WAV fallback
+  // 2) Backend translator: offline Edge WS -> local WAV fallback + 60s circuit breaker + RAM LRU hit
   const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'fp-local-tts-'));
   const tmpLocal = path.join(tmpRoot, 'localapp');
   const appDir = path.join(tmpLocal, 'folioprism');
@@ -992,9 +772,7 @@ test('P2-5: offline local TTS worker synthesizes WAV, auto-falls back when Edge 
   fs.mkdirSync(venvScripts, { recursive: true });
   fs.mkdirSync(modelDir, { recursive: true });
   const fakePy = path.join(venvScripts, process.platform === 'win32' ? 'python.exe' : 'python');
-  const fakeEdgeExe = path.join(tmpRoot, 'edge-tts.exe');
   fs.writeFileSync(fakePy, 'stub', 'utf8');
-  fs.writeFileSync(fakeEdgeExe, 'stub', 'utf8');
   fs.writeFileSync(path.join(modelDir, 'model-steps-3.onnx'), 'onnx', 'utf8');
   fs.writeFileSync(path.join(modelDir, 'vocos-16khz-univ.onnx'), 'vocos', 'utf8');
   fs.writeFileSync(path.join(modelDir, 'tokens.txt'), 'a 0\n', 'utf8');
@@ -1002,50 +780,45 @@ test('P2-5: offline local TTS worker synthesizes WAV, auto-falls back when Edge 
 
   const prevLocal = process.env.LOCALAPPDATA;
   const prevXdg = process.env.XDG_DATA_HOME;
+  const prevWsUrl = process.env.FOLIOPRISM_EDGE_WS_URL;
   const origSpawn = cp.spawn;
   const trPath = require.resolve('../src/translator');
 
   const { EventEmitter } = require('node:events');
   const { PassThrough } = require('node:stream');
-  const wavPayload = Buffer.alloc(160, 0x22);
-  wavPayload.write('RIFF', 0, 'ascii');
-  wavPayload.write('WAVE', 8, 'ascii');
+  const wavHdr = Buffer.alloc(44);
+  wavHdr.write('RIFF', 0, 'ascii'); wavHdr.writeUInt32LE(0xffffffff, 4); wavHdr.write('WAVE', 8, 'ascii');
+  wavHdr.write('fmt ', 12, 'ascii'); wavHdr.writeUInt32LE(16, 16); wavHdr.writeUInt16LE(1, 20);
+  wavHdr.writeUInt16LE(1, 22); wavHdr.writeUInt32LE(16000, 24); wavHdr.writeUInt32LE(32000, 28);
+  wavHdr.writeUInt16LE(2, 32); wavHdr.writeUInt16LE(16, 34); wavHdr.write('data', 36, 'ascii');
+  wavHdr.writeUInt32LE(0xffffffff, 40);
+  const wavChunk1 = Buffer.concat([wavHdr, Buffer.alloc(80, 0x22)]);
+  const wavChunk2 = Buffer.alloc(80, 0x33);
+  const sentCancelIds = [];
 
   try {
     process.env.LOCALAPPDATA = tmpLocal;
     process.env.XDG_DATA_HOME = tmpLocal;
-    cp.spawn = (cmd, args) => {
+    process.env.FOLIOPRISM_EDGE_WS_URL = 'ws://127.0.0.1:1/offline';
+    cp.spawn = (cmd) => {
       const ch = new EventEmitter();
-      ch.pid = 70001;
-      ch.killed = false;
-      ch.exitCode = null;
-      ch.stdin = new PassThrough();
-      ch.stdout = new PassThrough();
-      ch.stderr = new PassThrough();
-      ch.kill = () => {
-        ch.killed = true;
-        ch.exitCode = 0;
-        process.nextTick(() => ch.emit('close', 0));
-        return true;
-      };
+      ch.pid = 70001; ch.killed = false; ch.exitCode = null;
+      ch.stdin = new PassThrough(); ch.stdout = new PassThrough(); ch.stderr = new PassThrough();
+      ch.kill = () => { ch.killed = true; ch.exitCode = 0; process.nextTick(() => ch.emit('close', 0)); return true; };
       if (String(cmd) === fakePy) {
         process.nextTick(() => ch.stdout.write(JSON.stringify({ type: 'ready', kind: 'matcha', sampleRate: 16000 }) + '\n'));
         ch.stdin.on('data', (d) => {
           for (const line of d.toString('utf8').split('\n')) {
             if (!line.trim()) continue;
             const msg = JSON.parse(line);
+            if (msg.type === 'cancel') { sentCancelIds.push(msg.id); continue; }
             if (msg.type === 'synth') {
-              ch.stdout.write(JSON.stringify({ type: 'chunk', id: msg.id, data: wavPayload.toString('base64') }) + '\n');
+              if (String(msg.text).includes('SLOW_CANCEL')) continue;
+              ch.stdout.write(JSON.stringify({ type: 'chunk', id: msg.id, data: wavChunk1.toString('base64') }) + '\n');
+              ch.stdout.write(JSON.stringify({ type: 'chunk', id: msg.id, data: wavChunk2.toString('base64') }) + '\n');
               ch.stdout.write(JSON.stringify({ type: 'end', id: msg.id }) + '\n');
             }
           }
-        });
-      } else {
-        // Edge TTS fails immediately (simulating offline / WebSocket failure)
-        process.nextTick(() => {
-          ch.stderr.write('ClientConnectorError: network unreachable\n');
-          ch.exitCode = 1;
-          ch.emit('close', 1);
         });
       }
       return ch;
@@ -1054,51 +827,135 @@ test('P2-5: offline local TTS worker synthesizes WAV, auto-falls back when Edge 
     delete require.cache[trPath];
     const tr = require('../src/translator');
     tr.updateConfig({ tts: { engine: 'auto' } });
-    // Point edge-tts to fake failing binary via config file reload or directly via config
-    const cfgPath = path.join(appDir, 'config.json');
-    const diskCfg = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
-    diskCfg.tts.edgeTtsPath = fakeEdgeExe;
-    fs.writeFileSync(cfgPath, JSON.stringify(diskCfg, null, 2), 'utf8');
-    delete require.cache[trPath];
-    const tr2 = require('../src/translator');
+    assert.equal(tr.engineInfo().tts.local.available, true, 'local TTS should be detected as available');
 
-    assert.equal(tr2.engineInfo().tts.local.available, true, 'local TTS should be detected as available');
-
-    // Auto mode: Edge fails offline -> transparently falls back to local WAV on the same streamSpeech call
-    const streamRes = await tr2.streamSpeech('Offline fallback test.', { lang: 'en' });
+    // Auto mode: Edge fails offline -> falls back to local WAV and patches streaming RIFF header lengths
+    const streamRes = await tr.streamSpeech('Offline fallback test.', { lang: 'en' });
     assert.equal(streamRes.hit, false);
     const received = [];
     let finalMeta = null;
     await new Promise((resolve, reject) => {
-      streamRes.subscribe({
-        onChunk: (buf, meta) => {
-          received.push(buf);
-          finalMeta = meta;
-        },
-        onEnd: resolve,
-        onError: reject,
-      });
+      streamRes.subscribe({ onChunk: (buf, meta) => { received.push(buf); finalMeta = meta; }, onEnd: resolve, onError: reject });
     });
     assert.ok(finalMeta && finalMeta.engine === 'local' && finalMeta.contentType === 'audio/wav');
-    assert.equal(Buffer.concat(received).slice(0, 4).toString('ascii'), 'RIFF');
+    assert.equal(Buffer.concat(received).subarray(0, 4).toString('ascii'), 'RIFF');
     const savedWav = await streamRes.filePromise;
     assert.ok(savedWav.endsWith('.wav') && fs.existsSync(savedWav), 'offline fallback must cache .wav file');
+    const diskWav = fs.readFileSync(savedWav);
+    assert.equal(diskWav.readUInt32LE(4), diskWav.length - 8, 'cached WAV must have exact RIFF size');
+    assert.equal(diskWav.readUInt32LE(40), diskWav.length - 44, 'cached WAV must have exact data size');
 
-    // Explicit local mode hits the .wav cache directly
-    const hitRes = await tr2.streamSpeech('Offline fallback test.', { lang: 'en', engine: 'local' });
+    // Explicit local mode hits RAM LRU directly with buffer
+    const hitRes = await tr.streamSpeech('Offline fallback test.', { lang: 'en', engine: 'local' });
     assert.equal(hitRes.hit, true);
     assert.equal(hitRes.engine, 'local');
     assert.equal(hitRes.contentType, 'audio/wav');
-    tr2.killAllChildren();
+    assert.ok(Buffer.isBuffer(hitRes.buffer) && hitRes.buffer.length === diskWav.length);
+
+    // 60s offline circuit breaker: next auto request routes directly to local without attempting Edge
+    const res2 = await tr.streamSpeech('Second offline sentence.', { lang: 'en' });
+    assert.equal(res2.engine, 'local', 'circuit breaker must route directly to local within 60s cooldown');
+    await new Promise((resolve, reject) => {
+      res2.subscribe({ onChunk: () => {}, onEnd: resolve, onError: reject });
+    });
+
+    // Cancelling an in-flight local TTS job sends {"type":"cancel","id":...} to local_tts_worker
+    const slowRes = await tr.streamSpeech('SLOW_CANCEL check.', { lang: 'en', engine: 'local' });
+    const unsubSlow = slowRes.subscribe({ onChunk: () => {}, onEnd: () => {}, onError: () => {} });
+    await new Promise((r) => setTimeout(r, 30));
+    unsubSlow();
+    await new Promise((r) => setTimeout(r, 30));
+    assert.ok(sentCancelIds.length >= 1, 'local TTS cancel must send cancel command to Python worker');
+    tr.killAllChildren();
   } finally {
     cp.spawn = origSpawn;
     delete require.cache[trPath];
-    if (prevLocal === undefined) delete process.env.LOCALAPPDATA;
-    else process.env.LOCALAPPDATA = prevLocal;
-    if (prevXdg === undefined) delete process.env.XDG_DATA_HOME;
-    else process.env.XDG_DATA_HOME = prevXdg;
+    if (prevLocal === undefined) delete process.env.LOCALAPPDATA; else process.env.LOCALAPPDATA = prevLocal;
+    if (prevXdg === undefined) delete process.env.XDG_DATA_HOME; else process.env.XDG_DATA_HOME = prevXdg;
+    if (prevWsUrl === undefined) delete process.env.FOLIOPRISM_EDGE_WS_URL; else process.env.FOLIOPRISM_EDGE_WS_URL = prevWsUrl;
     try { fs.rmSync(tmpRoot, { recursive: true, force: true }); } catch (_) {}
   }
-  assert.equal(wavEnded, false);
-  assert.equal(wavStarted, false);
+
+  // 3) Real local_tts_worker.py streaming callback + cancel + single-shot fallback (if host Python exists)
+  const pyBin = ['python', 'python3'].find((c) => cp.spawnSync(c, ['--version'], { windowsHide: true }).status === 0) ||
+    [path.join(process.env.APPDATA || path.join(os.homedir(), 'AppData', 'Roaming'), 'uv', 'tools', 'edge-tts', 'Scripts', 'python.exe')].find((p) => fs.existsSync(p));
+  if (pyBin) {
+    const pyTmp = makeTempDir('fp-local-py-');
+    try {
+      const mDir = path.join(pyTmp, 'model');
+      fs.mkdirSync(mDir, { recursive: true });
+      fs.writeFileSync(path.join(mDir, 'tokens.txt'), 'a 0\n');
+      fs.writeFileSync(path.join(mDir, 'model-steps-3.onnx'), 'x');
+      fs.writeFileSync(path.join(mDir, 'vocos-16khz-univ.onnx'), 'x');
+      fs.writeFileSync(path.join(mDir, 'lexicon.txt'), 'a a\n');
+      fs.writeFileSync(
+        path.join(pyTmp, 'sherpa_onnx.py'),
+        [
+          'import time',
+          'class _Obj:',
+          '    def __init__(self, **kw): self.__dict__.update(kw)',
+          '    def validate(self): return True',
+          'OfflineTtsMatchaModelConfig = OfflineTtsVitsModelConfig = OfflineTtsModelConfig = OfflineTtsConfig = _Obj',
+          'class OfflineTts:',
+          '    sample_rate = 16000',
+          '    def __init__(self, cfg): self.cfg = cfg',
+          '    def generate(self, text, sid=0, speed=1.0, callback=None):',
+          '        if "CANCEL_ME" in text and callback:',
+          '            for i in range(20):',
+          '                if callback([0.1] * 80, i / 20.0) == 0: return _Obj(samples=[], sample_rate=16000)',
+          '                time.sleep(0.02)',
+          '        if "NO_CB" in text and callback is not None:',
+          '            raise TypeError("unexpected keyword argument callback")',
+          '        if callback:',
+          '            callback([0.25] * 60, 0.5)',
+          '            callback([-0.25] * 60, 1.0)',
+          '        return _Obj(samples=[0.25] * 60, sample_rate=16000)',
+        ].join('\n'),
+        'utf8'
+      );
+      const workerPath = path.join(ROOT_DIR, 'src', 'translator', 'python', 'local_tts_worker.py');
+      const proc = cp.spawn(pyBin, ['-u', workerPath, mDir], {
+        windowsHide: true,
+        env: { ...process.env, PYTHONPATH: pyTmp, PYTHONUTF8: '1' },
+        stdio: ['pipe', 'pipe', 'pipe'],
+      });
+      const events = [];
+      await new Promise((resolve, reject) => {
+        let buf = '';
+        const t = setTimeout(() => { proc.kill(); reject(new Error('local_tts_worker timeout')); }, 10000);
+        proc.stdout.on('data', (d) => {
+          buf += d.toString('utf8');
+          let nl;
+          while ((nl = buf.indexOf('\n')) >= 0) {
+            const ln = buf.slice(0, nl).trim(); buf = buf.slice(nl + 1);
+            if (!ln) continue;
+            const msg = JSON.parse(ln);
+            events.push(msg);
+            if (msg.type === 'ready') {
+              proc.stdin.write(JSON.stringify({ type: 'synth', id: 1, text: 'stream two chunks', speed: 1.0 }) + '\n');
+              proc.stdin.write(JSON.stringify({ type: 'synth', id: 2, text: 'NO_CB fallback', speed: 1.0 }) + '\n');
+              proc.stdin.write(JSON.stringify({ type: 'synth', id: 3, text: 'CANCEL_ME job', speed: 1.0 }) + '\n');
+            } else if (msg.type === 'chunk' && msg.id === 3) {
+              proc.stdin.write(JSON.stringify({ type: 'cancel', id: 3 }) + '\n');
+              proc.stdin.write(JSON.stringify({ type: 'ping', id: 9 }) + '\n');
+            } else if (msg.type === 'pong' && msg.id === 9) {
+              proc.stdin.write(JSON.stringify({ type: 'shutdown' }) + '\n');
+            }
+          }
+        });
+        proc.on('close', () => { clearTimeout(t); resolve(); });
+      });
+      const c1 = events.filter((e) => e.id === 1 && e.type === 'chunk').map((e) => Buffer.from(e.data, 'base64'));
+      assert.equal(c1.length, 2, 'callback streaming should emit 2 progressive chunks');
+      assert.equal(c1[0].subarray(0, 4).toString('ascii'), 'RIFF');
+      assert.ok(events.some((e) => e.id === 1 && e.type === 'end'));
+      const c2 = events.filter((e) => e.id === 2 && e.type === 'chunk').map((e) => Buffer.from(e.data, 'base64'));
+      assert.equal(c2.length, 1, 'single-shot TypeError fallback should emit 1 complete WAV chunk');
+      assert.equal(c2[0].subarray(0, 4).toString('ascii'), 'RIFF');
+      assert.ok(events.some((e) => e.id === 2 && e.type === 'end'));
+      assert.equal(events.some((e) => e.id === 3 && e.type === 'end'), false, 'cancelled local TTS job must not emit end');
+    } finally {
+      rmrf(pyTmp);
+    }
+  }
 });

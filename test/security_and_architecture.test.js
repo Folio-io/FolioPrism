@@ -472,7 +472,6 @@ test('P1-2: translator modules are acyclic, strictly layered, <= 800 lines, relo
     'local_tts_worker.py',
     'pdf2zh_wrapper.py',
     'pdf_pages_extract.py',
-    'tts_worker.py',
   ]);
   for (const pyf of pyFiles) {
     const content = fs.readFileSync(path.join(pyDir, pyf), 'utf8');

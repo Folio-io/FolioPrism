@@ -124,6 +124,41 @@ function createTranslateRoutes({ translator }) {
           engine: parsed.searchParams.get('engine') || undefined,
         });
         if (result.hit) {
+          if (Buffer.isBuffer(result.buffer)) {
+            const buf = result.buffer, total = buf.length;
+            const hdrs = {
+              'Content-Type': result.contentType || 'audio/mpeg',
+              'Accept-Ranges': 'bytes',
+              'Cache-Control': TTS_CACHE_HDR,
+              'X-TTS-Voice': result.voice,
+              'X-TTS-Engine': result.engine || 'edge',
+              'X-TTS-Cache': 'ram-hit',
+              'Server-Timing': `tts;desc="ram-hit";dur=${Date.now() - tStart}`,
+            };
+            const rh = req.headers.range;
+            if (rh) {
+              const m = /^bytes=(\d*)-(\d*)$/.exec(String(rh).trim());
+              let s = m && m[1] !== '' ? parseInt(m[1], 10) : null;
+              let e = m && m[2] !== '' ? parseInt(m[2], 10) : null;
+              if (s === null && e === null) { s = 0; e = total - 1; }
+              else if (s === null) { s = Math.max(0, total - e); e = total - 1; }
+              else if (e === null || e >= total) e = total - 1;
+              if (!m || s > e || s >= total) {
+                res.writeHead(416, { 'Content-Type': 'application/json; charset=utf-8', 'Content-Range': `bytes */${total}` });
+                res.end('{"error":"range not satisfiable"}');
+                return true;
+              }
+              hdrs['Content-Length'] = e - s + 1;
+              hdrs['Content-Range'] = `bytes ${s}-${e}/${total}`;
+              res.writeHead(206, hdrs);
+              res.end(req.method === 'HEAD' ? undefined : buf.subarray(s, e + 1));
+              return true;
+            }
+            hdrs['Content-Length'] = total;
+            res.writeHead(200, hdrs);
+            res.end(req.method === 'HEAD' ? undefined : buf);
+            return true;
+          }
           res.setHeader('Cache-Control', TTS_CACHE_HDR);
           res.setHeader('X-TTS-Voice', result.voice);
           res.setHeader('X-TTS-Engine', result.engine || 'edge');

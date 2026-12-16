@@ -1,651 +1,285 @@
 'use strict';
 
-/**
- * PDF 文本/结构化抽取与 PDF 翻译（pdf2zh 调度、缓存键与三段自动回退）
- */
+/** PDF 文本/结构化抽取与 PDF 翻译（pdf2zh 调度、缓存键与三段自动回退） */
+const fs = require('node:fs'), path = require('node:path'), crypto = require('node:crypto'), cp = require('node:child_process');
+const pdfLayout = require(path.join(__dirname, '..', 'shared', 'pdf_layout'));
+const { isBingPdfFailureText, isWrapperFailureText, buildGoogleFallbackArgs, validatePdfInputPath, buildPdf2zhArgs, buildPdf2zhEnv } = require('./pdf_args');
 
-const fs = require('node:fs');
-const path = require('node:path');
-const crypto = require('node:crypto');
-const cp = require('node:child_process');
-const {
-  isBingPdfFailureText,
-  isWrapperFailureText,
-  buildGoogleFallbackArgs,
-  validatePdfInputPath,
-  buildPdf2zhArgs,
-  buildPdf2zhEnv,
-} = require('./pdf_args');
+const readPy = (name) => fs.readFileSync(path.join(__dirname, 'python', name), 'utf8').replace(/\r\n/g, '\n');
+const PDF_PAGES_EXTRACT_SCRIPT = readPy('pdf_pages_extract.py');
+const PDF2ZH_WRAPPER_SCRIPT = readPy('pdf2zh_wrapper.py');
+const PDF_TEXT_EXTRACT_SCRIPT =
+  'import fitz,json,sys;d=fitz.open(sys.argv[1]);n=int(sys.argv[2]) if len(sys.argv)>2 and sys.argv[2].isdigit() else 0;' +
+  'print(json.dumps([d[i].get_text() for i in range(min(len(d),n) if n>0 else len(d))],ensure_ascii=False))';
 
-const PDF_PAGES_EXTRACT_SCRIPT = fs
-  .readFileSync(path.join(__dirname, 'python', 'pdf_pages_extract.py'), 'utf8')
-  .replace(/\r\n/g, '\n');
+const API_KEY_ERRORS = {
+  locked: '当前 API Key 由桌面端系统加密保存，纯浏览器模式无法解密；请改用桌面端或在「翻译设置」中重新填写',
+  unreadable: '已保存的加密 API Key 无法解密（可能更换了系统用户或设备），请在「翻译设置」里重新填写',
+};
+const SERVICE_LABELS = { google: 'Google 免费翻译', bing: 'Bing 免费翻译（长段自动分块）', openai: 'OpenAI 兼容接口' };
+const OPENAI_HINT = 'OpenAI 兼容接口（DeepSeek / GPT / 本地 Ollama）';
+const DEFAULT_ADVICE = `建议：请打开右上角「翻译设置」将服务切换为稳定的 ${OPENAI_HINT} 或 Google 后重试。`;
 
-const PDF2ZH_WRAPPER_SCRIPT = fs
-  .readFileSync(path.join(__dirname, 'python', 'pdf2zh_wrapper.py'), 'utf8')
-  .replace(/\r\n/g, '\n');
+function formatBingFailure(kind, sec, tail) {
+  const table = {
+    timeout: [`Bing 网页翻译失败，自动回退 Google 后在 ${sec} 秒内无响应（可能当前网络无法直连 Google），已快速中止。`, `建议：可在「翻译设置」关闭「Bing 失败时自动回退 Google」省去等待，或切换为 ${OPENAI_HINT}。`],
+    skipped: ['Bing 网页翻译鉴权或请求失败；当前已关闭自动回退 Google，已快速中止。', `建议：可在「翻译设置」切换为 ${OPENAI_HINT}，或在可访问 Google 的网络下开启自动回退。`],
+    fallback: ['Bing 网页翻译鉴权或请求失败，自动切换 Google 免费翻译重试后仍未生成输出 PDF。', DEFAULT_ADVICE],
+    default: ['Bing 网页翻译鉴权或请求失败，PDF 翻译未能生成输出文件。', DEFAULT_ADVICE],
+  };
+  const [reason, advice] = table[kind] || table.default;
+  return `${reason}\n${advice}\n说明：此失败已隔离，正文双语翻译、TTS 朗读与其它文档阅读功能不受影响。${tail ? '\n' + tail : ''}`;
+}
 
 function createPdf({ configStore, runtime, detectLanguage }) {
   const { PDF_CACHE_DIR, ensureDir, pdfLangCode, langInfo } = configStore;
-  const {
-    findPdf2zh,
-    findPdf2zhPython,
-    toolPythonPath,
-    createJob,
-    pushLog,
-    publicJob,
-    trackChild,
-    killChild,
-  } = runtime;
-
+  const { findPdf2zh, findPdf2zhPython, toolPythonPath, createJob, pushLog, publicJob, trackChild, killChild } = runtime;
   let activePdfJob = null;
 
-  /* ------------------------------------------------------------------ */
-  /* PDF 文本与结构化页抽取                                                */
-  /* ------------------------------------------------------------------ */
+  const pyArgs = (script, file, opts) => (Number(opts?.maxPages) > 0 ? ['-c', script, file, String(Math.floor(opts.maxPages))] : ['-c', script, file]);
+  const pdfService = () => { const cfg = configStore.getConfig(), s = cfg.pdf.service || cfg.service; return s === 'openai' || s === 'google' ? s : 'bing'; };
+  const abortActivePdfJob = () => { if (activePdfJob?.status === 'running') activePdfJob.cancelled = true; };
 
-  /** 用 pdf2zh 自带的 PyMuPDF 抽出 PDF 每页文字，供朗读使用 */
-  function extractPdfText(file) {
+  function runPdfPythonJson(args, label) {
     return new Promise((resolve, reject) => {
       const py = findPdf2zhPython() || toolPythonPath();
-      if (!py || !fs.existsSync(py)) {
-        reject(Object.assign(new Error('需要先安装 PDF 引擎'), { code: 'engine-missing' }));
-        return;
-      }
-      const script =
-        'import fitz,json,sys;d=fitz.open(sys.argv[1]);' +
-        'print(json.dumps([p.get_text() for p in d],ensure_ascii=False))';
-      cp.execFile(
-        py,
-        ['-c', script, file],
-        {
-          encoding: 'utf8',
-          maxBuffer: 40 * 1024 * 1024,
-          timeout: 60000,
-          windowsHide: true,
-          env: Object.assign({}, process.env, { PYTHONIOENCODING: 'utf-8', PYTHONUTF8: '1' }),
-        },
-        (err, stdout) => {
-          if (err) {
-            reject(new Error('PDF 文本读取失败：' + err.message));
-            return;
-          }
-          try {
-            const s = String(stdout || '');
-            const a = s.indexOf('[');
-            const b = s.lastIndexOf(']');
-            if (a < 0 || b <= a) throw new Error('empty');
-            resolve(JSON.parse(s.slice(a, b + 1)));
-          } catch (_) {
-            reject(new Error('PDF 文本解析失败'));
-          }
-        }
-      );
+      if (!py || !fs.existsSync(py)) return reject(Object.assign(new Error('需要先安装 PDF 引擎'), { code: 'engine-missing' }));
+      cp.execFile(py, args, {
+        encoding: 'utf8', maxBuffer: 40 * 1024 * 1024, timeout: 60000, windowsHide: true,
+        env: { ...process.env, PYTHONIOENCODING: 'utf-8', PYTHONUTF8: '1' },
+      }, (err, stdout) => {
+        if (err) return reject(new Error(`${label}读取失败：${err.message}`));
+        try {
+          const s = String(stdout || ''), a = s.indexOf('['), b = s.lastIndexOf(']');
+          if (a < 0 || b <= a) throw new Error('empty');
+          resolve(JSON.parse(s.slice(a, b + 1)));
+        } catch (_) { reject(new Error(`${label}解析失败`)); }
+      });
     });
   }
 
-  /** 用 pdf2zh 自带的 PyMuPDF 按页与段落抽取结构化 PDF 文本，供流式阅读逐页/逐段翻译使用 */
-  function extractPdfPages(file) {
-    return new Promise((resolve, reject) => {
-      const py = findPdf2zhPython() || toolPythonPath();
-      if (!py || !fs.existsSync(py)) {
-        reject(Object.assign(new Error('需要先安装 PDF 引擎'), { code: 'engine-missing' }));
-        return;
-      }
-      cp.execFile(
-        py,
-        ['-c', PDF_PAGES_EXTRACT_SCRIPT, file],
-        {
-          encoding: 'utf8',
-          maxBuffer: 40 * 1024 * 1024,
-          timeout: 60000,
-          windowsHide: true,
-          env: Object.assign({}, process.env, { PYTHONIOENCODING: 'utf-8', PYTHONUTF8: '1' }),
-        },
-        (err, stdout) => {
-          if (err) {
-            reject(new Error('PDF 结构化读取失败：' + err.message));
-            return;
-          }
-          try {
-            const s = String(stdout || '');
-            const a = s.indexOf('[');
-            const b = s.lastIndexOf(']');
-            if (a < 0 || b <= a) throw new Error('empty');
-            resolve(JSON.parse(s.slice(a, b + 1)));
-          } catch (_) {
-            reject(new Error('PDF 结构化解析失败'));
-          }
-        }
-      );
-    });
+  const extractPdfText = (file, opts) => runPdfPythonJson(pyArgs(PDF_TEXT_EXTRACT_SCRIPT, file, opts), 'PDF 文本');
+  async function extractPdfPages(file, opts) {
+    const rawPages = await runPdfPythonJson(pyArgs(PDF_PAGES_EXTRACT_SCRIPT, file, opts), 'PDF 结构化');
+    return rawPages.map((pg, idx) =>
+      Array.isArray(pg?.blocks) ? pg : pdfLayout.extractPageBlocks(pg?.items || [], { width: pg?.width || 600, height: pg?.height || 800 }, pg?.page || idx + 1)
+    );
   }
-
   async function detectPdfLanguage(file) {
     try {
-      const pages = await extractPdfText(file);
-      const text = pages.slice(0, 3).join(' ').slice(0, 4000);
-      const d = await detectLanguage(text, { localOnly: true });
-      return d.lang || 'en';
-    } catch (_) {
-      return 'en';
-    }
+      const pages = await extractPdfText(file, { maxPages: 3 });
+      return (await detectLanguage(pages.slice(0, 3).join(' ').slice(0, 4000), { localOnly: true })).lang || 'en';
+    } catch (_) { return 'en'; }
   }
-
-  /* ------------------------------------------------------------------ */
-  /* PDF 翻译（pdf2zh）                                                   */
-  /* ------------------------------------------------------------------ */
 
   function fileKey(file, service) {
     const cfg = configStore.getConfig();
     let st;
-    try {
-      st = fs.statSync(file);
-    } catch (_) {
-      return '';
-    }
-    return crypto
-      .createHash('sha1')
-      .update(
-        [
-          path.resolve(file),
-          st.size,
-          Math.round(st.mtimeMs),
-          service,
-          cfg.sourceLang,
-          cfg.targetLang,
-          'v2',
-        ].join('|')
-      )
-      .digest('hex')
-      .slice(0, 20);
+    try { st = fs.statSync(file); } catch (_) { return ''; }
+    return crypto.createHash('sha1')
+      .update([path.resolve(file), st.size, Math.round(st.mtimeMs), service, cfg.sourceLang, cfg.targetLang, 'v2'].join('|'))
+      .digest('hex').slice(0, 20);
   }
 
   function findOutputs(key) {
-    const dir = path.join(PDF_CACHE_DIR, key);
-    const out = { dual: '', mono: '', dir };
-    let files = [];
-    try {
-      files = fs.readdirSync(dir, { withFileTypes: true });
-    } catch (_) {
-      return out;
-    }
-    const all = [];
-    for (const f of files) {
+    const dir = path.join(PDF_CACHE_DIR, key), out = { dual: '', mono: '', dir }, pdfs = [];
+    let entries;
+    try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch (_) { return out; }
+    for (const f of entries) {
       const full = path.join(dir, f.name);
-      if (f.isFile() && /\.pdf$/i.test(f.name)) all.push(full);
-      else if (f.isDirectory()) {
-        try {
-          for (const g of fs.readdirSync(full)) {
-            if (/\.pdf$/i.test(g)) all.push(path.join(full, g));
-          }
-        } catch (_) {
-          /* ignore */
-        }
-      }
+      if (f.isFile() && /\.pdf$/i.test(f.name)) pdfs.push(full);
+      else if (f.isDirectory()) try { for (const g of fs.readdirSync(full)) if (/\.pdf$/i.test(g)) pdfs.push(path.join(full, g)); } catch (_) {}
     }
-    for (const p of all) {
+    for (const p of pdfs) {
       const base = path.basename(p).toLowerCase();
-      if (/-dual\.pdf$/.test(base)) out.dual = p;
-      else if (/-mono\.pdf$/.test(base)) out.mono = p;
+      if (/-dual\.pdf$/.test(base)) out.dual = p; else if (/-mono\.pdf$/.test(base)) out.mono = p;
     }
     return out;
   }
 
   function outputUrls(key) {
-    const o = findOutputs(key);
-    return {
-      key,
-      dual: o.dual ? '/api/pdf-result?key=' + encodeURIComponent(key) + '&kind=dual' : '',
-      mono: o.mono ? '/api/pdf-result?key=' + encodeURIComponent(key) + '&kind=mono' : '',
-    };
+    const o = findOutputs(key), q = encodeURIComponent(key);
+    return { key, dual: o.dual ? `/api/pdf-result?key=${q}&kind=dual` : '', mono: o.mono ? `/api/pdf-result?key=${q}&kind=mono` : '' };
   }
-
   function getPdfFile(key, kind) {
     const k = String(key || '');
-    if (!/^[a-f0-9]{8,40}$/i.test(k)) return '';
-    const o = findOutputs(k);
-    return kind === 'mono' ? o.mono : o.dual;
+    return /^[a-f0-9]{8,40}$/i.test(k) ? (kind === 'mono' ? findOutputs(k).mono : findOutputs(k).dual) : '';
   }
-
-  function pdfService() {
-    const cfg = configStore.getConfig();
-    const s = cfg.pdf.service || cfg.service;
-    if (s === 'openai') return 'openai';
-    if (s === 'google') return 'google';
-    return 'bing';
-  }
-
   function cachedPdf(file) {
-    const service = pdfService();
-    const key = fileKey(file, service);
-    if (!key) return null;
-    const urls = outputUrls(key);
-    if (!urls.dual && !urls.mono) return null;
-    return urls;
+    const key = fileKey(file, pdfService()), urls = key ? outputUrls(key) : null;
+    return urls && (urls.dual || urls.mono) ? urls : null;
   }
-
-  /**
-   * 某个 PDF 当前的翻译状态：正在跑的任务或已有缓存。
-   * 页面刷新后用它把轮询接回来，而不是只知道“有任务在忙”。
-   */
   function currentPdfJob(file) {
     const key = fileKey(String(file || ''), pdfService());
     if (!key) return { job: null, output: null };
-    if (activePdfJob && activePdfJob.status === 'running' && activePdfJob.meta.key === key) {
-      return { job: publicJob(activePdfJob), output: outputUrls(key) };
-    }
     const output = outputUrls(key);
-    if (output.dual || output.mono) return { job: null, output: output };
-    return { job: null, output: null };
+    if (activePdfJob?.status === 'running' && activePdfJob.meta.key === key) return { job: publicJob(activePdfJob), output };
+    return { job: null, output: output.dual || output.mono ? output : null };
   }
-
   function cancelPdfJob(id) {
     const job = activePdfJob;
-    if (!job || job.status !== 'running') return publicJob(job);
-    // 带 id 时只允许取消该任务：以前任意窗口点「取消」都会杀掉全局唯一任务，
-    // 同时开两个 PDF 时会出现「取消 A 结果 B 停了」。
-    if (id && String(id) !== String(job.id)) return publicJob(job);
-    job.cancelled = true;
-    job.status = 'error';
-    job.error = '已取消翻译';
+    if (!job || job.status !== 'running' || (id && String(id) !== String(job.id))) return publicJob(job);
+    Object.assign(job, { cancelled: true, status: 'error', error: '已取消翻译', endedAt: Date.now() });
     job.log.push('用户取消了翻译，正在终止 pdf2zh');
-    job.endedAt = Date.now();
     if (job.child) killChild(job.child);
     activePdfJob = null;
     return publicJob(job);
   }
 
-  function abortActivePdfJob() {
-    if (activePdfJob && activePdfJob.status === 'running') {
-      activePdfJob.cancelled = true;
-    }
-  }
-
   function validatePdfLanguages(configSource, detectedLang, targetLang) {
-    const detectedCode = pdfLangCode(detectedLang || 'en');
-    const targetCode = pdfLangCode(targetLang || 'zh-CN');
+    const detectedCode = pdfLangCode(detectedLang || 'en'), targetCode = pdfLangCode(targetLang || 'zh-CN');
     const explicitSrc = Boolean(configSource && configSource !== 'auto');
     const sourceCode = explicitSrc ? pdfLangCode(configSource) : detectedCode;
     if (sourceCode === targetCode) {
-      return {
-        ok: false,
-        sourceCode,
-        targetCode,
-        detectedCode,
-        error:
-          '原文语言与译文语言相同（均为 ' +
-          targetCode +
-          '），请在「翻译设置」中调整原文或译文语言。',
-      };
+      return { ok: false, sourceCode, targetCode, detectedCode, error: `原文语言与译文语言相同（均为 ${targetCode}），请在「翻译设置」中调整原文或译文语言。` };
     }
     if (explicitSrc && detectedCode === targetCode && detectedCode !== sourceCode) {
-      const dInfo = langInfo(detectedLang) || langInfo(detectedCode);
-      const sInfo = langInfo(configSource);
-      const tInfo = langInfo(targetLang);
-      const dName = (dInfo && dInfo.name) || detectedCode;
-      const sName = (sInfo && sInfo.name) || sourceCode;
-      const tName = (tInfo && tInfo.name) || targetCode;
-      return {
-        ok: false,
-        sourceCode,
-        targetCode,
-        detectedCode,
-        error:
-          '检测到 PDF 原文为「' +
-          dName +
-          '」，与当前译文语言相同（当前设置为 ' +
-          sName +
-          ' → ' +
-          tName +
-          '）。请在「翻译设置」中将原文语言改为「自动检测」并调整译文语言。',
-      };
+      const dName = (langInfo(detectedLang) || langInfo(detectedCode))?.name || detectedCode;
+      const sName = langInfo(configSource)?.name || sourceCode, tName = langInfo(targetLang)?.name || targetCode;
+      return { ok: false, sourceCode, targetCode, detectedCode, error: `检测到 PDF 原文为「${dName}」，与当前译文语言相同（当前设置为 ${sName} → ${tName}）。请在「翻译设置」中将原文语言改为「自动检测」并调整译文语言。` };
     }
     return { ok: true, sourceCode, targetCode, detectedCode };
   }
 
+  const clearJobHandles = (job, timer) => { clearTimeout(timer); job.child = null; if (activePdfJob === job) activePdfJob = null; };
+
   async function startPdfTranslate(file, opts) {
-    const cfg = configStore.getConfig();
-    const keyMeta = configStore.getKeyMeta();
-    const o = opts || {};
-    const force = Boolean(o.force);
-    const p = validatePdfInputPath(file);
-
-    const exe = findPdf2zh();
-    if (!exe) {
-      throw Object.assign(new Error('PDF 翻译引擎尚未安装'), { code: 'engine-missing' });
-    }
-
+    const cfg = configStore.getConfig(), keyMeta = configStore.getKeyMeta();
+    const o = opts || {}, force = Boolean(o.force), p = validatePdfInputPath(file), exe = findPdf2zh();
+    if (!exe) throw Object.assign(new Error('PDF 翻译引擎尚未安装'), { code: 'engine-missing' });
     const service = pdfService();
-    if (service === 'openai' && !cfg.openai.apiKey) {
-      if (keyMeta.storage === 'locked') {
-        throw Object.assign(
-          new Error('当前 API Key 由桌面端系统加密保存，纯浏览器模式无法解密；请改用桌面端或在「翻译设置」中重新填写'),
-          { code: 'bad-request' }
-        );
-      }
-      if (keyMeta.storage === 'unreadable') {
-        throw Object.assign(
-          new Error('已保存的加密 API Key 无法解密（可能更换了系统用户或设备），请在「翻译设置」里重新填写'),
-          { code: 'bad-request' }
-        );
-      }
+    if (service === 'openai' && !cfg.openai.apiKey && API_KEY_ERRORS[keyMeta.storage]) {
+      throw Object.assign(new Error(API_KEY_ERRORS[keyMeta.storage]), { code: 'bad-request' });
     }
-    const key = fileKey(p, service);
-    const cached = outputUrls(key);
+    const key = fileKey(p, service), cached = outputUrls(key);
     if (!force && (cached.dual || cached.mono)) {
-      const job = createJob('pdf', { file: p, key, service, cached: true });
-      job.status = 'done';
-      job.progress = 100;
-      job.endedAt = Date.now();
+      const job = Object.assign(createJob('pdf', { file: p, key, service, cached: true }), { status: 'done', progress: 100, endedAt: Date.now() });
       job.log.push('使用已有缓存');
       return { job: publicJob(job), output: cached, cached: true };
     }
-
-    if (activePdfJob && activePdfJob.status === 'running') {
-      if (activePdfJob.meta.key === key) {
-        return { job: publicJob(activePdfJob), output: outputUrls(key) };
-      }
-      throw Object.assign(new Error('已有 PDF 正在翻译，请等它完成'), {
-        code: 'busy',
-        job: publicJob(activePdfJob),
-      });
+    if (activePdfJob?.status === 'running') {
+      if (activePdfJob.meta.key === key) return { job: publicJob(activePdfJob), output: outputUrls(key) };
+      throw Object.assign(new Error('已有 PDF 正在翻译，请等它完成'), { code: 'busy', job: publicJob(activePdfJob) });
     }
 
     const outDir = path.join(PDF_CACHE_DIR, key);
     ensureDir(outDir);
-
-    // 先占位再 await：语言检测可能耗时几秒，两个并发请求以前都能通过
-    // busy 检查，各自 spawn 一个 pdf2zh 往同一个缓存目录里写
     const job = createJob('pdf', { file: p, key, service });
     activePdfJob = job;
     job.log.push('引擎：' + exe);
 
-    const detected = await detectPdfLanguage(p);
-    const curCfg = configStore.getConfig();
+    const detected = await detectPdfLanguage(p), curCfg = configStore.getConfig();
     const langCheck = validatePdfLanguages(curCfg.sourceLang, detected, curCfg.targetLang);
     if (!langCheck.ok) {
-      job.status = 'error';
-      job.error = langCheck.error;
-      job.endedAt = Date.now();
+      Object.assign(job, { status: 'error', error: langCheck.error, endedAt: Date.now() });
       activePdfJob = null;
       throw Object.assign(new Error(langCheck.error), { code: 'lang-mismatch' });
     }
+    const { sourceCode, targetCode } = langCheck;
+    Object.assign(job.meta, { source: sourceCode, target: targetCode });
+    job.log.push(`语言：${sourceCode} → ${targetCode}`, '服务：' + (SERVICE_LABELS[service] || SERVICE_LABELS.openai));
+    if (job.status !== 'running') return { job: publicJob(job), output: outputUrls(key) };
+    if (force) for (const f of Object.values(findOutputs(key)).slice(0, 2)) if (f) try { fs.unlinkSync(f); } catch (_) {}
 
-    const sourceCode = langCheck.sourceCode;
-    const targetCode = langCheck.targetCode;
-    job.meta.source = sourceCode;
-    job.meta.target = targetCode;
-    job.log.push('语言：' + sourceCode + ' → ' + targetCode);
-    job.log.push(
-      '服务：' +
-        (service === 'google'
-          ? 'Google 免费翻译'
-          : service === 'bing'
-            ? 'Bing 免费翻译（长段自动分块）'
-            : 'OpenAI 兼容接口')
-    );
-    // 检测期间可能已被取消/应用退出
-    if (job.status !== 'running') {
-      return { job: publicJob(job), output: outputUrls(key) };
-    }
-
-    if (force) {
-      const oldOut = findOutputs(key);
-      for (const oldFile of [oldOut.dual, oldOut.mono]) {
-        if (oldFile) {
-          try { fs.unlinkSync(oldFile); } catch (_) { /* ignore */ }
-        }
-      }
-    }
-
-    const args = buildPdf2zhArgs({
-      file: p,
-      outDir,
-      sourceCode,
-      targetCode,
-      service,
-      force,
-      extraArgs: curCfg.pdf.extraArgs,
-    });
+    const args = buildPdf2zhArgs({ file: p, outDir, sourceCode, targetCode, service, force, extraArgs: curCfg.pdf.extraArgs });
     const env = buildPdf2zhEnv(curCfg, service);
-
-    const fallbackToGoogle =
-      typeof o.fallbackToGoogle === 'boolean'
-        ? o.fallbackToGoogle
-        : curCfg.pdf.fallbackToGoogle !== false;
-    const rawFallbackSec = Number(curCfg.pdf.fallbackTimeoutSec);
-    const fallbackTimeoutSec = Number.isFinite(rawFallbackSec)
-      ? Math.max(5, Math.min(120, Math.round(rawFallbackSec)))
-      : 15;
-    const googleFallbackTimeoutMs =
-      Number.isFinite(Number(o.googleFallbackTimeoutMs)) && Number(o.googleFallbackTimeoutMs) > 0
-        ? Math.round(Number(o.googleFallbackTimeoutMs))
-        : fallbackTimeoutSec * 1000;
-
-    job.meta.activeService = service;
-    job.meta.phase = service === 'bing' ? 'bing-wrapper' : 'direct';
-    job.meta.fallbackEnabled = fallbackToGoogle;
-    job.meta.fallbackTimeoutSec = fallbackTimeoutSec;
+    const fallbackToGoogle = typeof o.fallbackToGoogle === 'boolean' ? o.fallbackToGoogle : curCfg.pdf.fallbackToGoogle !== false;
+    const rawSec = Number(curCfg.pdf.fallbackTimeoutSec);
+    const fallbackTimeoutSec = Number.isFinite(rawSec) ? Math.max(5, Math.min(120, Math.round(rawSec))) : 15;
+    const googleFallbackTimeoutMs = Number(o.googleFallbackTimeoutMs) > 0 ? Math.round(Number(o.googleFallbackTimeoutMs)) : fallbackTimeoutSec * 1000;
+    Object.assign(job.meta, { activeService: service, phase: service === 'bing' ? 'bing-wrapper' : 'direct', fallbackEnabled: fallbackToGoogle, fallbackTimeoutSec });
 
     const timer = setTimeout(() => {
       if (job.status !== 'running') return;
-      job.cancelled = true;
-      job.log.push('翻译超时（45 分钟），已终止');
-      killChild(job.child);
+      job.cancelled = true; job.log.push('翻译超时（45 分钟），已终止'); killChild(job.child);
     }, 45 * 60 * 1000);
-    if (timer.unref) timer.unref();
+    timer.unref?.();
 
-    let usedNativeFallback = false;
-    let usedGoogleFallback = false;
-
-    function finishPdfJobError(msg) {
-      clearTimeout(timer);
-      job.status = 'error';
-      job.error = msg;
-      job.child = null;
-      job.endedAt = Date.now();
-      if (activePdfJob === job) activePdfJob = null;
-    }
+    let usedNativeFallback = false, usedGoogleFallback = false;
+    const finishError = (msg) => { Object.assign(job, { status: 'error', error: msg, endedAt: Date.now() }); clearJobHandles(job, timer); };
+    const tryNativeFallback = (phase) => {
+      if (phase !== 'bing-wrapper' || usedNativeFallback || !exe) return false;
+      usedNativeFallback = true; job.meta.wrapperFallback = true;
+      job.log.push('[FolioPrism] Bing 包装注入不兼容，已回退原生 pdf2zh 执行');
+      spawnPdfChild(exe, args, 'bing-native');
+      return true;
+    };
 
     function spawnPdfChild(cmd, cArgs, phase) {
       if (job.cancelled || job.status !== 'running') return;
       job.meta.phase = phase;
       job.meta.activeService = phase === 'google-fallback' ? 'google' : service;
-      if (phase === 'bing-native' || phase === 'google-fallback') {
-        job.progress = 0;
-      }
+      if (phase === 'bing-native' || phase === 'google-fallback') job.progress = 0;
       let child;
-      try {
-        child = cp.spawn(cmd, cArgs, { cwd: outDir, env, windowsHide: true });
-      } catch (e) {
-        if (phase === 'bing-wrapper' && !usedNativeFallback && exe) {
-          usedNativeFallback = true;
-          job.meta.wrapperFallback = true;
-          job.log.push('[FolioPrism] Bing 包装注入不兼容，已回退原生 pdf2zh 执行');
-          spawnPdfChild(exe, args, 'bing-native');
-          return;
-        }
-        finishPdfJobError('启动 pdf2zh 失败：' + e.message);
-        return;
-      }
+      try { child = cp.spawn(cmd, cArgs, { cwd: outDir, env, windowsHide: true }); }
+      catch (e) { if (!tryNativeFallback(phase)) finishError('启动 pdf2zh 失败：' + e.message); return; }
       job.child = trackChild(child);
 
-      let phaseSettled = false;
-      let phaseTimedOut = false;
-      let phaseTimer = null;
-      const clearPhaseTimer = () => {
-        if (phaseTimer) {
-          clearTimeout(phaseTimer);
-          phaseTimer = null;
-        }
-      };
+      let phaseSettled = false, phaseTimedOut = false, phaseTimer = null;
+      const clearPhaseTimer = () => { if (phaseTimer) { clearTimeout(phaseTimer); phaseTimer = null; } };
       if (phase === 'google-fallback') {
         phaseTimer = setTimeout(() => {
           if (phaseSettled || job.cancelled || job.status !== 'running') return;
-          phaseTimedOut = true;
-          job.meta.fallbackTimedOut = true;
-          job.log.push(
-            '[FolioPrism] Google 回退超时（' +
-              fallbackTimeoutSec +
-              ' 秒内无进度，可能当前网络无法直连 Google），已快速中止'
-          );
-          killChild(child);
-          onPhaseDone(1, null);
+          phaseTimedOut = true; job.meta.fallbackTimedOut = true;
+          job.log.push(`[FolioPrism] Google 回退超时（${fallbackTimeoutSec} 秒内无进度，可能当前网络无法直连 Google），已快速中止`);
+          killChild(child); onPhaseDone(1, null);
         }, googleFallbackTimeoutMs);
-        if (phaseTimer.unref) phaseTimer.unref();
+        phaseTimer.unref?.();
       }
 
       const phaseLog = [];
       const onData = (d) => {
         const s = d.toString();
         pushLog(job, s);
-        if (phaseTimer) {
-          const ms = s.match(/(\d{1,3})%/g);
-          if (ms && ms.some((tok) => parseInt(tok, 10) > 0)) {
-            clearPhaseTimer();
-          }
-        }
-        for (const line of s.split(/\r\n|\n|\r/)) {
-          if (line.trim()) phaseLog.push(line.slice(0, 500));
-        }
+        if (phaseTimer && (s.match(/(\d{1,3})%/g) || []).some((tok) => parseInt(tok, 10) > 0)) clearPhaseTimer();
+        for (const line of s.split(/\r\n|\n|\r/)) if (line.trim()) phaseLog.push(line.slice(0, 500));
         if (phaseLog.length > 200) phaseLog.splice(0, phaseLog.length - 200);
       };
-      if (child.stdout) child.stdout.on('data', onData);
-      if (child.stderr) child.stderr.on('data', onData);
+      child.stdout?.on('data', onData); child.stderr?.on('data', onData);
 
       const onPhaseDone = (code, spawnErr) => {
         if (phaseSettled) return;
-        phaseSettled = true;
-        clearPhaseTimer();
-        if (job.cancelled || job.status !== 'running') {
-          clearTimeout(timer);
-          job.child = null;
-          if (activePdfJob === job) activePdfJob = null;
-          return;
-        }
-
+        phaseSettled = true; clearPhaseTimer();
+        if (job.cancelled || job.status !== 'running') return clearJobHandles(job, timer);
         const urls = outputUrls(key);
         if (urls.dual || urls.mono) {
-          clearTimeout(timer);
-          job.status = 'done';
-          job.progress = 100;
-          job.log.push(
-            phase === 'google-fallback' ? '翻译完成（通过 Google 回退通道）' : '翻译完成'
-          );
-          job.child = null;
-          job.endedAt = Date.now();
-          if (activePdfJob === job) activePdfJob = null;
-          return;
+          Object.assign(job, { status: 'done', progress: 100, endedAt: Date.now() });
+          job.log.push(phase === 'google-fallback' ? '翻译完成（通过 Google 回退通道）' : '翻译完成');
+          return clearJobHandles(job, timer);
         }
-
         const phaseText = phaseLog.join('\n') + (spawnErr ? '\n' + spawnErr.message : '');
-
-        if (
-          phase === 'bing-wrapper' &&
-          !usedNativeFallback &&
-          exe &&
-          isWrapperFailureText(phaseText, code, spawnErr)
-        ) {
-          usedNativeFallback = true;
-          job.meta.wrapperFallback = true;
-          job.log.push('[FolioPrism] Bing 包装注入不兼容，已回退原生 pdf2zh 执行');
-          spawnPdfChild(exe, args, 'bing-native');
-          return;
-        }
-
-        if (
-          service === 'bing' &&
-          (phase === 'bing-wrapper' || phase === 'bing-native') &&
-          !usedGoogleFallback &&
-          isBingPdfFailureText(phaseText)
-        ) {
+        if (isWrapperFailureText(phaseText, code, spawnErr) && tryNativeFallback(phase)) return;
+        if (service === 'bing' && (phase === 'bing-wrapper' || phase === 'bing-native') && !usedGoogleFallback && isBingPdfFailureText(phaseText)) {
           if (fallbackToGoogle) {
-            usedGoogleFallback = true;
-            job.meta.fallbackService = 'google';
-            job.log.push(
-              '[FolioPrism] Bing 网页翻译鉴权或请求失败，已自动切换 Google 免费翻译重试（首进度超时 ' +
-                fallbackTimeoutSec +
-                ' 秒）'
-            );
-            spawnPdfChild(exe, buildGoogleFallbackArgs(args), 'google-fallback');
-            return;
+            usedGoogleFallback = true; job.meta.fallbackService = 'google';
+            job.log.push(`[FolioPrism] Bing 网页翻译鉴权或请求失败，已自动切换 Google 免费翻译重试（首进度超时 ${fallbackTimeoutSec} 秒）`);
+            return spawnPdfChild(exe, buildGoogleFallbackArgs(args), 'google-fallback');
           }
           job.meta.fallbackSkipped = true;
           job.log.push('[FolioPrism] Bing 网页翻译失败；已关闭自动回退 Google，快速中止');
         }
-
         const tail = job.log.slice(-8).join('\n');
-        if (spawnErr) {
-          finishPdfJobError('启动 pdf2zh 失败：' + spawnErr.message + (tail ? '\n' + tail : ''));
-          return;
-        }
+        if (spawnErr) return finishError('启动 pdf2zh 失败：' + spawnErr.message + (tail ? '\n' + tail : ''));
         if (service === 'bing' && (usedGoogleFallback || isBingPdfFailureText(phaseText))) {
-          let reasonLine = 'Bing 网页翻译鉴权或请求失败，PDF 翻译未能生成输出文件。';
-          let adviceLine =
-            '建议：请打开右上角「翻译设置」将服务切换为稳定的 OpenAI 兼容接口（DeepSeek / GPT / 本地 Ollama）或 Google 后重试。';
-          if (phaseTimedOut) {
-            reasonLine =
-              'Bing 网页翻译失败，自动回退 Google 后在 ' +
-              fallbackTimeoutSec +
-              ' 秒内无响应（可能当前网络无法直连 Google），已快速中止。';
-            adviceLine =
-              '建议：可在「翻译设置」关闭「Bing 失败时自动回退 Google」省去等待，或切换为 OpenAI 兼容接口（DeepSeek / GPT / 本地 Ollama）。';
-          } else if (job.meta.fallbackSkipped) {
-            reasonLine = 'Bing 网页翻译鉴权或请求失败；当前已关闭自动回退 Google，已快速中止。';
-            adviceLine =
-              '建议：可在「翻译设置」切换为 OpenAI 兼容接口（DeepSeek / GPT / 本地 Ollama），或在可访问 Google 的网络下开启自动回退。';
-          } else if (usedGoogleFallback) {
-            reasonLine = 'Bing 网页翻译鉴权或请求失败，自动切换 Google 免费翻译重试后仍未生成输出 PDF。';
-          }
-          finishPdfJobError(
-            reasonLine +
-              '\n' +
-              adviceLine +
-              '\n说明：此失败已隔离，正文双语翻译、TTS 朗读与其它文档阅读功能不受影响。' +
-              (tail ? '\n' + tail : '')
-          );
-          return;
+          const kind = phaseTimedOut ? 'timeout' : job.meta.fallbackSkipped ? 'skipped' : usedGoogleFallback ? 'fallback' : 'default';
+          return finishError(formatBingFailure(kind, fallbackTimeoutSec, tail));
         }
-        finishPdfJobError(
-          code === 0
-            ? 'pdf2zh 结束了，但没有找到输出 PDF。\n' + tail
-            : 'pdf2zh 退出码 ' + code + '\n' + tail
-        );
+        finishError(code === 0 ? 'pdf2zh 结束了，但没有找到输出 PDF。\n' + tail : `pdf2zh 退出码 ${code}\n${tail}`);
       };
-
       child.on('error', (e) => onPhaseDone(null, e));
       child.on('close', (code) => onPhaseDone(code, null));
     }
 
     const py = service === 'bing' ? findPdf2zhPython() : '';
-    if (service === 'bing' && py) {
-      spawnPdfChild(py, ['-u', '-c', PDF2ZH_WRAPPER_SCRIPT, ...args], 'bing-wrapper');
-    } else {
-      spawnPdfChild(exe, args, service === 'bing' ? 'bing-native' : 'direct');
-    }
-
+    if (service === 'bing' && py) spawnPdfChild(py, ['-u', '-c', PDF2ZH_WRAPPER_SCRIPT, ...args], 'bing-wrapper');
+    else spawnPdfChild(exe, args, service === 'bing' ? 'bing-native' : 'direct');
     return { job: publicJob(job), output: outputUrls(key) };
   }
 
   return {
-    extractPdfText,
-    extractPdfPages,
-    detectPdfLanguage,
-    startPdfTranslate,
-    cachedPdf,
-    currentPdfJob,
-    cancelPdfJob,
-    outputUrls,
-    getPdfFile,
-    validatePdfLanguages,
-    getActivePdfJob: () => activePdfJob,
-    abortActivePdfJob,
+    extractPdfText, extractPdfPages, detectPdfLanguage, startPdfTranslate, cachedPdf, currentPdfJob,
+    cancelPdfJob, outputUrls, getPdfFile, validatePdfLanguages, getActivePdfJob: () => activePdfJob, abortActivePdfJob,
   };
 }
 
-module.exports = {
-  createPdf,
-  PDF2ZH_WRAPPER_SCRIPT,
-  PDF_PAGES_EXTRACT_SCRIPT,
-};
+module.exports = { createPdf, PDF2ZH_WRAPPER_SCRIPT, PDF_PAGES_EXTRACT_SCRIPT };

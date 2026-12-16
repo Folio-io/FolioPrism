@@ -1,248 +1,150 @@
 'use strict';
 
-/**
- * 文本翻译引擎（Bing / Google / OpenAI 兼容）、文本缓存、有道查词与语言检测
- */
+/** 文本翻译引擎（Bing / Google / OpenAI 兼容）、文本缓存、查词与语言检测 */
 
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { requestRetry, requestFull, mapLimit } = require('./http');
 const {
-  BING_UA,
-  posInt,
-  splitLong,
-  googleEndpoints,
-  parseGoogleBody,
-  parseJsonArray,
-  heuristicLang,
-  bingLang,
-  bingPostHeaders,
-  targetLanguageName,
+  BING_UA, posInt, splitLong, googleEndpoints, parseGoogleBody, parseJsonArray,
+  heuristicLang, bingLang, bingPostHeaders, targetLanguageName, lemmatizeEnglish, offlineDictLookup,
 } = require('./engines_helpers');
 const glossaryMod = require(path.join(__dirname, '..', 'shared', 'glossary'));
 
+const PACK_SEP = '\n<<<FP>>>\n', PACK_SPLIT_RE = /\s*<<<\s*FP\s*>>>\s*/i, SINGLE_ASCII_RE = /^[A-Za-z][A-Za-z'-]{1,30}$/;
+const parseJson = (raw, msg) => { try { return JSON.parse(raw); } catch (_) { throw new Error(msg); } };
+const abortErr = (sig) => sig?.reason || Object.assign(new Error('Aborted'), { name: 'AbortError' });
+
+function chunkItems(items, maxChars, maxCount, sepLen = 0, solo = null) {
+  const groups = [];
+  let cur = [], size = 0;
+  for (const p of items) {
+    if (solo?.(p)) { if (cur.length) { groups.push(cur); cur = []; size = 0; } groups.push([p]); continue; }
+    const add = p.text.length + (cur.length ? sepLen : 0);
+    if (cur.length && (cur.length >= maxCount || size + add > maxChars)) { groups.push(cur); cur = []; size = 0; }
+    cur.push(p); size += cur.length === 1 ? p.text.length : add;
+  }
+  if (cur.length) groups.push(cur);
+  return groups;
+}
+
+async function joinInflight(map, key, signal, fn) {
+  let e = map.get(key);
+  if (!e) {
+    const ac = new AbortController();
+    e = { ac, refs: 0, promise: fn(ac.signal).finally(() => { if (map.get(key) === e) map.delete(key); }) };
+    map.set(key, e);
+  }
+  e.refs++;
+  if (!signal) return e.promise.finally(() => { e.refs--; });
+  let aborted = false, onAbort;
+  try {
+    return await Promise.race([e.promise, new Promise((_, rej) => {
+      onAbort = () => { aborted = true; if (--e.refs <= 0) e.ac.abort(); rej(abortErr(signal)); };
+      signal.addEventListener('abort', onAbort, { once: true });
+    })]);
+  } finally { if (!aborted) { signal.removeEventListener('abort', onAbort); e.refs--; } }
+}
+
 function createEngines({ configStore }) {
-  const { LANGS, baseLang, detectScriptLang, ensureDir, APP_DIR, TEXT_CACHE_FILE } = configStore;
-
-  /* ------------------------------------------------------------------ */
-  /* 文本缓存                                                             */
-  /* ------------------------------------------------------------------ */
-
-  const textCache = new Map();
-  let cacheDirty = false;
-  let cacheTimer = null;
-
-  (function loadTextCache() {
-    try {
-      const raw = JSON.parse(fs.readFileSync(TEXT_CACHE_FILE, 'utf8'));
-      if (raw && typeof raw === 'object') {
-        for (const k of Object.keys(raw)) {
-          if (typeof raw[k] === 'string') textCache.set(k, raw[k]);
-        }
-      }
-    } catch (_) {
-      /* 首次运行没有缓存 */
-    }
-  })();
+  const { LANGS, baseLang, detectScriptLang, APP_DIR, TEXT_CACHE_FILE } = configStore;
+  const textCache = new Map(), glossaryMemo = new Map(), inflightDict = new Map();
+  let cacheDirty = false, cacheSaving = false, cacheTimer = null, lastCfgRef = null, googleHostIdx = 0;
+  try {
+    const raw = JSON.parse(fs.readFileSync(TEXT_CACHE_FILE, 'utf8'));
+    if (raw && typeof raw === 'object') for (const [k, v] of Object.entries(raw)) if (typeof v === 'string' || (v && typeof v === 'object')) textCache.set(k, v);
+  } catch (_) {}
 
   function effectiveGlossary(dir) {
-    const cfg = configStore.getConfig();
-    const style = glossaryMod.normalizeStyle(cfg.translationStyle);
-    const eff = glossaryMod.resolveEffectiveGlossary(cfg.glossary, dir || '');
-    return { style, eff, glossaryHash: glossaryMod.glossaryFingerprint(style, eff.entries) };
+    const cfg = configStore.getConfig(), key = String(dir || '');
+    if (cfg !== lastCfgRef) { lastCfgRef = cfg; glossaryMemo.clear(); }
+    let hit = glossaryMemo.get(key);
+    if (!hit) {
+      const style = glossaryMod.normalizeStyle(cfg.translationStyle), eff = glossaryMod.resolveEffectiveGlossary(cfg.glossary, key);
+      hit = { style, eff, glossaryHash: glossaryMod.glossaryFingerprint(style, eff.entries) };
+      if (glossaryMemo.size > 64) glossaryMemo.clear();
+      glossaryMemo.set(key, hit);
+    }
+    return hit;
   }
 
-  function cacheKey(service, target, text, opts) {
-    const o = opts || {};
-    const raw =
-      service === 'openai'
-        ? ['openai', target, o.model || '', o.style || '', o.glossaryHash || '', text].join('\u0000')
-        : service + '\u0000' + target + '\u0000' + text;
-    return crypto.createHash('sha1').update(raw).digest('hex');
+  const cacheKey = (svc, target, text, o = {}) => crypto.createHash('sha1').update(
+    svc === 'openai' ? ['openai', target, o.model || '', o.style || '', o.glossaryHash || '', text].join('\u0000') : `${svc}\u0000${target}\u0000${text}`
+  ).digest('hex');
+
+  async function flushCache() {
+    if (cacheSaving || !cacheDirty) return;
+    cacheSaving = true; cacheDirty = false;
+    const tmp = `${TEXT_CACHE_FILE}.${process.pid}.${Date.now()}.tmp`;
+    try {
+      await fs.promises.mkdir(APP_DIR, { recursive: true });
+      if (textCache.size > 4000) { let d = textCache.size - 4000; for (const k of textCache.keys()) { if (d-- <= 0) break; textCache.delete(k); } }
+      await fs.promises.writeFile(tmp, JSON.stringify(Object.fromEntries(textCache)), 'utf8');
+      await fs.promises.rename(tmp, TEXT_CACHE_FILE).catch(async () => { await fs.promises.copyFile(tmp, TEXT_CACHE_FILE); await fs.promises.unlink(tmp).catch(() => {}); });
+    } catch (_) { await fs.promises.unlink(tmp).catch(() => {}); }
+    finally { cacheSaving = false; if (cacheDirty) scheduleCacheSave(); }
   }
+  function scheduleCacheSave() { cacheDirty = true; if (!cacheTimer) { cacheTimer = setTimeout(() => { cacheTimer = null; void flushCache(); }, 1500); cacheTimer.unref?.(); } }
 
-  function scheduleCacheSave() {
-    cacheDirty = true;
-    if (cacheTimer) return;
-    cacheTimer = setTimeout(() => {
-      cacheTimer = null;
-      if (!cacheDirty) return;
-      cacheDirty = false;
-      try {
-        ensureDir(APP_DIR);
-        const obj = {};
-        let n = 0;
-        // 只保留最近 4000 条，避免缓存文件无限膨胀
-        const keys = Array.from(textCache.keys());
-        for (const k of keys.slice(Math.max(0, keys.length - 4000))) obj[k] = textCache.get(k);
-        fs.writeFileSync(TEXT_CACHE_FILE, JSON.stringify(obj), 'utf8');
-        n = keys.length;
-        if (n > 4000) {
-          textCache.clear();
-          for (const k of Object.keys(obj)) textCache.set(k, obj[k]);
-        }
-      } catch (_) {
-        /* ignore */
-      }
-    }, 1500);
-    if (cacheTimer.unref) cacheTimer.unref();
-  }
-
-  /* ------------------------------- Google ------------------------------- */
-
-  // 同一套 Google 免费接口有好几个域名，任何一个被限流时换下一个。
-  // translate.googleapis.com 最容易 429，translate.google.com 和 clients5 通常还能用。
-  let googleHostIdx = 0;
-
-  async function googleTranslate(text, target, opts) {
-    const o = opts || {};
-    const timeout = posInt(o.timeout, 30000);
-    const retries = posInt(o.retries, 2);
-    const chunks = splitLong(text, 1800);
-    const out = [];
-    for (const chunk of chunks) {
+  async function googleTranslate(text, target, opts = {}) {
+    const timeout = posInt(opts.timeout, 30000), retries = posInt(opts.retries, 2), out = [];
+    for (const chunk of splitLong(text, 1800)) {
       const eps = googleEndpoints(chunk, target);
-      let translated = '';
-      let lastErr = null;
+      let translated = '', lastErr = null;
       for (let i = 0; i < eps.length; i++) {
         const ep = eps[(googleHostIdx + i) % eps.length];
         try {
-          const body = await requestRetry(ep.url, { timeout }, retries);
-          const s = parseGoogleBody(body, ep.kind);
+          const s = parseGoogleBody(await requestRetry(ep.url, { timeout, signal: opts.signal }, retries), ep.kind);
           if (!s) throw new Error('Google 返回空译文');
-          translated = s;
-          googleHostIdx = (googleHostIdx + i + 1) % eps.length;
-          break;
-        } catch (e) {
-          lastErr = e;
-        }
+          translated = s; googleHostIdx = (googleHostIdx + i + 1) % eps.length; break;
+        } catch (e) { lastErr = e; if (opts.signal?.aborted) throw e; }
       }
-      if (!translated) {
-        throw lastErr || new Error('Google 翻译不可用');
-      }
+      if (!translated) throw lastErr || new Error('Google 翻译不可用');
       out.push(translated);
     }
     return out.join('');
   }
 
-  /* -------------------------------- Bing -------------------------------- */
-
-  // Bing 网页翻译：先抓 translator 页面拿 IG / IID / token，再 POST ttranslatev3。
-  // 不需要 Key，国内网络可用，是默认服务。
-  const bing = {
-    cookie: '',
-    ig: '',
-    iid: '',
-    key: '',
-    token: '',
-    expires: 0,
-    host: 'https://www.bing.com',
-    pending: null,
-  };
-
+  const bing = { cookie: '', ig: '', iid: '', key: '', token: '', expires: 0, host: 'https://www.bing.com', pending: null };
   async function bingAuth(force, opts) {
     const now = Date.now();
     if (!force && bing.token && now < bing.expires) return bing;
     if (bing.pending) return bing.pending;
-    const timeout = posInt(opts && opts.timeout, 30000);
     bing.pending = (async () => {
       const r = await requestFull('https://www.bing.com/translator', {
-        timeout,
-        headers: {
-          'User-Agent': BING_UA,
-          Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
-          'Accept-Language': 'en-US,en;q=0.9',
-        },
+        timeout: posInt(opts?.timeout, 30000), signal: opts?.signal,
+        headers: { 'User-Agent': BING_UA, Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8', 'Accept-Language': 'en-US,en;q=0.9' },
       });
-      if (r.status !== 200) throw new Error('Bing 翻译页面打开失败（HTTP ' + r.status + '）');
-      const cookies = (r.cookies && r.cookies.length
-        ? r.cookies
-        : (r.headers['set-cookie'] || []).map((c) => String(c).split(';')[0])
-      ).join('; ');
-      const ig =
-        (r.body.match(/"ig":"(.*?)"/) || [])[1] ||
-        (r.body.match(/IG:"(.*?)"/) || [])[1] ||
-        '';
-      const iids = r.body.match(/data-iid="translator\.[0-9]+"/g) || [];
-      const iid = iids.length ? iids[iids.length - 1].slice('data-iid="'.length, -1) : '';
+      if (r.status !== 200) throw new Error(`Bing 翻译页面打开失败（HTTP ${r.status}）`);
+      const cookie = (r.cookies?.length ? r.cookies : (r.headers['set-cookie'] || []).map((c) => String(c).split(';')[0])).join('; ');
+      const ig = (r.body.match(/"ig":"(.*?)"/) || r.body.match(/IG:"(.*?)"/) || [])[1] || '';
+      const iids = r.body.match(/data-iid="translator\.[0-9]+"/g) || [], iid = iids.length ? iids[iids.length - 1].slice(10, -1) : '';
       const m = r.body.match(/params_AbusePreventionHelper\s*=\s*\[(.*?),"(.*?)",/);
       if (!ig || !iid || !m) throw new Error('Bing 翻译鉴权参数解析失败');
-      bing.cookie = cookies;
-      bing.ig = ig;
-      bing.iid = iid;
-      bing.key = m[1];
-      bing.token = m[2];
-      // 可能被重定向到 cn.bing.com；后续 POST 必须打到同一个域名
-      try {
-        bing.host = new URL(r.url).origin;
-      } catch (_) {
-        bing.host = 'https://www.bing.com';
-      }
-      bing.expires = now + 10 * 60 * 1000;
-      return bing;
+      let host = 'https://www.bing.com'; try { host = new URL(r.url).origin; } catch (_) {}
+      return Object.assign(bing, { cookie, ig, iid, key: m[1], token: m[2], host, expires: now + 600000 });
     })();
-    try {
-      return await bing.pending;
-    } finally {
-      bing.pending = null;
-    }
-  }
-
-  async function bingTranslateOnce(text, target, opts) {
-    const a = await bingAuth(false, opts);
-    const timeout = posInt(opts && opts.timeout, 30000);
-    const form = new URLSearchParams({
-      fromLang: 'auto-detect',
-      to: bingLang(target),
-      text: text,
-      token: a.token,
-      key: a.key,
-    }).toString();
-    const r = await requestFull(
-      ((a && a.host) || 'https://www.bing.com') +
-        '/ttranslatev3?isVertical=1&IG=' +
-        encodeURIComponent(a.ig) +
-        '&IID=' +
-        encodeURIComponent(a.iid),
-      {
-        method: 'POST',
-        headers: bingPostHeaders(a, form),
-        body: form,
-        timeout,
-      }
-    );
-    if (r.status !== 200) throw new Error('Bing 翻译请求失败（HTTP ' + r.status + '）');
-    let data;
-    try {
-      data = JSON.parse(r.body);
-    } catch (_) {
-      throw new Error('Bing 翻译返回了无法解析的内容');
-    }
-    const tr =
-      Array.isArray(data) && data[0] && data[0].translations && data[0].translations[0]
-        ? data[0].translations[0].text
-        : '';
-    if (!tr) throw new Error('Bing 翻译没有返回译文（可能需要刷新会话）');
-    return tr;
+    try { return await bing.pending; } finally { bing.pending = null; }
   }
 
   async function bingTranslate(text, target, opts) {
-    const maxAttempts = posInt(opts && opts.retries, 2);
-    const chunks = splitLong(text, 900);
-    const out = [];
-    for (const chunk of chunks) {
-      let tr = '';
-      let lastErr = null;
-      for (let attempt = 0; attempt < maxAttempts; attempt++) {
+    const maxAttempts = posInt(opts?.retries, 2), timeout = posInt(opts?.timeout, 30000), out = [];
+    for (const chunk of splitLong(text, 900)) {
+      let tr = '', lastErr = null;
+      for (let i = 0; i < maxAttempts; i++) {
         try {
-          if (attempt > 0) await bingAuth(true, opts);
-          tr = await bingTranslateOnce(chunk, target, opts);
+          const a = await bingAuth(i > 0, opts);
+          const form = new URLSearchParams({ fromLang: 'auto-detect', to: bingLang(target), text: chunk, token: a.token, key: a.key }).toString();
+          const r = await requestFull(`${a.host || 'https://www.bing.com'}/ttranslatev3?isVertical=1&IG=${encodeURIComponent(a.ig)}&IID=${encodeURIComponent(a.iid)}`, {
+            method: 'POST', headers: bingPostHeaders(a, form), body: form, timeout, signal: opts?.signal,
+          });
+          if (r.status !== 200) throw new Error(`Bing 翻译请求失败（HTTP ${r.status}）`);
+          const data = parseJson(r.body, 'Bing 翻译返回了无法解析的内容');
+          tr = Array.isArray(data) ? data[0]?.translations?.[0]?.text || '' : '';
+          if (!tr) throw new Error('Bing 翻译没有返回译文（可能需要刷新会话）');
           break;
-        } catch (e) {
-          lastErr = e;
-          bing.expires = 0;
-        }
+        } catch (e) { lastErr = e; bing.expires = 0; if (opts?.signal?.aborted) throw e; }
       }
       if (!tr) throw lastErr || new Error('Bing 翻译不可用');
       out.push(tr);
@@ -250,390 +152,184 @@ function createEngines({ configStore }) {
     return out.join('');
   }
 
-  /* ------------------------------- OpenAI ------------------------------- */
-
-  async function openaiTranslateBatch(texts, target, ctx, openaiOverride, opts) {
-    const timeout = posInt(opts && opts.timeout, 120000);
-    const retries = posInt(opts && opts.retries, 2);
+  async function openaiTranslateBatch(texts, target, ctx, ov, opts) {
     const saved = configStore.getConfig().openai || {};
-    const ov = openaiOverride && typeof openaiOverride === 'object' ? openaiOverride : null;
-    const base = String(
-      (ov && typeof ov.baseUrl === 'string' && ov.baseUrl.trim()) ||
-      saved.baseUrl ||
-      'https://api.deepseek.com/v1'
-    ).replace(/\/+$/, '');
-    const model =
-      (ov && typeof ov.model === 'string' && ov.model.trim()) ||
-      saved.model ||
-      'deepseek-chat';
-    const ovKey = ov && typeof ov.apiKey === 'string' ? ov.apiKey.trim() : '';
-    const isLoopback = /^https?:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?(?:\/|$)/i.test(base);
-    let apiKey = ovKey || saved.apiKey || '';
+    const base = String(ov?.baseUrl?.trim() || saved.baseUrl || 'https://api.deepseek.com/v1').replace(/\/+$/, '');
+    const model = ov?.model?.trim() || saved.model || 'deepseek-chat';
+    let apiKey = (typeof ov?.apiKey === 'string' ? ov.apiKey.trim() : '') || saved.apiKey || '';
     if (!apiKey) {
-      if (isLoopback) {
-        apiKey = 'ollama';
-      } else {
-        const keyMeta = configStore.getKeyMeta();
-        if (keyMeta.storage === 'locked') {
-          throw new Error('当前 API Key 由桌面端系统加密保存，纯浏览器模式无法解密；请改用桌面端或在「翻译设置」中重新填写');
-        }
-        if (keyMeta.storage === 'unreadable') {
-          throw new Error('已保存的加密 API Key 无法解密（可能更换了系统用户或设备），请在「翻译设置」里重新填写');
-        }
-        throw new Error('还没有填写 API Key，请在「翻译设置」里配置');
+      if (/^https?:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?(?:\/|$)/i.test(base)) apiKey = 'ollama';
+      else {
+        const st = configStore.getKeyMeta().storage;
+        throw new Error(st === 'locked' ? '当前 API Key 由桌面端系统加密保存，纯浏览器模式无法解密；请改用桌面端或在「翻译设置」中重新填写'
+          : st === 'unreadable' ? '已保存的加密 API Key 无法解密（可能更换了系统用户或设备），请在「翻译设置」里重新填写'
+          : '还没有填写 API Key，请在「翻译设置」里配置');
       }
     }
-    const tname = targetLanguageName(target);
-    const styleSpec = glossaryMod.TRANSLATION_STYLES[glossaryMod.normalizeStyle(ctx && ctx.style)];
-    const matched = ctx && ctx.eff ? glossaryMod.filterRelevantTerms(ctx.eff.entries, texts, 40) : [];
-    const sys =
-      '你是专业的学术论文翻译助手。把用户给出的 JSON 字符串数组逐条翻译成' + tname + '。' +
-      '要求：1) 只输出 JSON 字符串数组，长度、顺序与输入完全一致；2) 不要输出任何解释或 Markdown 代码块；' +
-      '3) 保留公式、变量名、代码、参考文献编号、专有名词的原文，必要时在括号里补充' + tname + '释义；' +
-      '4) ' + styleSpec.prompt +
-      glossaryMod.buildPromptAppendix(matched);
-    const body = JSON.stringify({
-      model,
-      temperature: 0.2,
-      messages: [
-        { role: 'system', content: sys },
-        { role: 'user', content: JSON.stringify(texts) },
-      ],
-    });
-    const raw = await requestRetry(
-      base + '/chat/completions',
-      {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: 'Bearer ' + apiKey,
-        },
-        body,
-        timeout,
-      },
-      retries
-    );
-    let data;
-    try {
-      data = JSON.parse(raw);
-    } catch (_) {
-      throw new Error('翻译接口返回了无法解析的内容');
-    }
-    if (data && data.error) throw new Error(data.error.message || '翻译接口报错');
-    const content = data && data.choices && data.choices[0] && data.choices[0].message
-      ? data.choices[0].message.content
-      : '';
-    const arr = parseJsonArray(content);
-    if (arr.length !== texts.length) {
-      throw new Error('模型返回的条数不对（' + arr.length + '/' + texts.length + '）');
-    }
+    const tname = targetLanguageName(target), styleSpec = glossaryMod.TRANSLATION_STYLES[glossaryMod.normalizeStyle(ctx?.style)];
+    const matched = ctx?.eff ? glossaryMod.filterRelevantTerms(ctx.eff.entries, texts, 40) : [];
+    const sys = `你是专业的学术论文翻译助手。把用户给出的 JSON 字符串数组逐条翻译成${tname}。要求：1) 只输出 JSON 字符串数组，长度、顺序与输入完全一致；2) 不要输出任何解释或 Markdown 代码块；3) 保留公式、变量名、代码、参考文献编号、专有名词的原文，必要时在括号里补充${tname}释义；4) ${styleSpec.prompt}${glossaryMod.buildPromptAppendix(matched)}`;
+    const raw = await requestRetry(`${base}/chat/completions`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${apiKey}` },
+      body: JSON.stringify({ model, temperature: 0.2, messages: [{ role: 'system', content: sys }, { role: 'user', content: JSON.stringify(texts) }] }),
+      timeout: posInt(opts?.timeout, 120000), signal: opts?.signal,
+    }, posInt(opts?.retries, 2));
+    const data = parseJson(raw, '翻译接口返回了无法解析的内容');
+    if (data?.error) throw new Error(data.error.message || '翻译接口报错');
+    const arr = parseJsonArray(data?.choices?.[0]?.message?.content || '');
+    if (arr.length !== texts.length) throw new Error(`模型返回的条数不对（${arr.length}/${texts.length}）`);
     return arr;
   }
 
-  /**
-   * 翻译一组文本，保持顺序。
-   * @param {string[]} texts
-   * @param {{service?:string,target?:string,dir?:string,noCache?:boolean,timeout?:number,retries?:number,openaiOverride?:{baseUrl?:string,apiKey?:string,model?:string}}} [opts]
-   * @returns {Promise<string[]>}
-   */
-  async function translateTexts(texts, opts) {
-    const cfg = configStore.getConfig();
-    const list = Array.isArray(texts) ? texts.map((t) => String(t == null ? '' : t)) : [];
-    const o = opts || {};
-    const noCache = Boolean(o.noCache);
-    const netOpts = {};
-    if (Number.isFinite(o.timeout) && o.timeout > 0) netOpts.timeout = o.timeout;
-    if (Number.isFinite(o.retries) && o.retries > 0) netOpts.retries = o.retries;
-    const passNet = netOpts.timeout !== undefined || netOpts.retries !== undefined ? netOpts : undefined;
-    const openaiOverride = o.openaiOverride && typeof o.openaiOverride === 'object' ? o.openaiOverride : null;
-    const wanted = o.service || cfg.service;
-    const service = wanted === 'openai' || wanted === 'google' || wanted === 'bing' ? wanted : 'bing';
-    const target = o.target || cfg.targetLang || 'zh-CN';
-    const ctx = effectiveGlossary(o.dir);
-    const model = (openaiOverride && typeof openaiOverride.model === 'string' && openaiOverride.model.trim()) ||
-      (cfg.openai && cfg.openai.model) || '';
-    const out = new Array(list.length);
-    const pending = [];
-
+  async function translateTexts(texts, opts = {}) {
+    const cfg = configStore.getConfig(), list = Array.isArray(texts) ? texts.map((t) => String(t ?? '')) : [];
+    const noCache = Boolean(opts.noCache), netOpts = {};
+    if (Number.isFinite(opts.timeout) && opts.timeout > 0) netOpts.timeout = opts.timeout;
+    if (Number.isFinite(opts.retries) && opts.retries > 0) netOpts.retries = opts.retries;
+    if (opts.signal) netOpts.signal = opts.signal;
+    const passNet = Object.keys(netOpts).length ? netOpts : undefined;
+    const ov = opts.openaiOverride && typeof opts.openaiOverride === 'object' ? opts.openaiOverride : null;
+    const wanted = opts.service || cfg.service, service = wanted === 'openai' || wanted === 'google' || wanted === 'bing' ? wanted : 'bing';
+    const target = opts.target || cfg.targetLang || 'zh-CN', ctx = effectiveGlossary(opts.dir);
+    const model = (typeof ov?.model === 'string' && ov.model.trim()) || cfg.openai?.model || '';
+    const out = new Array(list.length), pending = [];
     list.forEach((t, i) => {
       const text = t.trim();
-      if (!text || !/\p{L}/u.test(text)) {
-        out[i] = t;
-        return;
-      }
+      if (!text || !/\p{L}/u.test(text)) { out[i] = t; return; }
       const k = noCache ? '' : cacheKey(service, target, text, { model, style: ctx.style, glossaryHash: ctx.glossaryHash });
-      if (!noCache && textCache.has(k)) out[i] = textCache.get(k);
+      if (!noCache && typeof textCache.get(k) === 'string') out[i] = textCache.get(k);
       else pending.push({ i, text, k });
     });
-
-    if (pending.length) {
-      if (service === 'openai') {
-        // 按字符数分组，避免一次塞太多
-        const groups = [];
-        let cur = [];
-        let size = 0;
-        for (const p of pending) {
-          // 批次小一点，减少长文被 max_tokens 截断导致整批 JSON 解析失败
-          if (cur.length && (cur.length >= 8 || size + p.text.length > 4000)) {
-            groups.push(cur);
-            cur = [];
-            size = 0;
-          }
-          cur.push(p);
-          size += p.text.length;
+    if (!pending.length) return out;
+    if (service === 'openai') {
+      const runGroup = async (g, isRoot) => {
+        try { return await openaiTranslateBatch(g.map((p) => p.text), target, ctx, ov, passNet); }
+        catch (e) {
+          if (opts.signal?.aborted || (g.length === 1 && isRoot)) throw e;
+          if (g.length === 1) return [''];
+          const mid = g.length >> 1;
+          return (await Promise.all([runGroup(g.slice(0, mid), false), runGroup(g.slice(mid), false)])).flat();
         }
-        if (cur.length) groups.push(cur);
-        for (const g of groups) {
-          let arr;
-          try {
-            arr = await openaiTranslateBatch(g.map((p) => p.text), target, ctx, openaiOverride, passNet);
-          } catch (e) {
-            if (g.length === 1) throw e;
-            // 整批失败时退化成逐条，尽量不让整页翻译挂掉
-            arr = [];
-            for (const p of g) {
-              try {
-                const one = await openaiTranslateBatch([p.text], target, ctx, openaiOverride, passNet);
-                arr.push(one[0]);
-              } catch (e2) {
-                arr.push('');
-              }
-            }
-          }
-          g.forEach((p, j) => {
-            const tr = arr[j] || '';
-            out[p.i] = tr || p.text;
-            if (tr && !noCache) {
-              textCache.set(p.k, tr);
-            }
-          });
+      };
+      const groups = chunkItems(pending, 4000, 8), results = await mapLimit(groups, 3, (g) => runGroup(g, true));
+      groups.forEach((g, gi) => g.forEach((p, j) => { const tr = results[gi][j] || ''; out[p.i] = tr || p.text; if (tr && !noCache) textCache.set(p.k, tr); }));
+    } else {
+      const allowG = cfg.pdf?.fallbackToGoogle !== false, gFbTimeout = netOpts.timeout ? Math.min(6000, netOpts.timeout) : 6000;
+      const primary = service === 'bing' ? (t) => bingTranslate(t, target, passNet) : (t) => googleTranslate(t, target, passNet);
+      const secondary = service === 'bing' ? (allowG ? (t) => googleTranslate(t, target, { timeout: gFbTimeout, retries: 1, signal: netOpts.signal }) : null) : (t) => bingTranslate(t, target, passNet);
+      const translateOne = async (txt) => {
+        try { return await primary(txt); }
+        catch (e) { if (!secondary || opts.signal?.aborted) return { error: e, primary: e }; try { return await secondary(txt); } catch (e2) { return { error: e2, primary: e }; } }
+      };
+      const maxPack = service === 'bing' ? 800 : 1500;
+      const packs = pending.length === 1 ? [pending] : chunkItems(pending, maxPack, 20, PACK_SEP.length, (p) => p.text.length > maxPack || PACK_SPLIT_RE.test(p.text));
+      const flat = (await mapLimit(packs, 3, async (pack) => {
+        if (pack.length === 1) return [await translateOne(pack[0].text)];
+        const joined = await translateOne(pack.map((p) => p.text).join(PACK_SEP));
+        if (typeof joined === 'string') {
+          const parts = joined.split(PACK_SPLIT_RE);
+          if (parts.length === pack.length && parts.every((s) => s.trim())) return parts.map((s) => s.trim());
         }
-      } else {
-        const allowGoogleFallback = !(cfg.pdf && cfg.pdf.fallbackToGoogle === false);
-        const googleFallbackTimeout = netOpts.timeout ? Math.min(6000, netOpts.timeout) : 6000;
-        const primary =
-          service === 'bing'
-            ? (t, tgt) => bingTranslate(t, tgt, passNet)
-            : (t, tgt) => googleTranslate(t, tgt, passNet);
-        const secondary =
-          service === 'bing'
-            ? (allowGoogleFallback ? (t, tgt) => googleTranslate(t, tgt, { timeout: googleFallbackTimeout, retries: 1 }) : null)
-            : (t, tgt) => bingTranslate(t, tgt, passNet);
-        let failed = 0;
-        const res = await mapLimit(pending, 3, async (p) => {
-          try {
-            return await primary(p.text, target);
-          } catch (e) {
-            if (!secondary) return { error: e, primary: e };
-            try {
-              // 主服务被限流时按配置回退另一家免费接口（Google 回退使用短超时避免久等）
-              return await secondary(p.text, target);
-            } catch (e2) {
-              return { error: e2, primary: e };
-            }
-          }
-        });
-        res.forEach((tr, j) => {
-          const p = pending[j];
-          if (tr && typeof tr === 'object' && tr.error) {
-            // 单条失败保留原文，整体不报错（第一页就能看到内容）
-            out[p.i] = p.text;
-            failed++;
-            return;
-          }
-          out[p.i] = tr || p.text;
-          if (tr && !noCache) textCache.set(p.k, tr);
-        });
-        if (failed && failed === pending.length) {
-          const sample = res.find((r) => r && typeof r === 'object' && r.error);
-          const pMsg = sample && sample.primary ? sample.primary.message : '';
-          const sMsg = sample && sample.error ? sample.error.message : '';
-          const detail = [pMsg && 'Bing: ' + pMsg, sMsg && 'Google: ' + sMsg]
-            .filter(Boolean)
-            .join(' / ');
-          throw new Error(
-            '翻译服务暂时不可用' + (detail ? '（' + detail + '）' : '（Bing / Google 都被限流了）') +
-            '，请稍后重试或改用 API Key'
-          );
-        }
+        return opts.signal?.aborted ? pack.map(() => joined) : mapLimit(pack, 3, (p) => translateOne(p.text));
+      })).flat();
+      let failed = 0, sample = null;
+      flat.forEach((tr, j) => {
+        const p = pending[j];
+        if (tr && typeof tr === 'object' && tr.error) { out[p.i] = p.text; failed++; if (!sample) sample = tr; return; }
+        out[p.i] = tr || p.text; if (tr && !noCache) textCache.set(p.k, tr);
+      });
+      if (failed && failed === pending.length) {
+        const detail = [sample?.primary?.message && `Bing: ${sample.primary.message}`, sample?.error?.message && `Google: ${sample.error.message}`].filter(Boolean).join(' / ');
+        throw new Error(`翻译服务暂时不可用${detail ? `（${detail}）` : '（Bing / Google 都被限流了）'}，请稍后重试或改用 API Key`);
       }
-      if (!noCache) scheduleCacheSave();
     }
-
+    if (!noCache) scheduleCacheSave();
     return out;
   }
 
-  /* ------------------------------------------------------------------ */
-  /* 单词查询（悬停 / 选中翻译）                                           */
-  /* ------------------------------------------------------------------ */
-
-  async function youdaoLookup(word) {
-    const url = 'https://dict.youdao.com/jsonapi?q=' + encodeURIComponent(word);
-    const body = await requestRetry(
-      url,
-      {
-        timeout: 3000,
-        headers: { 'User-Agent': BING_UA, Accept: 'application/json,text/plain,*/*' },
-      },
-      1
-    );
-    const data = JSON.parse(body);
-    const ec = data && data.ec;
-    const w = ec && Array.isArray(ec.word) ? ec.word[0] : null;
+  async function youdaoLookup(word, signal) {
+    const body = await requestRetry(`https://dict.youdao.com/jsonapi?q=${encodeURIComponent(word)}`, { timeout: 3000, signal, headers: { 'User-Agent': BING_UA, Accept: 'application/json,text/plain,*/*' } }, 1);
+    const w = JSON.parse(body)?.ec?.word?.[0];
     if (!w) return null;
-    const phonetic = w.usphone || w.ukphone || '';
     const meanings = [];
-    for (const tr of w.trs || []) {
-      for (const t of tr.tr || []) {
-        const items = (t.l && t.l.i) || [];
-        for (const it of items) {
-          if (typeof it === 'string' && it.trim()) meanings.push(it.trim());
+    for (const tr of w.trs || []) for (const t of tr.tr || []) for (const it of t.l?.i || []) if (typeof it === 'string' && it.trim()) meanings.push(it.trim());
+    return meanings.length ? { phonetic: w.usphone || w.ukphone || '', meanings } : null;
+  }
+
+  const readCachedDict = (key) => {
+    const v = textCache.get(key);
+    if (!v) return null;
+    if (typeof v === 'object') return v;
+    try { const obj = JSON.parse(v); if (obj && typeof obj === 'object') { textCache.set(key, obj); return obj; } } catch (_) { textCache.delete(key); }
+    return null;
+  };
+
+  async function dictLookup(text, opts = {}) {
+    const cfg = configStore.getConfig(), q = String(text || '').replace(/\s+/g, ' ').trim();
+    if (!q) throw Object.assign(new Error('缺少查询参数 word（没有要查询的内容）'), { code: 'bad-request' });
+    if (q.length > 80) throw Object.assign(new Error('参数 word 一次最多查询 80 个字符'), { code: 'bad-request' });
+    const ctx = effectiveGlossary(opts.dir), low = q.toLowerCase();
+    const glossHit = ctx.eff.byLower.get(low) || (SINGLE_ASCII_RE.test(q) ? ctx.eff.byLower.get(lemmatizeEnglish(low, (c) => ctx.eff.byLower.has(c))) : null);
+    if (glossHit) return { word: q, phonetic: '', meanings: [glossHit.keepOriginal ? `${glossHit.source}（术语表：保持原文）` : glossHit.target], source: 'glossary' };
+
+    const svc = cfg.service || 'bing', model = cfg.openai?.model || '';
+    const svcKey = svc === 'openai' ? `${svc}|${model}|${ctx.style}|${ctx.glossaryHash}` : svc;
+    const sharedKey = `dict|${cfg.targetLang}|${low}`, fallbackKey = `dict|${cfg.targetLang}|${svcKey}|${low}`;
+    const cached = readCachedDict(sharedKey) || readCachedDict(fallbackKey);
+    if (cached) return cached;
+    const isZh = /^zh/i.test(cfg.targetLang);
+    if (isZh && SINGLE_ASCII_RE.test(q)) { const local = offlineDictLookup(q); if (local) return local; }
+    if (opts.signal?.aborted) throw abortErr(opts.signal);
+
+    return joinInflight(inflightDict, fallbackKey, opts.signal, async (sig) => {
+      const canYoudao = isZh && q.length <= 32 && q.split(' ').length <= 2 && /^[A-Za-z][A-Za-z'’\- ]*$/.test(q);
+      const trKey = cacheKey(svc, cfg.targetLang, q, { model, style: ctx.style, glossaryHash: ctx.glossaryHash });
+      const runFallback = () => {
+        const hitTr = textCache.get(trKey);
+        if (typeof hitTr === 'string' && hitTr.trim() && hitTr.trim().toLowerCase() !== low) return Promise.resolve({ word: q, phonetic: '', meanings: [hitTr], source: 'translate', _skip: false });
+        return translateTexts([q], { dir: opts.dir, timeout: svc === 'openai' ? 10000 : 5000, retries: 1, noCache: true, signal: sig }).then((tr) => {
+          const rawTr = String(tr[0] || '').trim();
+          return { word: q, phonetic: '', meanings: [tr[0] || q], source: 'translate', _skip: !rawTr || rawTr.toLowerCase() === low };
+        });
+      };
+      let result = null, fallbackRan = false, fallbackErr = null;
+      if (canYoudao) {
+        const yTask = youdaoLookup(q, sig).then((y) => (y ? { word: q, phonetic: y.phonetic, meanings: y.meanings, source: 'youdao' } : null)).catch(() => null);
+        let hedgeTimer = null, fastY;
+        try { fastY = await Promise.race([yTask, new Promise((r) => { hedgeTimer = setTimeout(() => r(undefined), 250); hedgeTimer.unref?.(); })]); }
+        finally { if (hedgeTimer) clearTimeout(hedgeTimer); }
+        if (fastY) result = fastY;
+        else if (fastY === undefined) {
+          fallbackRan = true;
+          const tTask = runFallback().catch((e) => { fallbackErr = e; return null; });
+          const usableT = tTask.then((v) => (v && !v._skip ? v : null));
+          result = (await Promise.race([yTask.then((v) => v || usableT), usableT.then((v) => v || yTask)])) || (await yTask) || (await tTask);
         }
       }
-    }
-    if (!meanings.length) return null;
-    return { phonetic: phonetic, meanings: meanings };
-  }
-
-  /**
-   * 查一个单词或短语：优先有道词典（带音标和词性），失败再走翻译接口。
-   * @param {string} text
-   */
-  async function dictLookup(text, opts) {
-    const cfg = configStore.getConfig();
-    const o = opts || {};
-    const q = String(text || '').replace(/\s+/g, ' ').trim();
-    if (!q) {
-      throw Object.assign(new Error('缺少查询参数 word（没有要查询的内容）'), { code: 'bad-request' });
-    }
-    if (q.length > 80) {
-      throw Object.assign(new Error('参数 word 一次最多查询 80 个字符'), { code: 'bad-request' });
-    }
-
-    const ctx = effectiveGlossary(o.dir);
-    const hit = ctx.eff.byLower.get(q.toLowerCase());
-    if (hit) {
-      return {
-        word: q,
-        phonetic: '',
-        meanings: [hit.keepOriginal ? hit.source + '（术语表：保持原文）' : hit.target],
-        source: 'glossary',
-      };
-    }
-
-    const svc = cfg.service || 'bing';
-    const svcKey =
-      svc === 'openai'
-        ? svc + '|' + ((cfg.openai && cfg.openai.model) || '') + '|' + ctx.style + '|' + ctx.glossaryHash
-        : svc;
-    const key = 'dict|' + cfg.targetLang + '|' + svcKey + '|' + q.toLowerCase();
-    if (textCache.has(key)) {
-      try {
-        return JSON.parse(textCache.get(key));
-      } catch (_) {
-        /* 缓存坏了就重新查 */
-      }
-    }
-
-    let result = null;
-    let skipCache = false;
-    const canYoudao = /^zh/i.test(cfg.targetLang) && q.length <= 32 && q.split(' ').length <= 2 && /^[A-Za-z][A-Za-z'’\- ]*$/.test(q);
-    const runFallback = () => translateTexts([q], {
-      dir: o.dir, timeout: svc === 'openai' ? 10000 : 5000, retries: 1, noCache: true,
-    }).then((tr) => {
-      const rawTr = String(tr[0] || '').trim();
-      return { word: q, phonetic: '', meanings: [tr[0] || q], source: 'translate', _skip: !rawTr || rawTr.toLowerCase() === q.toLowerCase() };
+      if (!result) { if (fallbackRan && fallbackErr) throw fallbackErr; result = await runFallback(); }
+      if (result._skip) { delete result._skip; result.cacheable = false; }
+      else { textCache.set(result.source === 'youdao' ? sharedKey : fallbackKey, result); scheduleCacheSave(); }
+      return result;
     });
-
-    let fallbackRan = false;
-    let fallbackErr = null;
-    if (canYoudao) {
-      // 对冲竞速：正常走有道词典（零多余请求）；仅当有道超过 450ms 未返回时并发拉起翻译兜底竞速
-      const yTask = youdaoLookup(q).then((y) => (y ? { word: q, phonetic: y.phonetic, meanings: y.meanings, source: 'youdao' } : null)).catch(() => null);
-      let hedgeTimer = null;
-      let fastY;
-      try {
-        fastY = await Promise.race([
-          yTask,
-          new Promise((r) => { hedgeTimer = setTimeout(() => r(undefined), 450); if (hedgeTimer && hedgeTimer.unref) hedgeTimer.unref(); }),
-        ]);
-      } finally { if (hedgeTimer) clearTimeout(hedgeTimer); }
-      if (fastY) {
-        result = fastY;
-      } else if (fastY === undefined) {
-        fallbackRan = true;
-        const tTask = runFallback().catch((e) => { fallbackErr = e; return null; });
-        const usableT = tTask.then((v) => (v && !v._skip ? v : null));
-        result = (await Promise.race([yTask.then((v) => v || usableT), usableT.then((v) => v || yTask)])) || (await yTask) || (await tTask);
-      }
-    }
-    if (!result) {
-      if (fallbackRan && fallbackErr) throw fallbackErr;
-      result = await runFallback();
-    }
-    if (result._skip) { skipCache = true; delete result._skip; result.cacheable = false; }
-
-    if (!skipCache) { textCache.set(key, JSON.stringify(result)); scheduleCacheSave(); }
-    return result;
   }
 
-  /* ------------------------------------------------------------------ */
-  /* 语言检测                                                             */
-  /* ------------------------------------------------------------------ */
-
-  async function googleDetect(text, opts) {
-    const o = opts || {};
-    const q = encodeURIComponent(String(text || '').slice(0, 1200));
-    const url =
-      'https://translate.google.com/translate_a/single?client=gtx&sl=auto&tl=en&dt=t&q=' + q;
-    const timeout = Number.isFinite(o.timeout) ? o.timeout : 10000;
-    const retries = Number.isFinite(o.retries) ? o.retries : 1;
-    const body = await requestRetry(url, { timeout }, retries);
-    const data = JSON.parse(body);
-    const code = Array.isArray(data) ? data[2] : '';
-    return typeof code === 'string' ? code : '';
-  }
-
-  /**
-   * 判断一段文字的语言，返回 BCP-47 风格代码（zh / ja / fr …）。
-   * 先看文字脚本，再用 Google 检测，最后用常见词兜底。
-   */
-  async function detectLanguage(text, opts) {
-    const o = opts || {};
+  async function detectLanguage(text, opts = {}) {
     const s = String(text || '').replace(/\s+/g, ' ').trim();
     if (!s) return { lang: '', source: 'none' };
-
     const script = detectScriptLang(s);
     if (script) return { lang: script, source: 'script' };
-
-    if (!o.localOnly) {
+    if (!opts.localOnly) {
       try {
-        const g = await googleDetect(s, o);
-        const full = String(g || '').replace('_', '-');
-        // 以前只认 LANGS 里的精确代码，Google 返回 zh-CN 时会掉到启发式并被误判成 en。
-        // 现在按「精确代码 → 基础代码 → 原样保留」的顺序映射，未收录的语言也不会冒充英语。
-        if (/^[a-z]{2,3}(-[A-Za-z]{2,8})?$/i.test(full)) {
-          const b = baseLang(full);
-          const lang = LANGS[full] ? full : LANGS[b] ? b : full;
-          return { lang: lang, source: 'google' };
-        }
-      } catch (_) {
-        /* 网络不可用时走本地判断 */
-      }
+        const url = `https://translate.google.com/translate_a/single?client=gtx&sl=auto&tl=en&dt=t&q=${encodeURIComponent(s.slice(0, 1200))}`;
+        const data = JSON.parse(await requestRetry(url, { timeout: Math.min(posInt(opts.timeout, 1500), 1500), signal: opts.signal }, Number.isFinite(opts.retries) ? opts.retries : 1));
+        const full = String((Array.isArray(data) && typeof data[2] === 'string' ? data[2] : '')).replace('_', '-');
+        if (/^[a-z]{2,3}(-[A-Za-z]{2,8})?$/i.test(full)) { const b = baseLang(full); return { lang: LANGS[full] ? full : LANGS[b] ? b : full, source: 'google' }; }
+      } catch (_) {}
     }
-
     return { lang: heuristicLang(s) || 'en', source: 'heuristic' };
   }
 
-  return {
-    translateTexts,
-    dictLookup,
-    detectLanguage,
-    parseGoogleBody,
-  };
+  return { translateTexts, dictLookup, detectLanguage, parseGoogleBody };
 }
 
-module.exports = {
-  createEngines,
-  parseGoogleBody,
-};
+module.exports = { createEngines, parseGoogleBody };
