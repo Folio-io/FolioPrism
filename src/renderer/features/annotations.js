@@ -2,18 +2,21 @@
    FolioPrism（棱阅）—— 文档原位高亮、批注卡片与右侧批注大纲（P0.1）
    ========================================================================== */
 
-import { $, baseName, escapeHtml, toast } from '../core/dom.js';
+import {
+  byId, onEl, onId, toggleCls, dataAttr, stopEv, preventEv,
+  baseName, copyText, escapeHtml, toast,
+} from '../core/dom.js';
 import { api, apiPost } from '../core/api.js';
 import { state, LS, actions } from '../core/state.js';
 import { DOM_UI_CHROME_SELECTOR } from '../renderers/prose.js';
 import { setRightPanelMode, openRightPanel, clearRightPanel, getRightPanelMode } from './right-panel.js';
 import {
-  buildAnchorFromRange, resolveAnnotationRange,
-  captureTranslationSnapshot, sortAnnotationsInReadingOrder,
+  createDocAnchorIndex, findNearestProseBlock, buildAnchorFromRange,
+  resolveAnnotationRange, captureTranslationSnapshot, sortAnnotationsInReadingOrder,
 } from './annotation-anchor.js';
 import { copyAnnotationsMarkdown, downloadAnnotationsMarkdown } from './annotation-export.js';
 
-const SUPPORTED_KINDS = new Set(['markdown', 'html', 'docx', 'pdf']);
+const SUPPORTED_KINDS = new Set(['markdown', 'html', 'docx', 'pdf', 'epub']);
 const ANNO_COLORS = ['anno-yellow', 'anno-green', 'anno-blue', 'anno-pink'];
 const HIT_IGNORE_SELECTOR =
   'a, button, input, select, textarea, .pdf-flow-bar, .pdf-bar, ' +
@@ -21,30 +24,22 @@ const HIT_IGNORE_SELECTOR =
 
 const anno = {
   filePath: '', docKind: '', isLocal: false, items: [],
-  rangeMap: new Map(), anchorMetaMap: new Map(), activeId: '',
+  rangeMap: new Map(), anchorMetaMap: new Map(), blockToItems: new Map(), activeId: '',
   pendingBuilt: null, pendingRect: null, cardMode: '', cardColor: 'anno-yellow',
-  editingId: '', outlineCollapsed: false, loadSeq: 0, ui: null, initialized: false,
+  editingId: '', outlineCollapsed: false, loadSeq: 0, outlineRaf: 0, ui: null, initialized: false,
 };
+const hlPool = new Map();
+let persistInFlight = null, persistDirty = false, persistTarget = null;
 
-function byId(id) {
-  if (typeof document === 'undefined') return null;
-  if (typeof document.getElementById === 'function') return document.getElementById(id);
-  const el = $('#' + id);
-  return el && el.id === id ? el : null;
-}
+const hasHighlightApi = () => typeof CSS !== 'undefined' && Boolean(CSS?.highlights) && typeof Highlight !== 'undefined';
+const canMutateHl = () => typeof Highlight !== 'undefined' && typeof Highlight.prototype?.clear === 'function' && typeof Highlight.prototype?.add === 'function';
+const safeColor = (c) => (ANNO_COLORS.includes(c) ? c : 'anno-yellow');
+const localKey = (fp = anno.filePath) => ((LS?.annotations) || 'media-reader/annotations') + ':' + (baseName(fp) || fp || 'local');
+const getSel = () => (typeof window !== 'undefined' && typeof window.getSelection === 'function' ? window.getSelection() : null);
 
-const onClick = (id, fn) => { const el = byId(id); if (el && el.addEventListener) el.addEventListener('click', fn); };
-const hasHighlightApi = () => typeof CSS !== 'undefined' && CSS && CSS.highlights && typeof Highlight !== 'undefined';
-
-function localKey() {
-  const prefix = (LS && LS.annotations) || 'media-reader/annotations';
-  return prefix + ':' + (baseName(anno.filePath) || anno.filePath || 'local');
-}
-
-function formatLocLabel(anchor) {
-  const a = anchor || {};
+function formatLocLabel(a = {}) {
   const parts = [];
-  if (a.page && a.page > 0) parts.push('第 ' + a.page + ' 页');
+  if (a.page > 0) parts.push('第 ' + a.page + ' 页');
   if (a.headingText) parts.push(a.headingText);
   if (!parts.length) parts.push(Number.isFinite(a.blockIndex) ? '第 ' + (a.blockIndex + 1) + ' 段' : '正文');
   return parts.join(' · ');
@@ -53,12 +48,10 @@ function formatLocLabel(anchor) {
 function getRangeRect(range) {
   if (!range) return null;
   try {
-    if (typeof range.getClientRects === 'function') {
-      const valid = Array.from(range.getClientRects() || []).find((r) => r && (r.width > 0 || r.height > 0));
-      if (valid) return valid;
-    }
-    if (typeof range.getBoundingClientRect === 'function') return range.getBoundingClientRect();
-  } catch (_) { /* ignore */ }
+    const valid = range.getClientRects && Array.from(range.getClientRects() || []).find((r) => r && (r.width > 0 || r.height > 0));
+    if (valid) return valid;
+    if (range.getBoundingClientRect) return range.getBoundingClientRect();
+  } catch (_) {}
   return null;
 }
 
@@ -66,8 +59,7 @@ function positionFloating(el, rect, preferAbove) {
   if (!el || !rect) return;
   const vw = (typeof window !== 'undefined' && window.innerWidth) || 1200;
   const vh = (typeof window !== 'undefined' && window.innerHeight) || 800;
-  const w = el.offsetWidth || 260;
-  const h = el.offsetHeight || 44;
+  const w = el.offsetWidth || 260, h = el.offsetHeight || 44;
   const left = Math.max(8, Math.min(rect.left + (rect.width || 0) / 2 - w / 2, vw - w - 8));
   let top = preferAbove ? rect.top - h - 10 : rect.bottom + 8;
   if (preferAbove && top < 8) top = Math.min(vh - h - 8, rect.bottom + 8);
@@ -76,52 +68,113 @@ function positionFloating(el, rect, preferAbove) {
   el.style.top = Math.round(top) + 'px';
 }
 
-function paintHighlights() {
+function locateBlockEl(node) {
+  const el = node?.nodeType === 1 ? node : node?.parentElement;
+  return el ? (el.closest?.('.pdf-flow-block') || findNearestProseBlock(el)) : null;
+}
+
+function indexItemBlock(item, blockEl) {
+  if (!blockEl) return;
+  let bucket = anno.blockToItems.get(blockEl);
+  if (!bucket) { bucket = []; anno.blockToItems.set(blockEl, bucket); }
+  if (!bucket.includes(item)) bucket.push(item);
+}
+
+function setHighlightRanges(name, ranges) {
   if (!hasHighlightApi()) return;
-  for (const name of [...ANNO_COLORS, 'anno-active']) {
-    try { CSS.highlights.delete(name); } catch (_) { /* ignore */ }
-  }
-  const byColor = new Map(ANNO_COLORS.map((c) => [c, []]));
-  for (const item of anno.items) {
-    const r = anno.rangeMap.get(item.id);
-    if (!r) continue;
-    byColor.get(ANNO_COLORS.includes(item.color) ? item.color : 'anno-yellow').push(r);
-  }
-  for (const [color, ranges] of byColor.entries()) {
-    if (!ranges.length) continue;
-    try { CSS.highlights.set(color, new Highlight(...ranges)); } catch (_) { /* ignore */ }
-  }
-  if (anno.activeId && anno.rangeMap.has(anno.activeId)) {
-    try { CSS.highlights.set('anno-active', new Highlight(anno.rangeMap.get(anno.activeId))); } catch (_) { /* ignore */ }
-  }
-}
-
-function reanchorAll() {
-  anno.rangeMap.clear();
-  anno.anchorMetaMap.clear();
-  if (!anno.items.length) return;
-  if (anno.docKind === 'pdf' && !(state.pdfFlow && state.pdfFlow.active)) return;
-  for (const item of anno.items) {
-    const res = resolveAnnotationRange(item);
-    anno.anchorMetaMap.set(item.id, { anchored: res.anchored, fallback: res.fallback });
-    if (res.anchored && res.range) anno.rangeMap.set(item.id, res.range);
-  }
-}
-
-async function persistAnnotations() {
-  if (!anno.filePath || !SUPPORTED_KINDS.has(anno.docKind)) return;
-  const payload = anno.items.slice();
-  if (anno.isLocal || state.isWebLocalFile) {
-    try {
-      if (typeof localStorage !== 'undefined') localStorage.setItem(localKey(), JSON.stringify(payload));
-    } catch (_) { toast('本地存储空间不足，无法保存批注', 'warn'); }
+  if (!ranges.length) {
+    try { CSS.highlights.delete(name); } catch (_) {}
+    hlPool.get(name)?.clear?.();
     return;
   }
   try {
-    await apiPost('/api/annotations', { path: anno.filePath, items: payload });
-  } catch (e) {
-    toast('保存批注失败：' + ((e && e.message) || '未知错误'), 'err');
+    if (canMutateHl()) {
+      let hl = hlPool.get(name);
+      if (!hl) { hl = new Highlight(); hlPool.set(name, hl); }
+      hl.clear();
+      for (const r of ranges) hl.add(r);
+      if (!CSS.highlights.has(name)) CSS.highlights.set(name, hl);
+    } else CSS.highlights.set(name, new Highlight(...ranges));
+  } catch (_) {}
+}
+
+function paintActiveHighlight() {
+  const r = anno.activeId ? anno.rangeMap.get(anno.activeId) : null;
+  setHighlightRanges('anno-active', r ? [r] : []);
+}
+
+function paintHighlights() {
+  if (!hasHighlightApi()) return;
+  const byColor = new Map(ANNO_COLORS.map((c) => [c, []]));
+  for (const item of anno.items) {
+    const r = anno.rangeMap.get(item.id);
+    if (r) byColor.get(safeColor(item.color)).push(r);
   }
+  for (const [color, ranges] of byColor) setHighlightRanges(color, ranges);
+  paintActiveHighlight();
+}
+
+function reanchorAll(incremental = false) {
+  anno.blockToItems.clear();
+  if (!anno.items.length || (anno.docKind === 'pdf' && !state.pdfFlow?.active)) {
+    const hadAny = anno.rangeMap.size > 0 || anno.anchorMetaMap.size > 0;
+    anno.rangeMap.clear();
+    anno.anchorMetaMap.clear();
+    return hadAny;
+  }
+  let docIndex = null, changed = false;
+  for (const item of anno.items) {
+    const prevRange = anno.rangeMap.get(item.id);
+    const prevMeta = anno.anchorMetaMap.get(item.id);
+    if (incremental && prevRange?.startContainer?.isConnected && prevRange?.endContainer?.isConnected && prevRange.toString() === item.quote) {
+      indexItemBlock(item, prevMeta?.blockEl || locateBlockEl(prevRange.startContainer));
+      continue;
+    }
+    docIndex ||= createDocAnchorIndex();
+    const res = resolveAnnotationRange(item, docIndex);
+    const blockEl = res.blockEl || (res.range ? locateBlockEl(res.range.startContainer) : null);
+    anno.anchorMetaMap.set(item.id, { anchored: res.anchored, fallback: res.fallback, pendingLazy: Boolean(res.pendingLazy), blockEl });
+    if (res.anchored && res.range) {
+      anno.rangeMap.set(item.id, res.range);
+      indexItemBlock(item, blockEl);
+      changed = true;
+    } else {
+      if (prevRange || prevMeta?.anchored !== res.anchored || prevMeta?.pendingLazy !== Boolean(res.pendingLazy)) changed = true;
+      anno.rangeMap.delete(item.id);
+    }
+  }
+  return changed;
+}
+
+function sendPersist(snap, opts) {
+  if (!snap) return Promise.resolve();
+  if (snap.isLocal) {
+    try { if (typeof localStorage !== 'undefined') localStorage.setItem(localKey(snap.filePath), JSON.stringify(snap.items)); }
+    catch (_) { toast('本地存储空间不足，无法保存批注', 'warn'); }
+    return Promise.resolve();
+  }
+  return apiPost('/api/annotations', { path: snap.filePath, items: snap.items }, opts)
+    .catch((e) => { if (!opts?.keepalive) toast('保存批注失败：' + (e?.message || '未知错误'), 'err'); });
+}
+
+function persistAnnotations() {
+  if (!anno.filePath || !SUPPORTED_KINDS.has(anno.docKind)) return Promise.resolve();
+  const snap = { filePath: anno.filePath, isLocal: anno.isLocal || state.isWebLocalFile, items: anno.items.slice() };
+  if (snap.isLocal) return sendPersist(snap);
+  persistTarget = snap;
+  persistDirty = true;
+  if (persistInFlight) return persistInFlight;
+  persistInFlight = (async () => {
+    while (persistDirty && persistTarget) { const cur = persistTarget; persistDirty = false; await sendPersist(cur); }
+  })().finally(() => { persistInFlight = null; });
+  return persistInFlight;
+}
+
+function flushAnnotationsKeepalive() {
+  if ((!persistDirty && !persistInFlight) || !persistTarget || persistTarget.isLocal) return;
+  const cur = persistTarget;
+  persistDirty = false;
+  sendPersist(cur, { keepalive: true });
 }
 
 function hideSelectionBar() {
@@ -137,18 +190,15 @@ function showSelectionBar(built, rect) {
   if (!bar) { state.selectionBarOpen = false; return; }
   bar.hidden = false;
   state.selectionBarOpen = true;
-  if (typeof actions.hideWordTip === 'function') actions.hideWordTip();
+  actions.hideWordTip?.();
   const place = () => positionFloating(bar, rect, true);
   place();
   if (typeof requestAnimationFrame === 'function') requestAnimationFrame(place);
 }
 
 function syncCardColorButtons(color) {
-  const card = byId('anno-card');
-  if (!card || typeof card.querySelectorAll !== 'function') return;
-  card.querySelectorAll('[data-ac-color]').forEach((btn) => {
-    const c = btn.getAttribute ? btn.getAttribute('data-ac-color') : (btn.dataset && btn.dataset.acColor);
-    if (btn.classList) btn.classList.toggle('active', c === color);
+  byId('anno-card')?.querySelectorAll?.('[data-ac-color]').forEach((btn) => {
+    toggleCls(btn, 'active', dataAttr(btn, 'acColor', 'data-ac-color') === color);
   });
 }
 
@@ -163,18 +213,15 @@ function openAnnoCard({ mode, item, built, rect }) {
   const card = byId('anno-card');
   if (!card) return;
   anno.cardMode = mode;
-  anno.cardColor = (item && ANNO_COLORS.includes(item.color)) ? item.color : 'anno-yellow';
+  anno.cardColor = safeColor(item?.color);
   anno.editingId = item ? item.id : '';
   if (built) anno.pendingBuilt = built;
 
-  const quoteEl = byId('ac-quote');
-  if (quoteEl) quoteEl.textContent = (item ? item.quote : (built && built.quote)) || '';
-  const transEl = byId('ac-trans');
-  const transText = item ? (item.translation || '') : (built && built.range ? captureTranslationSnapshot(built.range) : '');
+  const quoteEl = byId('ac-quote'), transEl = byId('ac-trans'), noteEl = byId('ac-note'), delBtn = byId('ac-delete');
+  if (quoteEl) quoteEl.textContent = (item ? item.quote : built?.quote) || '';
+  const transText = item ? (item.translation || '') : (built?.range ? captureTranslationSnapshot(built.range) : '');
   if (transEl) { transEl.textContent = transText; transEl.hidden = !transText; }
-  const noteEl = byId('ac-note');
-  if (noteEl) noteEl.value = (item && item.note) || '';
-  const delBtn = byId('ac-delete');
+  if (noteEl) noteEl.value = item?.note || '';
   if (delBtn) delBtn.hidden = mode !== 'edit';
 
   syncCardColorButtons(anno.cardColor);
@@ -182,14 +229,7 @@ function openAnnoCard({ mode, item, built, rect }) {
   const place = () => positionFloating(card, rect || anno.pendingRect, false);
   place();
   if (typeof requestAnimationFrame === 'function') requestAnimationFrame(place);
-  if (noteEl && typeof noteEl.focus === 'function') noteEl.focus();
-}
-
-function clearBrowserSelection() {
-  try {
-    const sel = typeof window !== 'undefined' && typeof window.getSelection === 'function' ? window.getSelection() : null;
-    if (sel && typeof sel.removeAllRanges === 'function') sel.removeAllRanges();
-  } catch (_) { /* ignore */ }
+  noteEl?.focus?.();
 }
 
 function createAnnotationFromBuilt(built, color, noteText) {
@@ -197,26 +237,33 @@ function createAnnotationFromBuilt(built, color, noteText) {
   const now = Date.now();
   const item = {
     id: 'anno-' + now + '-' + Math.random().toString(36).slice(2, 7),
-    color: ANNO_COLORS.includes(color) ? color : 'anno-yellow',
-    quote: built.quote,
-    note: String(noteText || '').trim(),
+    color: safeColor(color), quote: built.quote, note: String(noteText || '').trim(),
     translation: built.range ? captureTranslationSnapshot(built.range) : '',
-    docKind: anno.docKind || 'markdown',
-    anchor: built.anchor,
-    createdAt: now,
-    updatedAt: now,
+    docKind: anno.docKind || 'markdown', anchor: built.anchor, createdAt: now, updatedAt: now,
   };
   anno.items.push(item);
-  if (built.range) anno.rangeMap.set(item.id, built.range);
-  anno.anchorMetaMap.set(item.id, { anchored: Boolean(built.range), fallback: false });
+  const blockEl = built.blockEl || locateBlockEl(built.range?.startContainer);
+  if (built.range) { anno.rangeMap.set(item.id, built.range); indexItemBlock(item, blockEl); }
+  anno.anchorMetaMap.set(item.id, { anchored: Boolean(built.range), fallback: false, pendingLazy: false, blockEl });
   anno.activeId = item.id;
-  clearBrowserSelection();
+  try { getSel()?.removeAllRanges?.(); } catch (_) {}
   hideSelectionBar();
   paintHighlights();
   renderOutline();
   persistAnnotations();
-  if (typeof actions.notifyOnboardingStep === 'function') actions.notifyOnboardingStep('highlight');
+  actions.notifyOnboardingStep?.('highlight');
   return item;
+}
+
+function setActiveAnno(nextId) {
+  const prevId = anno.activeId;
+  anno.activeId = nextId || '';
+  paintActiveHighlight();
+  const list = anno.ui?.listEl;
+  if (!list || prevId === anno.activeId) return;
+  const esc = (s) => String(s).replace(/["\\]/g, '\\$&');
+  if (prevId) toggleCls(list.querySelector('[data-anno-id="' + esc(prevId) + '"]'), 'active', false);
+  if (anno.activeId) toggleCls(list.querySelector('[data-anno-id="' + esc(anno.activeId) + '"]'), 'active', true);
 }
 
 function ensureOutlineUi() {
@@ -235,56 +282,55 @@ function ensureOutlineUi() {
     '<div id="ao-list" class="ao-list"></div>';
 
   const countEl = actionsEl.querySelector('#ao-count');
-  const copyBtn = actionsEl.querySelector('#ao-copy-md');
-  const exportBtn = actionsEl.querySelector('#ao-export-md');
   const collapseBtn = bodyEl.querySelector('#ao-collapse-btn');
   const listEl = bodyEl.querySelector('#ao-list');
-
-  if (copyBtn) copyBtn.addEventListener('click', () => copyAnnotationsMarkdown({ filePath: anno.filePath, docKind: anno.docKind, items: anno.items, rangeMap: anno.rangeMap }));
-  if (exportBtn) exportBtn.addEventListener('click', () => downloadAnnotationsMarkdown({ filePath: anno.filePath, docKind: anno.docKind, items: anno.items, rangeMap: anno.rangeMap }));
-  if (collapseBtn && listEl) {
-    collapseBtn.addEventListener('click', () => {
-      anno.outlineCollapsed = !anno.outlineCollapsed;
-      listEl.hidden = anno.outlineCollapsed;
-      collapseBtn.textContent = (anno.outlineCollapsed ? '▸ ' : '▾ ') + '批注大纲';
-      if (collapseBtn.setAttribute) collapseBtn.setAttribute('aria-expanded', anno.outlineCollapsed ? 'false' : 'true');
-    });
-  }
-  anno.ui = { actionsEl, bodyEl, countEl, collapseBtn, listEl };
-  return anno.ui;
+  const exportOpts = () => ({ filePath: anno.filePath, docKind: anno.docKind, items: anno.items, rangeMap: anno.rangeMap });
+  onEl(actionsEl.querySelector('#ao-copy-md'), 'click', () => copyAnnotationsMarkdown(exportOpts()));
+  onEl(actionsEl.querySelector('#ao-export-md'), 'click', () => downloadAnnotationsMarkdown(exportOpts()));
+  onEl(collapseBtn, 'click', () => {
+    anno.outlineCollapsed = !anno.outlineCollapsed;
+    if (listEl) listEl.hidden = anno.outlineCollapsed;
+    collapseBtn.textContent = (anno.outlineCollapsed ? '▸ ' : '▾ ') + '批注大纲';
+    collapseBtn.setAttribute?.('aria-expanded', anno.outlineCollapsed ? 'false' : 'true');
+  });
+  onEl(listEl, 'click', (e) => {
+    const t = e?.target;
+    if (t?.closest?.('.ao-switch-flow')) { state.pdfFlow?.toggle?.(true); return; }
+    const id = dataAttr(t?.closest?.('[data-anno-id]'), 'annoId', 'data-anno-id');
+    const item = id && anno.items.find((x) => x.id === id);
+    if (item) jumpToAnnotation(item);
+  });
+  return (anno.ui = { actionsEl, bodyEl, countEl, collapseBtn, listEl });
 }
 
 async function jumpToAnnotation(item) {
   if (!item) return;
-  if (typeof actions.pushJumpPoint === 'function') actions.pushJumpPoint('批注跳转');
-  anno.activeId = item.id;
-
+  actions.pushJumpPoint?.('批注跳转');
+  let needSync = false;
   if (anno.docKind === 'pdf' && state.pdfFlow && !state.pdfFlow.active && typeof state.pdfFlow.toggle === 'function') {
     await state.pdfFlow.toggle(true);
-    reanchorAll();
+    needSync = true;
   }
-  if (anno.docKind === 'pdf' && state.pdfFlow && state.pdfFlow.view === 'zh' && typeof state.pdfFlow.setView === 'function') {
-    state.pdfFlow.setView('dual');
-  } else if (
-    anno.docKind !== 'pdf' && typeof document !== 'undefined' && document.body &&
-    document.body.classList && document.body.classList.contains('trans-zh') && typeof actions.setBilingualMode === 'function'
-  ) {
-    actions.setBilingualMode('dual');
+  if (anno.docKind === 'pdf' && item.anchor?.page > 0 && !anno.rangeMap.get(item.id) && typeof state.pdfFlow?.goToPage === 'function') {
+    await Promise.resolve(state.pdfFlow.goToPage(item.anchor.page));
+    needSync = true;
   }
+  if (anno.docKind === 'pdf' && state.pdfFlow?.view === 'zh') state.pdfFlow.setView?.('dual');
+  else if (anno.docKind !== 'pdf' && document?.body?.classList?.contains('trans-zh')) actions.setBilingualMode?.('dual');
 
-  paintHighlights();
-  renderOutline();
+  if (needSync) { anno.activeId = item.id; reanchorAll(); paintHighlights(); renderOutline(); }
+  else setActiveAnno(item.id);
   const range = anno.rangeMap.get(item.id);
   if (!range) { toast('该批注已脱锚，原文可能已被修改或移除', 'warn'); return; }
   const node = range.startContainer;
-  const el = node && node.nodeType === 1 ? node : (node && node.parentElement);
-  if (el && typeof el.scrollIntoView === 'function') el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  (node?.nodeType === 1 ? node : node?.parentElement)?.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
 }
 
 function renderOutline() {
+  if (anno.outlineRaf && typeof cancelAnimationFrame === 'function') { cancelAnimationFrame(anno.outlineRaf); anno.outlineRaf = 0; }
   const ui = ensureOutlineUi();
   if (!ui) return;
-  const waitingPdfFlow = anno.docKind === 'pdf' && !(state.pdfFlow && state.pdfFlow.active);
+  const waitingPdfFlow = anno.docKind === 'pdf' && !state.pdfFlow?.active;
   const ordered = sortAnnotationsInReadingOrder(anno.items, anno.rangeMap);
   if (ui.countEl) ui.countEl.textContent = ordered.length + ' 条';
   if (getRightPanelMode() === 'annotations') {
@@ -293,83 +339,51 @@ function renderOutline() {
   }
   if (!ui.listEl) return;
 
-  ui.listEl.innerHTML = '';
+  const parts = [];
   if (waitingPdfFlow) {
-    const hint = document.createElement('div');
-    hint.className = 'ao-pdf-hint';
-    hint.innerHTML =
-      '<span>当前为原版 PDF 视图，切到「流式阅读」可划词高亮与批注；点击下方条目将自动切换并定位。</span>' +
-      '<button type="button" class="btn btn-mini ao-switch-flow">切到流式阅读</button>';
-    const sw = hint.querySelector('.ao-switch-flow');
-    if (sw && sw.addEventListener) {
-      sw.addEventListener('click', () => {
-        if (state.pdfFlow && typeof state.pdfFlow.toggle === 'function') state.pdfFlow.toggle(true);
-      });
-    }
-    ui.listEl.appendChild(hint);
+    parts.push('<div class="ao-pdf-hint"><span>当前为原版 PDF 视图，切到「流式阅读」可划词高亮与批注；点击下方条目将自动切换并定位。</span><button type="button" class="btn btn-mini ao-switch-flow">切到流式阅读</button></div>');
   }
   if (!ordered.length) {
-    const empty = document.createElement('div');
-    empty.className = 'ao-empty';
-    empty.textContent = waitingPdfFlow ? '暂无批注，点击上方按钮切到流式阅读即可开始高亮' : '划词选中文本即可添加高亮与批注';
-    ui.listEl.appendChild(empty);
-    return;
+    parts.push('<div class="ao-empty">' + (waitingPdfFlow ? '暂无批注，点击上方按钮切到流式阅读即可开始高亮' : '划词选中文本即可添加高亮与批注') + '</div>');
+  } else {
+    for (const item of ordered) {
+      const meta = anno.anchorMetaMap.get(item.id);
+      const isUnanchored = !waitingPdfFlow && (!meta || (!meta.anchored && !meta.pendingLazy));
+      const cls = 'ao-item' + (item.id === anno.activeId ? ' active' : '') + (isUnanchored ? ' unanchored' : '');
+      const tr = String(item.translation || '').slice(0, 100), note = String(item.note || '').slice(0, 140);
+      parts.push(
+        `<button type="button" class="${cls}" data-anno-id="${escapeHtml(item.id)}">` +
+        `<div class="ao-item-head"><span class="ao-dot ${escapeHtml(safeColor(item.color))}"></span>` +
+        `<span class="ao-loc">${escapeHtml(formatLocLabel(item.anchor))}</span>` +
+        (isUnanchored ? '<span class="ao-badge-unanchored">已脱锚</span>' : '') + '</div>' +
+        `<div class="ao-quote">${escapeHtml(String(item.quote || '').slice(0, 140))}</div>` +
+        (tr ? `<div class="ao-trans">${escapeHtml(tr)}</div>` : '') +
+        (note ? `<div class="ao-note">${escapeHtml(note)}</div>` : '') + '</button>'
+      );
+    }
   }
-  for (const item of ordered) {
-    const meta = anno.anchorMetaMap.get(item.id);
-    const isUnanchored = !waitingPdfFlow && (!meta || !meta.anchored);
-    const btn = document.createElement('button');
-    btn.type = 'button';
-    btn.className = 'ao-item' + (item.id === anno.activeId ? ' active' : '') + (isUnanchored ? ' unanchored' : '');
-    if (btn.dataset) btn.dataset.annoId = item.id;
+  ui.listEl.innerHTML = parts.join('');
+}
 
-    const colorCls = ANNO_COLORS.includes(item.color) ? item.color : 'anno-yellow';
-    const quoteShort = String(item.quote || '').slice(0, 140);
-    const transShort = String(item.translation || '').slice(0, 100);
-    const noteShort = String(item.note || '').slice(0, 140);
-    btn.innerHTML =
-      '<div class="ao-item-head"><span class="ao-dot ' + escapeHtml(colorCls) + '"></span>' +
-      '<span class="ao-loc">' + escapeHtml(formatLocLabel(item.anchor)) + '</span>' +
-      (isUnanchored ? '<span class="ao-badge-unanchored">已脱锚</span>' : '') + '</div>' +
-      '<div class="ao-quote">' + escapeHtml(quoteShort) + '</div>' +
-      (transShort ? '<div class="ao-trans">' + escapeHtml(transShort) + '</div>' : '') +
-      (noteShort ? '<div class="ao-note">' + escapeHtml(noteShort) + '</div>' : '');
-    btn.addEventListener('click', () => jumpToAnnotation(item));
-    ui.listEl.appendChild(btn);
-  }
+function scheduleOutlineRender() {
+  if (typeof requestAnimationFrame !== 'function') { renderOutline(); return; }
+  if (anno.outlineRaf) return;
+  anno.outlineRaf = requestAnimationFrame(() => { anno.outlineRaf = 0; renderOutline(); });
 }
 
 function handleSelectionCheck(e) {
-  if (typeof actions.isWordTipDragging === 'function' && actions.isWordTipDragging()) {
-    hideSelectionBar();
-    return;
-  }
-  const target = e && e.target ? (e.target.nodeType === 3 ? e.target.parentElement : e.target) : null;
-  if (target && typeof target.closest === 'function' && target.closest('#word-tip')) {
-    hideSelectionBar();
-    return;
-  }
-  if (!SUPPORTED_KINDS.has(anno.docKind)) { hideSelectionBar(); return; }
-  if (anno.docKind === 'pdf' && !(state.pdfFlow && state.pdfFlow.active)) { hideSelectionBar(); return; }
-  const sel = typeof window !== 'undefined' && typeof window.getSelection === 'function' ? window.getSelection() : null;
+  const target = e?.target?.nodeType === 3 ? e.target.parentElement : e?.target;
+  if (actions.isWordTipDragging?.() || target?.closest?.('#word-tip')) { hideSelectionBar(); return; }
+  if (!SUPPORTED_KINDS.has(anno.docKind) || (anno.docKind === 'pdf' && !state.pdfFlow?.active)) { hideSelectionBar(); return; }
+  const sel = getSel();
   if (!sel || sel.isCollapsed || !sel.rangeCount) { hideSelectionBar(); return; }
   let rawRange = null;
-  try { rawRange = sel.getRangeAt(0); } catch (_) { rawRange = null; }
-  const startEl = rawRange && rawRange.startContainer
-    ? (rawRange.startContainer.nodeType === 1 ? rawRange.startContainer : rawRange.startContainer.parentElement)
-    : null;
-  const endEl = rawRange && rawRange.endContainer
-    ? (rawRange.endContainer.nodeType === 1 ? rawRange.endContainer : rawRange.endContainer.parentElement)
-    : null;
-  if ((startEl && startEl.closest && startEl.closest('#word-tip')) ||
-      (endEl && endEl.closest && endEl.closest('#word-tip'))) {
-    hideSelectionBar();
-    return;
-  }
+  try { rawRange = sel.getRangeAt(0); } catch (_) {}
+  const elOf = (n) => (n?.nodeType === 1 ? n : n?.parentElement);
+  if (elOf(rawRange?.startContainer)?.closest?.('#word-tip') || elOf(rawRange?.endContainer)?.closest?.('#word-tip')) { hideSelectionBar(); return; }
   const built = rawRange ? buildAnchorFromRange(rawRange) : null;
-  if (!built) { hideSelectionBar(); return; }
-  const rect = getRangeRect(built.range) || getRangeRect(rawRange);
-  if (!rect || (!rect.width && !rect.height)) { hideSelectionBar(); return; }
+  const rect = built && (getRangeRect(built.range) || getRangeRect(rawRange));
+  if (!built || !rect || (!rect.width && !rect.height)) { hideSelectionBar(); return; }
   showSelectionBar(built, rect);
 }
 
@@ -377,54 +391,34 @@ function pointInRange(range, x, y) {
   if (!range) return null;
   let rects = [];
   try {
-    if (typeof range.getClientRects === 'function') rects = Array.from(range.getClientRects() || []);
-    else if (typeof range.getBoundingClientRect === 'function') { const br = range.getBoundingClientRect(); if (br) rects = [br]; }
-  } catch (_) { rects = []; }
-  for (const r of rects) {
-    if (r && (r.width || r.height) && x >= r.left - 2 && x <= r.right + 2 && y >= r.top - 2 && y <= r.bottom + 2) return r;
-  }
-  return null;
+    if (range.getClientRects) rects = Array.from(range.getClientRects() || []);
+    else if (range.getBoundingClientRect) { const br = range.getBoundingClientRect(); if (br) rects = [br]; }
+  } catch (_) {}
+  return rects.find((r) => r && (r.width || r.height) && x >= r.left - 2 && x <= r.right + 2 && y >= r.top - 2 && y <= r.bottom + 2) || null;
 }
 
 function handleContentClick(e) {
-  if (!SUPPORTED_KINDS.has(anno.docKind)) return;
-  if (anno.docKind === 'pdf' && !(state.pdfFlow && state.pdfFlow.active)) return;
-  const sel = typeof window !== 'undefined' && typeof window.getSelection === 'function' ? window.getSelection() : null;
-  if (sel && sel.isCollapsed === false) return;
-  const t = e && e.target;
-  if (t && typeof t.closest === 'function' && t.closest(HIT_IGNORE_SELECTOR)) return;
-  for (let i = anno.items.length - 1; i >= 0; i--) {
-    const item = anno.items[i];
+  if (!SUPPORTED_KINDS.has(anno.docKind) || (anno.docKind === 'pdf' && !state.pdfFlow?.active) || !anno.items.length) return;
+  if (getSel()?.isCollapsed === false) return;
+  const t = e?.target;
+  if (t?.closest?.(HIT_IGNORE_SELECTOR)) return;
+  let candidates = anno.items;
+  if (anno.blockToItems.size && typeof t?.closest === 'function') {
+    const blk = locateBlockEl(t);
+    candidates = blk ? (anno.blockToItems.get(blk) || []) : [];
+  }
+  for (let i = candidates.length - 1; i >= 0; i--) {
+    const item = candidates[i];
     const hitRect = pointInRange(anno.rangeMap.get(item.id), e.clientX, e.clientY);
     if (!hitRect) continue;
-    anno.activeId = item.id;
-    paintHighlights();
-    renderOutline();
+    setActiveAnno(item.id);
     openAnnoCard({ mode: 'edit', item, rect: hitRect });
     return;
   }
 }
 
-async function copyPlainText(text) {
-  const s = String(text || '');
-  if (!s) return;
-  try {
-    if (typeof navigator !== 'undefined' && navigator.clipboard && navigator.clipboard.writeText) {
-      await navigator.clipboard.writeText(s);
-    } else if (typeof document !== 'undefined' && document.body) {
-      const ta = document.createElement('textarea');
-      ta.value = s; ta.style.position = 'fixed'; ta.style.opacity = '0';
-      document.body.appendChild(ta); ta.select();
-      document.execCommand && document.execCommand('copy');
-      ta.remove();
-    }
-    toast('已复制选中内容');
-  } catch (_) { toast('复制失败', 'warn'); }
-}
-
 function saveAnnoCard() {
-  const noteEl = byId('ac-note');
-  const noteText = noteEl ? String(noteEl.value || '').trim() : '';
+  const noteText = String(byId('ac-note')?.value || '').trim();
   if (anno.cardMode === 'create') {
     const built = anno.pendingBuilt;
     hideAnnoCard();
@@ -433,20 +427,20 @@ function saveAnnoCard() {
   }
   if (anno.cardMode === 'edit' && anno.editingId) {
     const item = anno.items.find((x) => x.id === anno.editingId);
-    if (item) {
-      item.color = ANNO_COLORS.includes(anno.cardColor) ? anno.cardColor : 'anno-yellow';
-      item.note = noteText;
-      item.updatedAt = Date.now();
-    }
+    if (item) { item.color = safeColor(anno.cardColor); item.note = noteText; item.updatedAt = Date.now(); }
     hideAnnoCard(); paintHighlights(); renderOutline(); persistAnnotations();
   }
 }
 
 function deleteActiveAnno() {
-  if (!anno.editingId) return;
-  const idx = anno.items.findIndex((x) => x.id === anno.editingId);
+  const idx = anno.editingId ? anno.items.findIndex((x) => x.id === anno.editingId) : -1;
   if (idx >= 0) {
     const [removed] = anno.items.splice(idx, 1);
+    const blk = anno.anchorMetaMap.get(removed.id)?.blockEl;
+    if (blk) {
+      const bucket = anno.blockToItems.get(blk);
+      if (bucket) { const bi = bucket.indexOf(removed); if (bi >= 0) bucket.splice(bi, 1); if (!bucket.length) anno.blockToItems.delete(blk); }
+    }
     anno.rangeMap.delete(removed.id);
     anno.anchorMetaMap.delete(removed.id);
     if (anno.activeId === removed.id) anno.activeId = '';
@@ -456,45 +450,29 @@ function deleteActiveAnno() {
 
 function bindOverlayEvents() {
   const bar = byId('selection-bar');
-  if (bar && bar.addEventListener) {
-    // 防止点击悬浮条按钮时浏览器先触发 selectionchange 折叠选区导致悬浮条被隐藏、按钮 click 丢失
-    bar.addEventListener('mousedown', (e) => {
-      if (e && typeof e.preventDefault === 'function') e.preventDefault();
-    });
-  }
-  if (bar && bar.querySelectorAll) {
-    bar.querySelectorAll('[data-anno-color]').forEach((btn) => {
-      btn.addEventListener('click', (e) => {
-        if (e && e.stopPropagation) e.stopPropagation();
-        const c = btn.getAttribute ? btn.getAttribute('data-anno-color') : (btn.dataset && btn.dataset.annoColor);
-        if (anno.pendingBuilt) createAnnotationFromBuilt(anno.pendingBuilt, c || 'anno-yellow', '');
-      });
-    });
-  }
-  onClick('sb-note', () => { const b = anno.pendingBuilt, r = anno.pendingRect; hideSelectionBar(); if (b) openAnnoCard({ mode: 'create', built: b, rect: r }); });
-  onClick('sb-lookup', () => { const b = anno.pendingBuilt, r = anno.pendingRect; hideSelectionBar(); if (b && typeof actions.lookupSelection === 'function') actions.lookupSelection(b.quote, r); });
-  onClick('sb-speak', () => { const b = anno.pendingBuilt; hideSelectionBar(); if (b && typeof actions.speakOne === 'function') actions.speakOne(b.quote); });
-  onClick('sb-copy', () => { const b = anno.pendingBuilt; hideSelectionBar(); if (b) copyPlainText(b.quote); });
+  // 防止点击悬浮条按钮时浏览器先触发 selectionchange 折叠选区导致悬浮条被隐藏、按钮 click 丢失
+  onEl(bar, 'mousedown', preventEv);
+  onEl(bar, 'click', (e) => {
+    const btn = e?.target?.closest?.('[data-anno-color]');
+    if (!btn) return;
+    stopEv(e);
+    if (anno.pendingBuilt) createAnnotationFromBuilt(anno.pendingBuilt, dataAttr(btn, 'annoColor', 'data-anno-color') || 'anno-yellow', '');
+  });
+  onId('sb-note', 'click', () => { const b = anno.pendingBuilt, r = anno.pendingRect; hideSelectionBar(); if (b) openAnnoCard({ mode: 'create', built: b, rect: r }); });
+  onId('sb-lookup', 'click', () => { const b = anno.pendingBuilt, r = anno.pendingRect; hideSelectionBar(); if (b) actions.lookupSelection?.(b.quote, r); });
+  onId('sb-speak', 'click', () => { const b = anno.pendingBuilt; hideSelectionBar(); if (b) actions.speakOne?.(b.quote); });
+  onId('sb-copy', 'click', () => { const b = anno.pendingBuilt; hideSelectionBar(); if (b) copyText(b.quote, '已复制选中内容', '复制失败'); });
 
-  const card = byId('anno-card');
-  if (card && card.querySelectorAll) {
-    card.querySelectorAll('[data-ac-color]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        const c = btn.getAttribute ? btn.getAttribute('data-ac-color') : (btn.dataset && btn.dataset.acColor);
-        if (ANNO_COLORS.includes(c)) { anno.cardColor = c; syncCardColorButtons(c); }
-      });
-    });
-  }
-  onClick('ac-save', saveAnnoCard);
-  onClick('ac-delete', deleteActiveAnno);
-  onClick('ac-cancel', hideAnnoCard);
-  onClick('ac-close', hideAnnoCard);
-  const noteEl = byId('ac-note');
-  if (noteEl && noteEl.addEventListener) {
-    noteEl.addEventListener('keydown', (e) => {
-      if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') { e.preventDefault(); saveAnnoCard(); }
-    });
-  }
+  onEl(byId('anno-card'), 'click', (e) => {
+    const btn = e?.target?.closest?.('[data-ac-color]');
+    const c = dataAttr(btn, 'acColor', 'data-ac-color');
+    if (ANNO_COLORS.includes(c)) { anno.cardColor = c; syncCardColorButtons(c); }
+  });
+  onId('ac-save', 'click', saveAnnoCard);
+  onId('ac-delete', 'click', deleteActiveAnno);
+  onId('ac-cancel', 'click', hideAnnoCard);
+  onId('ac-close', 'click', hideAnnoCard);
+  onId('ac-note', 'keydown', (e) => { if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') { preventEv(e); saveAnnoCard(); } });
 }
 
 export function initAnnotations() {
@@ -502,53 +480,38 @@ export function initAnnotations() {
   anno.initialized = true;
   ensureOutlineUi();
   bindOverlayEvents();
-
   const content = byId('content');
-  if (content && content.addEventListener) {
-    content.addEventListener('mouseup', handleSelectionCheck);
-    content.addEventListener('keyup', handleSelectionCheck);
-    content.addEventListener('click', handleContentClick);
-  }
-  if (typeof document !== 'undefined' && document.addEventListener) {
-    document.addEventListener('mousedown', (e) => {
-      const t = e && e.target;
-      if (t && typeof t.closest === 'function') {
-        if (!t.closest('#selection-bar')) hideSelectionBar();
-        if (!t.closest('#anno-card') && !t.closest('#selection-bar')) hideAnnoCard();
-      } else { hideSelectionBar(); hideAnnoCard(); }
+  onEl(content, 'mouseup', handleSelectionCheck);
+  onEl(content, 'keyup', handleSelectionCheck);
+  onEl(content, 'click', handleContentClick);
+  if (typeof document !== 'undefined') {
+    onEl(document, 'mousedown', (e) => {
+      const t = e?.target;
+      if (!t?.closest?.('#selection-bar')) hideSelectionBar();
+      if (!t?.closest?.('#anno-card') && !t?.closest?.('#selection-bar')) hideAnnoCard();
     });
-    document.addEventListener('selectionchange', () => {
-      if (!state.selectionBarOpen) return;
-      const sel = typeof window !== 'undefined' && typeof window.getSelection === 'function' ? window.getSelection() : null;
-      if (!sel || sel.isCollapsed) hideSelectionBar();
-    });
-    document.addEventListener('keydown', (e) => { if (e && e.key === 'Escape') { hideSelectionBar(); hideAnnoCard(); } });
+    onEl(document, 'selectionchange', () => { if (state.selectionBarOpen && (!getSel() || getSel().isCollapsed)) hideSelectionBar(); });
+    onEl(document, 'keydown', (e) => { if (e?.key === 'Escape') { hideSelectionBar(); hideAnnoCard(); } });
   }
-  if (typeof window !== 'undefined' && window.addEventListener) {
-    window.addEventListener('scroll', hideSelectionBar, { passive: true });
+  if (typeof window !== 'undefined') {
+    onEl(window, 'scroll', hideSelectionBar, { passive: true });
+    onEl(window, 'beforeunload', flushAnnotationsKeepalive);
   }
 }
 
 function resetDocState(filePath, docKind, isLocal) {
-  anno.filePath = filePath || '';
-  anno.docKind = docKind || '';
-  anno.isLocal = Boolean(isLocal);
-  anno.items = [];
-  anno.rangeMap.clear();
-  anno.anchorMetaMap.clear();
-  anno.activeId = '';
-  anno.pendingBuilt = null;
-  hideSelectionBar();
-  hideAnnoCard();
-  paintHighlights();
+  if (anno.outlineRaf && typeof cancelAnimationFrame === 'function') { cancelAnimationFrame(anno.outlineRaf); anno.outlineRaf = 0; }
+  anno.filePath = filePath || ''; anno.docKind = docKind || ''; anno.isLocal = Boolean(isLocal);
+  anno.items = []; anno.rangeMap.clear(); anno.anchorMetaMap.clear(); anno.blockToItems.clear();
+  anno.activeId = ''; anno.pendingBuilt = null;
+  hideSelectionBar(); hideAnnoCard(); paintHighlights();
 }
 
 export function onDocContentMutated() {
   if (!SUPPORTED_KINDS.has(anno.docKind)) return;
-  hideSelectionBar();
-  reanchorAll();
-  paintHighlights();
-  renderOutline();
+  if (state.selectionBarOpen) hideSelectionBar();
+  if (!anno.items.length) return;
+  if (reanchorAll(true)) { paintHighlights(); scheduleOutlineRender(); }
 }
 
 export function openAnnotationOutline() {
@@ -568,10 +531,7 @@ export function clearAnnotationsView() {
 export async function loadAnnotationsForDoc({ filePath, docKind, isLocal } = {}) {
   const seq = ++anno.loadSeq;
   resetDocState(filePath, docKind, isLocal || state.isWebLocalFile);
-  if (!anno.filePath || !SUPPORTED_KINDS.has(anno.docKind)) {
-    clearRightPanel('annotations');
-    return [];
-  }
+  if (!anno.filePath || !SUPPORTED_KINDS.has(anno.docKind)) { clearRightPanel('annotations'); return []; }
   const ui = ensureOutlineUi();
   if (ui) setRightPanelMode('annotations', { title: '批注大纲', buttonLabel: '批注', actionsEl: ui.actionsEl, bodyEl: ui.bodyEl, open: false });
   renderOutline();
@@ -579,20 +539,15 @@ export async function loadAnnotationsForDoc({ filePath, docKind, isLocal } = {})
   let loaded = [];
   if (anno.isLocal) {
     try {
-      if (typeof localStorage !== 'undefined') {
-        const parsed = JSON.parse(localStorage.getItem(localKey()) || '[]');
-        if (Array.isArray(parsed)) loaded = parsed;
-      }
-    } catch (_) { loaded = []; }
+      const parsed = typeof localStorage !== 'undefined' ? JSON.parse(localStorage.getItem(localKey()) || '[]') : [];
+      if (Array.isArray(parsed)) loaded = parsed;
+    } catch (_) {}
   } else {
     try {
       const res = await api('/api/annotations', { path: anno.filePath });
       if (seq !== anno.loadSeq || anno.filePath !== filePath) return [];
-      if (res && Array.isArray(res.items)) loaded = res.items;
-    } catch (_) {
-      if (seq !== anno.loadSeq) return [];
-      loaded = [];
-    }
+      if (Array.isArray(res?.items)) loaded = res.items;
+    } catch (_) { if (seq !== anno.loadSeq) return []; }
   }
   if (seq !== anno.loadSeq || anno.filePath !== filePath) return [];
   anno.items = loaded;

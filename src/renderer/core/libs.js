@@ -1,87 +1,71 @@
 /* ==========================================================================
-   FolioPrism（棱阅）—— 本地第三方渲染库能力探测与可选库降级提示
+   FolioPrism（棱阅）—— 本地渲染库探测与按需懒加载（零 CDN 依赖）
    ========================================================================== */
 
 import { toast } from './dom.js';
 
 export const lib = { marked: null, hljs: null, mammoth: null, XLSX: null, dompurify: null, pdfjs: null };
 
-export const LIB_LABEL = {
-  marked: 'Markdown 渲染',
-  hljs: '代码高亮',
-  mammoth: 'Word 解析',
-  XLSX: 'Excel 解析',
-  dompurify: 'HTML 消毒',
-  pdfjs: 'PDF 解析'
+const SPECS = {
+  marked: { label: 'Markdown 渲染', get: () => window.marked, ok: (v) => typeof v.parse === 'function' || typeof v === 'function' },
+  hljs: { label: '代码高亮', get: () => window.hljs, ok: (v) => typeof v.highlightElement === 'function', src: '/vendor/highlight.min.js' },
+  mammoth: { label: 'Word 解析', get: () => window.mammoth, ok: (v) => typeof v.convertToHtml === 'function', src: '/vendor/mammoth.browser.min.js' },
+  XLSX: { label: 'Excel 解析', get: () => window.XLSX, ok: (v) => typeof v.read === 'function', src: '/vendor/xlsx.full.min.js' },
+  dompurify: { label: 'HTML 消毒', get: () => window.DOMPurify, ok: (v) => typeof v.sanitize === 'function' },
+  pdfjs: { label: 'PDF 解析', get: () => window.pdfjsLib, ok: (v) => typeof v.getDocument === 'function' },
 };
 
+export const LIB_LABEL = Object.fromEntries(Object.entries(SPECS).map(([k, v]) => [k, v.label]));
+const loadingScripts = new Map();
+
 export function grabLib(name) {
-  if (name === 'marked') {
-    const m = window.marked;
-    return m && (typeof m.parse === 'function' || typeof m === 'function') ? m : null;
-  }
-  if (name === 'hljs') {
-    const h = window.hljs;
-    return h && typeof h.highlightElement === 'function' ? h : null;
-  }
-  if (name === 'mammoth') {
-    const m = window.mammoth;
-    return m && typeof m.convertToHtml === 'function' ? m : null;
-  }
-  if (name === 'XLSX') {
-    const x = window.XLSX;
-    return x && typeof x.read === 'function' ? x : null;
-  }
-  if (name === 'dompurify') {
-    const d = window.DOMPurify;
-    return d && typeof d.sanitize === 'function' ? d : null;
-  }
-  if (name === 'pdfjs') {
-    const p = window.pdfjsLib;
-    return p && typeof p.getDocument === 'function' ? p : null;
-  }
-  return null;
+  const sp = SPECS[name];
+  if (!sp) return null;
+  const v = sp.get();
+  return v && sp.ok(v) ? v : null;
 }
 
-/**
- * 只认本地 vendor 里的库。
- *
- * 以前本地缺失时会去 cdn.jsdelivr.net 拉一份：既扩大供应链攻击面，
- * 又会在断网/CDN 卡住时让页面永远停在「正在载入…」。现在缺库直接报错，
- * 并提示运行 npm run setup（prepare-vendor.js 会补齐 vendor）。
- */
+function loadLocalScript(src) {
+  if (typeof document === 'undefined' || !document.head || typeof document.createElement !== 'function') return Promise.resolve(false);
+  if (typeof location === 'undefined' || !/^https?:$/i.test(location.protocol || '')) return Promise.resolve(false);
+  if (loadingScripts.has(src)) return loadingScripts.get(src);
+  const p = new Promise((resolve) => {
+    const s = document.createElement('script');
+    if (typeof s.addEventListener !== 'function') return resolve(false);
+    s.src = src;
+    s.async = true;
+    s.addEventListener('load', () => resolve(true));
+    s.addEventListener('error', () => resolve(false));
+    document.head.appendChild(s);
+  });
+  loadingScripts.set(src, p);
+  return p;
+}
+
 export async function ensureLib(names) {
   const missing = [];
   for (const n of names) {
     if (!lib[n]) lib[n] = grabLib(n);
+    if (!lib[n] && SPECS[n] && SPECS[n].src) {
+      await loadLocalScript(SPECS[n].src);
+      lib[n] = grabLib(n);
+    }
     if (!lib[n]) missing.push(LIB_LABEL[n] || n);
   }
   if (missing.length) {
-    throw new Error(
-      '本地渲染库缺失（' + missing.join('、') + '）。请运行 npm run setup 后重启，' +
-      '不要从 CDN 加载脚本。'
-    );
+    throw new Error(`本地渲染库缺失（${missing.join('、')}）。请运行 npm run setup 后重启，不要从 CDN 加载脚本。`);
   }
 }
 
-/**
- * 可选增强库缺失时只提示一次，不阻断渲染：
- * - highlight.js 缺失只影响代码高亮，enhanceCode() 会按纯文本渲染；
- * - DOMPurify 缺失时 sanitizeHtml() 会退回 basicSanitize() 白名单消毒。
- * 这两个库不该成为「打不开文档」的理由。
- */
 let optionalLibWarned = false;
-
 export function warnOptionalLibsOnce() {
   if (optionalLibWarned) return;
   const missing = [];
-  const hljs = lib.hljs || (lib.hljs = grabLib('hljs'));
-  const dp = lib.dompurify || (lib.dompurify = grabLib('dompurify'));
-  if (!hljs) missing.push('highlight.js');
-  if (!dp) missing.push('DOMPurify');
+  if (!(lib.hljs || (lib.hljs = grabLib('hljs')))) missing.push('highlight.js');
+  if (!(lib.dompurify || (lib.dompurify = grabLib('dompurify')))) missing.push('DOMPurify');
   if (!missing.length) return;
   optionalLibWarned = true;
-  toast('本地增强库缺失（' + missing.join('、') + '），已自动降级显示；运行 npm run setup 可恢复', 'warn');
+  toast(`本地增强库缺失（${missing.join('、')}），已自动降级显示；运行 npm run setup 可恢复`, 'warn');
 }
 
 export function warnMissingHljsOnce() {

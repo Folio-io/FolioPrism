@@ -8,434 +8,246 @@ export function getSharedAudioCtx() {
   const Ctx = window.AudioContext || window.webkitAudioContext;
   if (!Ctx || typeof fetch !== 'function' || typeof ReadableStream === 'undefined') return null;
   if (!sharedAudioCtx || sharedAudioCtx.state === 'closed') {
-    try {
-      sharedAudioCtx = new Ctx();
-    } catch (_) {
-      return null;
-    }
+    try { sharedAudioCtx = new Ctx(); } catch (_) { return null; }
   }
   return sharedAudioCtx;
 }
 
 const MPEG1_BR = [0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 0];
 const MPEG2_BR = [0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160, 0];
-const MPEG1_SR = [44100, 48000, 32000, 0];
-const MPEG2_SR = [22050, 24000, 16000, 0];
-const MPEG25_SR = [11025, 12000, 8000, 0];
+const MPEG_SR = { 3: [44100, 48000, 32000, 0], 2: [22050, 24000, 16000, 0], 0: [11025, 12000, 8000, 0] };
 
 export function mp3FrameInfo(bytes, pos) {
-  if (pos + 4 > bytes.length) return null;
-  if (bytes[pos] !== 0xff || (bytes[pos + 1] & 0xe0) !== 0xe0) return null;
-  const ver = (bytes[pos + 1] >> 3) & 0x03;
-  const layer = (bytes[pos + 1] >> 1) & 0x03;
+  if (pos + 4 > bytes.length || bytes[pos] !== 0xff || (bytes[pos + 1] & 0xe0) !== 0xe0) return null;
+  const ver = (bytes[pos + 1] >> 3) & 3, layer = (bytes[pos + 1] >> 1) & 3;
   if (ver === 1 || layer !== 1) return null;
-  const brIdx = (bytes[pos + 2] >> 4) & 0x0f;
-  const srIdx = (bytes[pos + 2] >> 2) & 0x03;
-  const pad = (bytes[pos + 2] >> 1) & 0x01;
+  const brIdx = (bytes[pos + 2] >> 4) & 0x0f, srIdx = (bytes[pos + 2] >> 2) & 3, pad = (bytes[pos + 2] >> 1) & 1;
   if (brIdx === 0 || brIdx === 15 || srIdx === 3) return null;
-  const bitrate = (ver === 3 ? MPEG1_BR[brIdx] : MPEG2_BR[brIdx]) * 1000;
-  const sr = ver === 3 ? MPEG1_SR[srIdx] : ver === 2 ? MPEG2_SR[srIdx] : MPEG25_SR[srIdx];
+  const bitrate = (ver === 3 ? MPEG1_BR[brIdx] : MPEG2_BR[brIdx]) * 1000, sr = MPEG_SR[ver][srIdx];
   if (!bitrate || !sr) return null;
-  const coef = ver === 3 ? 144 : 72;
-  const samples = ver === 3 ? 1152 : 576;
-  const size = Math.floor((coef * bitrate) / sr) + pad;
-  if (size < 4) return null;
-  return { size: size, durationSec: samples / sr };
+  const size = Math.floor(((ver === 3 ? 144 : 72) * bitrate) / sr) + pad;
+  return size < 4 ? null : { size, durationSec: (ver === 3 ? 1152 : 576) / sr };
 }
 
 export function extractMp3Frames(bytes, isFinal, checkId3) {
   let pos = 0;
-  if (
-    checkId3 &&
-    bytes.length >= 10 &&
-    bytes[0] === 0x49 &&
-    bytes[1] === 0x44 &&
-    bytes[2] === 0x33
-  ) {
-    const tagSize =
-      ((bytes[6] & 0x7f) << 21) |
-      ((bytes[7] & 0x7f) << 14) |
-      ((bytes[8] & 0x7f) << 7) |
-      (bytes[9] & 0x7f);
-    pos = 10 + tagSize;
+  if (checkId3 && bytes.length >= 10 && bytes[0] === 0x49 && bytes[1] === 0x44 && bytes[2] === 0x33) {
+    pos = 10 + (((bytes[6] & 0x7f) << 21) | ((bytes[7] & 0x7f) << 14) | ((bytes[8] & 0x7f) << 7) | (bytes[9] & 0x7f));
     if (pos > bytes.length) return { frames: [], consumedEnd: 0, skippedId3: false };
   }
-  const startAfterId3 = pos;
-  const frames = [];
+  const startAfterId3 = pos, frames = [];
   while (pos + 4 <= bytes.length) {
     const info = mp3FrameInfo(bytes, pos);
-    if (!info) {
-      pos++;
-      continue;
-    }
+    if (!info) { pos++; continue; }
     const end = pos + info.size;
     if (end > bytes.length) break;
     if (!isFinal) {
       if (end + 4 > bytes.length) break;
-      if (!mp3FrameInfo(bytes, end)) {
-        pos++;
-        continue;
-      }
+      if (!mp3FrameInfo(bytes, end)) { pos++; continue; }
     }
-    frames.push({ start: pos, end: end, durationSec: info.durationSec });
+    frames.push({ start: pos, end, durationSec: info.durationSec });
     pos = end;
   }
-  return { frames: frames, consumedEnd: pos, skippedId3: checkId3 && startAfterId3 > 0 };
+  return { frames, consumedEnd: pos, skippedId3: checkId3 && startAfterId3 > 0 };
 }
 
 export function appendUint8(a, b) {
-  if (!a || !a.length) return b;
-  if (!b || !b.length) return a;
+  if (!a?.length) return b;
+  if (!b?.length) return a;
   const out = new Uint8Array(a.length + b.length);
   out.set(a, 0);
   out.set(b, a.length);
   return out;
 }
 
-export function createWebAudioTtsPlayer(ctx, url, handlers) {
+function concatChunks(chunks, totalLen) {
+  if (chunks.length <= 1) return chunks[0] || new Uint8Array(0);
+  const out = new Uint8Array(totalLen);
+  let off = 0;
+  for (const c of chunks) { out.set(c, off); off += c.byteLength; }
+  return out;
+}
+
+const isRiffWave = (b) => b.length >= 12 &&
+  b[0] === 0x52 && b[1] === 0x49 && b[2] === 0x46 && b[3] === 0x46 &&
+  b[8] === 0x57 && b[9] === 0x41 && b[10] === 0x56 && b[11] === 0x45;
+
+export function createWebAudioTtsPlayer(ctx, url, handlers = {}) {
   const abortCtrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
-  let stopped = false;
-  let paused = false;
-  let startedPlaying = false;
-  let streamDone = false;
-  let decodingCount = 0;
-  let hasDecodedAny = false;
-  let currentRate = 1;
-  let nextStartTime = 0;
-  const scheduled = [];
-  const pendingSegments = [];
-  let activeError = null;
-  let decodeChain = Promise.resolve();
+  let stopped = false, paused = false, startedPlaying = false, streamDone = false;
+  let decodingCount = 0, hasDecodedAny = false, currentRate = 1, nextStartTime = 0;
+  let activeError = null, decodeChain = Promise.resolve();
+  const scheduled = [], pendingSegments = [];
 
-  const cleanupSources = () => {
-    while (scheduled.length) {
-      const it = scheduled.pop();
-      try { it.src.onended = null; } catch (_) {}
-      try { it.src.stop(); } catch (_) {}
-      try { it.src.disconnect(); } catch (_) {}
-    }
-    pendingSegments.length = 0;
+  const removeEntry = (e) => { const i = scheduled.indexOf(e); if (i >= 0) scheduled.splice(i, 1); };
+  const stopNode = (src) => { for (const fn of [() => { src.onended = null; }, () => src.stop(), () => src.disconnect()]) try { fn(); } catch (_) {} };
+  const cleanupSources = () => { while (scheduled.length) stopNode(scheduled.pop().src); pendingSegments.length = 0; };
+  const resumeCtx = () => (ctx.state === 'suspended' ? Promise.resolve(ctx.resume()).catch(() => {}) : Promise.resolve());
+  const failWith = (e, fatal) => {
+    activeError = e; stopped = true;
+    try { abortCtrl?.abort(); } catch (_) {}
+    cleanupSources();
+    (fatal ? handlers.onFatal : handlers.onFallback)?.(e);
   };
-
   const checkFinished = () => {
-    if (
-      !stopped &&
-      !paused &&
-      streamDone &&
-      decodingCount === 0 &&
-      pendingSegments.length === 0 &&
-      scheduled.length === 0 &&
-      hasDecodedAny
-    ) {
+    if (!stopped && !paused && streamDone && !decodingCount && !pendingSegments.length && !scheduled.length && hasDecodedAny) {
       stopped = true;
-      if (handlers.onEnded) handlers.onEnded();
+      handlers.onEnded?.();
     }
   };
-
+  const startSource = (buffer, offset, dur, when, onErr) => {
+    const src = ctx.createBufferSource();
+    src.buffer = buffer; src.playbackRate.value = currentRate; src.connect(ctx.destination);
+    const entry = { src, when, rateChangedAt: when, playedBuf: 0, offset, dur, buffer, rate: currentRate };
+    scheduled.push(entry);
+    src.onended = () => { removeEntry(entry); checkFinished(); };
+    try { src.start(when, offset, dur); return true; }
+    catch (e) { removeEntry(entry); onErr?.(e); return false; }
+  };
   const scheduleSegment = async (seg) => {
     if (stopped) return;
-    if (paused) {
-      pendingSegments.push(seg);
-      return;
-    }
-    if (ctx.state === 'suspended') {
-      try { await ctx.resume(); } catch (_) {}
-    }
-    if (stopped || paused) {
-      if (!stopped && paused) pendingSegments.push(seg);
-      return;
-    }
-    const src = ctx.createBufferSource();
-    src.buffer = seg.buffer;
-    src.playbackRate.value = currentRate;
-    src.connect(ctx.destination);
-    const now = ctx.currentTime;
-    const when = Math.max(now + 0.005, nextStartTime);
+    if (paused) { pendingSegments.push(seg); return; }
+    await resumeCtx();
+    if (stopped || paused) { if (!stopped && paused) pendingSegments.push(seg); return; }
+    const when = Math.max(ctx.currentTime + 0.005, nextStartTime);
     nextStartTime = when + seg.playDurSec / currentRate;
-    const entry = {
-      src: src,
-      when: when,
-      rateChangedAt: when,
-      playedBuf: 0,
-      offset: seg.skipSec,
-      dur: seg.playDurSec,
-      buffer: seg.buffer,
-      rate: currentRate
-    };
-    scheduled.push(entry);
-    src.onended = () => {
-      const idx = scheduled.indexOf(entry);
-      if (idx >= 0) scheduled.splice(idx, 1);
-      checkFinished();
-    };
-    try {
-      src.start(when, seg.skipSec, seg.playDurSec);
-    } catch (e) {
-      const idx = scheduled.indexOf(entry);
-      if (idx >= 0) scheduled.splice(idx, 1);
-      if (!startedPlaying && !stopped) {
-        activeError = e;
-        stopped = true;
-        cleanupSources();
-        if (handlers.onFallback) handlers.onFallback(e);
-      }
-      return;
-    }
-    if (!startedPlaying) {
-      startedPlaying = true;
-      if (handlers.onPlaying) handlers.onPlaying();
-    }
+    const ok = startSource(seg.buffer, seg.skipSec, seg.playDurSec, when, (e) => { if (!startedPlaying && !stopped) failWith(e, false); });
+    if (ok && !startedPlaying) { startedPlaying = true; handlers.onPlaying?.(); }
   };
-
-  const flushPending = async () => {
-    while (pendingSegments.length && !stopped && !paused) {
-      await scheduleSegment(pendingSegments.shift());
-    }
-    checkFinished();
-  };
-
-  const enqueueDecode = (decodeInput, skipSec) => {
+  const enqueueDecode = (input, skipSec, isWhole) => {
     decodingCount++;
     decodeChain = decodeChain.then(async () => {
       if (stopped) return;
       try {
-        const ab = decodeInput.buffer.slice(
-          decodeInput.byteOffset,
-          decodeInput.byteOffset + decodeInput.byteLength
-        );
+        const ab = input instanceof ArrayBuffer ? input : input.buffer.slice(input.byteOffset, input.byteOffset + input.byteLength);
         const audioBuf = await ctx.decodeAudioData(ab);
         if (stopped) return;
+        if (isWhole && audioBuf?.duration > 0) handlers.onDecoded?.(audioBuf);
         const playDurSec = Math.max(0, audioBuf.duration - skipSec);
-        if (playDurSec > 0) {
-          hasDecodedAny = true;
-          await scheduleSegment({ buffer: audioBuf, skipSec: skipSec, playDurSec: playDurSec });
-        }
+        if (playDurSec > 0) { hasDecodedAny = true; await scheduleSegment({ buffer: audioBuf, skipSec, playDurSec }); }
       } catch (e) {
-        if (!stopped && !startedPlaying) {
-          activeError = e;
-          stopped = true;
-          if (abortCtrl) { try { abortCtrl.abort(); } catch (_) {} }
-          cleanupSources();
-          if (handlers.onFallback) handlers.onFallback(e);
-        }
-      } finally {
-        decodingCount--;
-        checkFinished();
-      }
+        if (!stopped && !startedPlaying) failWith(e, false);
+      } finally { decodingCount--; checkFinished(); }
     });
   };
-
   const applyRate = (newRate) => {
     const clamped = Math.min(4, Math.max(0.25, Number(newRate) || 1));
     if (clamped === currentRate) return;
     currentRate = clamped;
     if (stopped || !scheduled.length) return;
-    const now = ctx.currentTime;
-    const future = [];
+    const now = ctx.currentTime, future = [];
     let cursor = now + 0.005;
-    for (let i = 0; i < scheduled.length; i++) {
-      const it = scheduled[i];
+    for (const it of scheduled) {
       if (it.when <= now) {
-        if (now > it.rateChangedAt) {
-          it.playedBuf += (now - it.rateChangedAt) * it.rate;
-          it.rateChangedAt = now;
-        }
-        const remBuf = Math.max(0, it.dur - it.playedBuf);
+        if (now > it.rateChangedAt) { it.playedBuf += (now - it.rateChangedAt) * it.rate; it.rateChangedAt = now; }
         try { it.src.playbackRate.value = clamped; } catch (_) {}
         it.rate = clamped;
-        cursor = Math.max(cursor, now + remBuf / clamped);
-      } else {
-        future.push(it);
-      }
+        cursor = Math.max(cursor, now + Math.max(0, it.dur - it.playedBuf) / clamped);
+      } else future.push(it);
     }
-    for (const it of future) {
-      const idx = scheduled.indexOf(it);
-      if (idx >= 0) scheduled.splice(idx, 1);
-      try { it.src.onended = null; } catch (_) {}
-      try { it.src.stop(); } catch (_) {}
-      try { it.src.disconnect(); } catch (_) {}
-    }
+    for (const it of future) { removeEntry(it); stopNode(it.src); }
     nextStartTime = cursor;
-    for (const it of future) {
-      const src = ctx.createBufferSource();
-      src.buffer = it.buffer;
-      src.playbackRate.value = clamped;
-      src.connect(ctx.destination);
-      const when = nextStartTime;
-      nextStartTime = when + it.dur / clamped;
-      const entry = {
-        src: src,
-        when: when,
-        rateChangedAt: when,
-        playedBuf: 0,
-        offset: it.offset,
-        dur: it.dur,
-        buffer: it.buffer,
-        rate: clamped
-      };
-      scheduled.push(entry);
-      src.onended = () => {
-        const ix = scheduled.indexOf(entry);
-        if (ix >= 0) scheduled.splice(ix, 1);
-        checkFinished();
-      };
-      try {
-        src.start(when, entry.offset, entry.dur);
-      } catch (_) {
-        const ix = scheduled.indexOf(entry);
-        if (ix >= 0) scheduled.splice(ix, 1);
-      }
-    }
+    for (const it of future) { const when = nextStartTime; nextStartTime = when + it.dur / clamped; startSource(it.buffer, it.offset, it.dur, when); }
   };
 
   const player = {
-    src: url,
-    currentSrc: url,
+    src: url, currentSrc: url,
     get paused() { return paused; },
     get error() { return activeError; },
     get playbackRate() { return currentRate; },
     set playbackRate(v) { applyRate(v); },
     play: async () => {
       if (stopped) return;
-      paused = false;
-      if (ctx.state === 'suspended') {
-        try { await ctx.resume(); } catch (_) {}
-      }
-      await flushPending();
+      paused = false; await resumeCtx();
+      while (pendingSegments.length && !stopped && !paused) await scheduleSegment(pendingSegments.shift());
+      checkFinished();
     },
-    pause: () => {
-      if (stopped) return;
-      paused = true;
-      if (ctx.state === 'running') {
-        try { ctx.suspend(); } catch (_) {}
-      }
-    },
+    pause: () => { if (!stopped) { paused = true; if (ctx.state === 'running') try { ctx.suspend(); } catch (_) {} } },
     removeAttribute: (attr) => {
-      if (attr === 'src') {
-        stopped = true;
-        paused = true;
-        if (abortCtrl) { try { abortCtrl.abort(); } catch (_) {} }
-        cleanupSources();
-        if (ctx.state === 'suspended') {
-          try { ctx.resume(); } catch (_) {}
-        }
-      }
+      if (attr !== 'src') return;
+      stopped = paused = true;
+      try { abortCtrl?.abort(); } catch (_) {}
+      cleanupSources(); resumeCtx();
     },
-    load: () => {}
+    load: () => {},
   };
+
+  if (handlers.buffer) {
+    streamDone = hasDecodedAny = true;
+    Promise.resolve().then(() => {
+      if (stopped) return;
+      const dur = handlers.buffer.duration || 0;
+      if (dur > 0) scheduleSegment({ buffer: handlers.buffer, skipSec: 0, playDurSec: dur });
+      else failWith(new Error('Empty decoded audio'), false);
+    });
+    return player;
+  }
 
   (async () => {
     let resp;
-    try {
-      resp = await fetch(url, abortCtrl ? { signal: abortCtrl.signal } : undefined);
-    } catch (e) {
-      if (stopped || (e && e.name === 'AbortError')) return;
-      activeError = e;
-      stopped = true;
-      if (handlers.onFallback) handlers.onFallback(e);
-      return;
-    }
+    try { resp = await fetch(url, abortCtrl ? { signal: abortCtrl.signal } : undefined); }
+    catch (e) { if (!stopped && e?.name !== 'AbortError') failWith(e, false); return; }
     if (stopped) return;
-    if (!resp.ok || !resp.body) {
-      const err = new Error('HTTP ' + resp.status);
-      activeError = err;
-      stopped = true;
-      if (handlers.onFatal) handlers.onFatal(err);
-      return;
-    }
+    if (!resp.ok || (!resp.body && typeof resp.arrayBuffer !== 'function')) return failWith(new Error('HTTP ' + resp.status), true);
 
-    const rawCt =
-      resp.headers && typeof resp.headers.get === 'function'
-        ? String(resp.headers.get('content-type') || '').toLowerCase()
-        : '';
-    let isWav = rawCt.includes('audio/wav') || rawCt.includes('audio/wave') || rawCt.includes('audio/x-wav');
-
-    const reader = resp.body.getReader();
-    let pending = new Uint8Array(0);
-    let overlapBytes = new Uint8Array(0);
-    let overlapSec = 0;
-    let firstBatch = true;
-    let checkId3 = true;
+    const getHdr = (k) => resp.headers?.get?.(k) || '';
+    let isWav = /audio\/(x-)?wav/i.test(getHdr('content-type'));
+    const isWhole = isWav || Boolean(getHdr('x-tts-cache')) || getHdr('server-timing').includes('cache-hit');
 
     try {
-      while (!stopped) {
-        const step = await reader.read();
-        if (step.done) break;
-        if (!step.value || !step.value.byteLength) continue;
-        pending = appendUint8(pending, step.value);
-        if (
-          !isWav &&
-          firstBatch &&
-          pending.length >= 12 &&
-          pending[0] === 0x52 &&
-          pending[1] === 0x49 &&
-          pending[2] === 0x46 &&
-          pending[3] === 0x46 &&
-          pending[8] === 0x57 &&
-          pending[9] === 0x41 &&
-          pending[10] === 0x56 &&
-          pending[11] === 0x45
-        ) {
-          isWav = true;
-        }
-        if (isWav) continue;
-        const parsed = extractMp3Frames(pending, false, checkId3);
-        if (parsed.skippedId3) checkId3 = false;
-        const minFrames = firstBatch ? 6 : 16;
-        if (parsed.frames.length >= minFrames) {
-          const firstStart = parsed.frames[0].start;
-          const newSlice = pending.slice(firstStart, parsed.consumedEnd);
-          const tailCount = Math.min(2, parsed.frames.length);
-          const tailStart = parsed.frames[parsed.frames.length - tailCount].start;
-          const nextOverlap = pending.slice(tailStart, parsed.consumedEnd);
-          let nextOverlapSec = 0;
-          for (let i = parsed.frames.length - tailCount; i < parsed.frames.length; i++) {
-            nextOverlapSec += parsed.frames[i].durationSec;
+      if (isWhole && typeof resp.arrayBuffer === 'function') {
+        const ab = await resp.arrayBuffer();
+        if (!stopped && ab?.byteLength) enqueueDecode(ab, 0, true);
+      } else if (resp.body) {
+        const reader = resp.body.getReader();
+        let chunks = [], pendingLen = 0, sinceScan = 0;
+        let overlapBytes = new Uint8Array(0), overlapSec = 0, firstBatch = true, checkId3 = true;
+        while (!stopped) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          if (!value?.byteLength) continue;
+          chunks.push(value); pendingLen += value.byteLength; sinceScan += value.byteLength;
+          if (isWhole || isWav) continue;
+          if (firstBatch && pendingLen >= 12) {
+            const head = concatChunks(chunks, pendingLen);
+            chunks = [head];
+            if (isRiffWave(head)) { isWav = true; continue; }
           }
-          pending = pending.slice(parsed.consumedEnd);
-          checkId3 = false;
-          const decodeInput = appendUint8(overlapBytes, newSlice);
-          const skipSec = overlapSec;
-          overlapBytes = nextOverlap;
-          overlapSec = nextOverlapSec;
-          firstBatch = false;
-          enqueueDecode(decodeInput, skipSec);
+          if (!firstBatch && (pendingLen < 1536 || sinceScan < 512)) continue;
+          const pending = concatChunks(chunks, pendingLen); sinceScan = 0;
+          const parsed = extractMp3Frames(pending, false, checkId3);
+          if (parsed.skippedId3) checkId3 = false;
+          const frames = parsed.frames;
+          if (frames.length < (firstBatch ? 2 : 20)) { chunks = [pending]; continue; }
+          const tailStart = frames[frames.length - Math.min(2, frames.length)].start;
+          const nextOverlap = pending.slice(tailStart, parsed.consumedEnd);
+          const nextOverlapSec = frames.slice(-2).reduce((s, f) => s + f.durationSec, 0);
+          enqueueDecode(appendUint8(overlapBytes, pending.slice(frames[0].start, parsed.consumedEnd)), overlapSec, false);
+          overlapBytes = nextOverlap; overlapSec = nextOverlapSec;
+          const rem = pending.slice(parsed.consumedEnd);
+          chunks = rem.length ? [rem] : []; pendingLen = rem.length;
+          checkId3 = firstBatch = false;
+        }
+        if (!stopped && pendingLen) {
+          const pending = concatChunks(chunks, pendingLen);
+          if (isWhole || isWav) enqueueDecode(pending, 0, true);
+          else {
+            const parsed = extractMp3Frames(pending, true, checkId3);
+            if (parsed.frames.length) {
+              const slice = pending.slice(parsed.frames[0].start, parsed.consumedEnd);
+              enqueueDecode(appendUint8(overlapBytes, slice), overlapSec, firstBatch && !overlapBytes.length);
+            } else if (!hasDecodedAny) enqueueDecode(pending, 0, firstBatch && !overlapBytes.length);
+          }
         }
       }
     } catch (e) {
-      if (stopped || (e && e.name === 'AbortError')) return;
-      activeError = e;
-      stopped = true;
-      cleanupSources();
-      if (!startedPlaying && handlers.onFallback) handlers.onFallback(e);
-      else if (handlers.onFatal) handlers.onFatal(e);
+      if (!stopped && e?.name !== 'AbortError') failWith(e, startedPlaying);
       return;
     }
 
-    if (stopped) return;
-    if (pending.length) {
-      if (isWav) {
-        enqueueDecode(pending, 0);
-      } else {
-        const parsed = extractMp3Frames(pending, true, checkId3);
-        if (parsed.frames.length) {
-          const newSlice = pending.slice(parsed.frames[0].start, parsed.consumedEnd);
-          const decodeInput = appendUint8(overlapBytes, newSlice);
-          enqueueDecode(decodeInput, overlapSec);
-        } else if (!hasDecodedAny) {
-          enqueueDecode(pending, 0);
-        }
-      }
-    }
     streamDone = true;
     await decodeChain;
-    if (!stopped && !hasDecodedAny) {
-      const err = new Error('Empty decoded audio');
-      activeError = err;
-      stopped = true;
-      if (handlers.onFallback) handlers.onFallback(err);
-      return;
-    }
+    if (!stopped && !hasDecodedAny) return failWith(new Error('Empty decoded audio'), false);
     checkFinished();
   })();
 

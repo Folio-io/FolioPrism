@@ -1,120 +1,71 @@
 /* ==========================================================================
-   FolioPrism（棱阅）—— 本地 HTTP 服务请求与 URL 构造
+   FolioPrism（棱阅）—— 本地 HTTP 服务请求、URL 构造与并发翻译批调度
    ========================================================================== */
 
 export function buildUrl(pathname, params) {
   const u = new URL(pathname, location.origin);
   if (params) {
-    Object.keys(params).forEach((k) => {
-      if (params[k] !== undefined && params[k] !== null) u.searchParams.set(k, params[k]);
-    });
+    for (const [k, v] of Object.entries(params)) {
+      if (v !== undefined && v !== null) u.searchParams.set(k, v);
+    }
   }
   return u;
 }
 
-export async function api(pathname, params, opts) {
+async function requestJson(method, pathname, { params, body, signal, keepalive } = {}) {
   const u = buildUrl(pathname, params);
-  const fetchOpts = opts && opts.signal ? { signal: opts.signal } : undefined;
-  let res;
-  try {
-    res = fetchOpts ? await fetch(u.toString(), fetchOpts) : await fetch(u.toString());
-  } catch (e) {
-    if (e && e.name === 'AbortError') throw e;
-    const err = new Error('网络请求失败：' + e.message);
-    err.requestUrl = u.toString();
-    throw err;
-  }
-  if (!res.ok) {
-    let data = null;
-    let detail = '';
-    try {
-      data = await res.json();
-      detail = JSON.stringify(data);
-    } catch (_) { /* ignore */ }
-    const err = new Error(
-      (data && data.error) ? data.error : ('HTTP ' + res.status + (detail ? ' ' + detail : ''))
-    );
-    err.status = res.status;
-    err.code = (data && data.code) || '';
-    err.data = data;
-    err.requestUrl = u.toString();
-    throw err;
-  }
-  return res.json();
-}
-
-export async function apiPost(pathname, body, opts) {
-  const u = buildUrl(pathname);
-  const fetchOpts = {
-    method: 'POST',
+  const init = method === 'GET' ? {} : {
+    method,
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(body || {})
+    body: JSON.stringify(body || {}),
   };
-  if (opts && opts.signal) fetchOpts.signal = opts.signal;
+  if (signal) init.signal = signal;
+  if (keepalive) init.keepalive = true;
   let res;
   try {
-    res = await fetch(u.toString(), fetchOpts);
+    res = Object.keys(init).length ? await fetch(u.toString(), init) : await fetch(u.toString());
   } catch (e) {
     if (e && e.name === 'AbortError') throw e;
-    const err = new Error('网络请求失败：' + e.message);
-    err.requestUrl = u.toString();
-    throw err;
+    throw Object.assign(new Error('网络请求失败：' + e.message), { requestUrl: u.toString() });
   }
-  const text = await res.text();
+  if (res.ok && typeof res.json === 'function') {
+    try { return await res.json(); } catch (_) { return null; }
+  }
   let data = null;
-  try { data = text ? JSON.parse(text) : null; } catch (_) { data = null; }
+  let detail = '';
+  if (typeof res.text === 'function') {
+    const text = await res.text();
+    detail = text;
+    try { data = text ? JSON.parse(text) : null; } catch (_) {}
+  } else if (typeof res.json === 'function') {
+    try { data = await res.json(); detail = JSON.stringify(data); } catch (_) {}
+  }
   if (!res.ok) {
-    const err = new Error((data && data.error) || 'HTTP ' + res.status);
-    err.status = res.status;
-    err.data = data;
-    err.requestUrl = u.toString();
-    throw err;
+    const msg = (data && data.error) || ('HTTP ' + res.status + (method === 'GET' && detail ? ' ' + detail : ''));
+    throw Object.assign(new Error(msg), { status: res.status, code: (data && data.code) || '', data, requestUrl: u.toString() });
   }
   return data;
 }
 
-export function rawUrl(filePath) {
-  return buildUrl('/api/raw', { path: filePath }).toString();
-}
+export const api = (pathname, params, opts) => requestJson('GET', pathname, Object.assign({ params }, opts));
+export const apiPost = (pathname, body, opts) => requestJson('POST', pathname, Object.assign({ body }, opts));
+export const apiPatch = (pathname, body, opts) => requestJson('PATCH', pathname, Object.assign({ body }, opts));
 
-/** 图片/视频解析：把 Markdown 里的相对路径交给服务端翻译成磁盘绝对路径 */
-export function assetUrl(filePath, ref) {
-  const u = buildUrl('/api/asset', { file: filePath, ref: ref });
-  return u.pathname + u.search;
-}
+export const rawUrl = (filePath) => buildUrl('/api/raw', { path: filePath }).toString();
+export const assetUrl = (filePath, ref) => { const u = buildUrl('/api/asset', { file: filePath, ref }); return u.pathname + u.search; };
 
-/**
- * 并发批次翻译调度器（供正文双语与 PDF 流式逐页翻译复用）：
- * 前段高优先级文本拆为小批（默认 8 句）快速出字，其余按 20 句并发管线推进。
- */
 export async function runConcurrentTranslateBatches({
-  texts,
-  dir = '',
-  cache,
-  concurrency = 3,
-  priorityCount = 0,
-  firstBatchSize = 8,
-  batchSize = 20,
-  signal,
-  isCancelled,
-  onBatchDone,
+  texts, dir = '', cache, concurrency = 3, priorityCount = 0, firstBatchSize = 8, batchSize = 20,
+  signal, isCancelled, onBatchDone,
 }) {
   const list = Array.isArray(texts) ? texts : [];
   if (!list.length) return { done: 0, failed: 0 };
-
   const batches = [];
   const prioEnd = Math.min(list.length, Math.max(0, priorityCount || 0));
-  for (let i = 0; i < prioEnd; i += firstBatchSize) {
-    batches.push(list.slice(i, Math.min(prioEnd, i + firstBatchSize)));
-  }
-  for (let i = prioEnd; i < list.length; i += batchSize) {
-    batches.push(list.slice(i, i + batchSize));
-  }
+  for (let i = 0; i < prioEnd; i += firstBatchSize) batches.push(list.slice(i, Math.min(prioEnd, i + firstBatchSize)));
+  for (let i = prioEnd; i < list.length; i += batchSize) batches.push(list.slice(i, i + batchSize));
 
-  let cursor = 0;
-  let totalGot = 0;
-  let totalFailed = 0;
-  let firstError = null;
+  let cursor = 0, totalGot = 0, totalFailed = 0, firstError = null;
   const userCancelled = () => Boolean(signal && signal.aborted) || (typeof isCancelled === 'function' && isCancelled());
   const cancelled = () => Boolean(firstError) || userCancelled();
   const reqOpts = signal ? { signal } : undefined;
@@ -125,42 +76,30 @@ export async function runConcurrentTranslateBatches({
       if (idx >= batches.length) return;
       const part = batches[idx];
       let r;
-      try {
-        r = await apiPost('/api/translate', { texts: part, dir }, reqOpts);
-      } catch (e) {
+      try { r = await apiPost('/api/translate', { texts: part, dir }, reqOpts); }
+      catch (e) {
         if ((e && e.name === 'AbortError') || userCancelled()) return;
         if (!firstError) firstError = e;
         return;
       }
       if (cancelled()) return;
       const trs = (r && r.translations) || [];
-      let got = 0;
-      let failed = 0;
+      let got = 0, failed = 0;
       const filledTexts = [];
       for (let j = 0; j < part.length; j++) {
         const t = part[j];
         const zh = trs[j] ? String(trs[j]).trim() : '';
-        if (!zh) {
-          failed++;
-          continue;
-        }
-        // 译文和原文相同通常意味着服务端没翻（纯数字/公式），不算失败
+        if (!zh) { failed++; continue; }
         if (zh !== t && cache) cache.set(t, zh);
         filledTexts.push(t);
         got++;
       }
-      totalGot += got;
-      totalFailed += failed;
-      if (typeof onBatchDone === 'function') {
-        onBatchDone({ part, filledTexts, got, failed });
-      }
+      totalGot += got; totalFailed += failed;
+      if (typeof onBatchDone === 'function') onBatchDone({ part, filledTexts, got, failed });
     }
   }
 
-  const workers = [];
-  const count = Math.min(Math.max(1, concurrency), batches.length);
-  for (let w = 0; w < count; w++) workers.push(worker());
-  await Promise.all(workers);
+  await Promise.all(Array.from({ length: Math.min(Math.max(1, concurrency), batches.length) }, worker));
   if (firstError && !userCancelled()) throw firstError;
   return { done: totalGot, failed: totalFailed };
 }
