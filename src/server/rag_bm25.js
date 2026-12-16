@@ -126,6 +126,7 @@ function createBm25Index({ indexDir, db: sharedDb } = {}) {
       countTerms: targetDb.prepare('SELECT COUNT(DISTINCT term) AS c FROM rag_vocab'),
       countEnVocab: targetDb.prepare("SELECT COUNT(*) AS c FROM rag_vocab WHERE col = 'en'"),
       prefixEn: targetDb.prepare("SELECT term, doc FROM rag_vocab WHERE col = 'en' AND term > ? AND term < ? ORDER BY doc DESC, term ASC LIMIT ?"),
+      searchAll: targetDb.prepare('WITH top AS (SELECT rowid, -bm25(rag_fts, 3.0, 0.5, 1.0, 2.0, 1.2, 1.2) AS baseScore FROM rag_fts WHERE rag_fts MATCH ? ORDER BY baseScore DESC LIMIT ?) SELECT c.id, c.doc_id AS docId, c.text, c.locator_json AS locatorJson, d.file_path AS filePath, d.source_type AS sourceType, d.title, top.baseScore FROM top JOIN rag_chunks c ON c.id = top.rowid JOIN rag_docs d ON d.doc_id = c.doc_id'),
     };
   }
   initSchema(db);
@@ -239,14 +240,14 @@ function createBm25Index({ indexDir, db: sharedDb } = {}) {
     const limit = Math.max(1, Math.min(100, Number(opts.limit) || 20));
     const types = opts.sourceType ? String(opts.sourceType).split(',').map((x) => x.trim()).filter(Boolean) : [];
     const qDual = tokenizeDualChannel(cleanQuery, { mode: 'query' });
-    const clauses = [], snippetTerms = [], enGroups = [], zhWords = [];
+    const primary = [], fallback = [], snippetTerms = [], enGroups = [], zhWords = [];
 
     if (lang === 'all' || lang === 'zh') {
       const seen = new Set();
       for (const t of qDual.zh) {
         if (seen.has(t.key)) continue; seen.add(t.key);
         const col = t.kind === 'word' ? 'zh_w' : t.kind === 'bigram' ? 'zh_b' : 'zh_c';
-        clauses.push(`(${col}:${ftsEscape(t.term)} OR title_zh:${ftsEscape(t.term)})`);
+        (t.kind === 'bigram' ? fallback : primary).push(`{${col} title_zh}:${ftsEscape(t.term)}`);
         if (t.kind === 'word' || t.kind === 'char') { snippetTerms.push(t.term); zhWords.push(t.term); }
       }
       for (const t of qDual.zh) if (t.kind === 'bigram' && !snippetTerms.includes(t.term)) snippetTerms.push(t.term);
@@ -254,25 +255,35 @@ function createBm25Index({ indexDir, db: sharedDb } = {}) {
 
     if (lang === 'all' || lang === 'en') {
       const seen = new Set(), totalN = Math.max(1, st.countChunks.get().c);
+      const mkRe = (term) => new RegExp(`(?:^|[^a-z0-9])${term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?:$|[^a-z0-9])`);
       for (const t of qDual.en) {
         if (t.kind === 'stem' || seen.has(t.term)) continue; seen.add(t.term); snippetTerms.push(t.term);
-        const vars = [{ term: t.term, weight: W.enExact, idf: Math.log(1 + totalN) }], seenVar = new Set([t.term]);
+        const vars = [{ term: t.term, weight: W.enExact, idf: Math.log(1 + totalN), re: mkRe(t.term) }], seenVar = new Set([t.term]);
         const stem = stemEnglish(t.term);
-        if (stem && stem !== t.term && !seenVar.has(stem)) { seenVar.add(stem); vars.push({ term: stem, weight: W.enStem, idf: Math.log(1 + totalN) }); }
+        if (stem && stem !== t.term && !seenVar.has(stem)) { seenVar.add(stem); vars.push({ term: stem, weight: W.enStem, idf: Math.log(1 + totalN), re: mkRe(stem) }); }
         if (t.term.length >= 2) {
           const upper = t.term.slice(0, -1) + String.fromCharCode(t.term.charCodeAt(t.term.length - 1) + 1);
           for (const p of st.prefixEn.all(t.term, upper, MAX_PREFIX_EXPANSIONS)) {
-            if (!seenVar.has(p.term)) { seenVar.add(p.term); vars.push({ term: p.term, weight: W.enPrefix, idf: Math.log(1 + (totalN - p.doc + 0.5) / (p.doc + 0.5)) }); }
+            if (!seenVar.has(p.term)) { seenVar.add(p.term); vars.push({ term: p.term, weight: W.enPrefix, idf: Math.log(1 + (totalN - p.doc + 0.5) / (p.doc + 0.5)), re: null }); }
           }
         }
         enGroups.push({ exact: t.term, vars });
-        clauses.push('(' + vars.map((v) => `en:${ftsEscape(v.term)} OR title_en:${ftsEscape(v.term)}`).join(' OR ') + ')');
+        primary.push(`{en title_en}:(${vars.map((v) => ftsEscape(v.term)).join(' OR ')})`);
       }
     }
-    if (!clauses.length) return [];
-    const whereType = types.length ? ` AND c.source_type IN (${types.map(() => '?').join(',')})` : '';
-    const sql = `SELECT c.id, c.doc_id AS docId, c.text, c.locator_json AS locatorJson, d.file_path AS filePath, d.source_type AS sourceType, d.title, -bm25(rag_fts, 3.0, 0.5, 1.0, 2.0, 1.2, 1.2) AS baseScore FROM rag_fts JOIN rag_chunks c ON c.id = rag_fts.rowid JOIN rag_docs d ON d.doc_id = c.doc_id WHERE rag_fts MATCH ?${whereType} ORDER BY baseScore DESC LIMIT ?`;
-    let rows; try { rows = db.prepare(sql).all(clauses.join(' OR '), ...types, Math.min(500, Math.max(limit * 4, 120))); } catch (_) { return []; }
+    const allClauses = primary.length ? [...primary, ...fallback] : fallback;
+    if (!allClauses.length) return [];
+    const cap = Math.min(500, Math.max(limit * 3, 60));
+    const runMatch = (expr) => {
+      try {
+        if (!types.length) return st.searchAll.all(expr, cap);
+        const sql = `SELECT c.id, c.doc_id AS docId, c.text, c.locator_json AS locatorJson, d.file_path AS filePath, d.source_type AS sourceType, d.title, -bm25(rag_fts, 3.0, 0.5, 1.0, 2.0, 1.2, 1.2) AS baseScore FROM rag_fts JOIN rag_chunks c ON c.id = rag_fts.rowid JOIN rag_docs d ON d.doc_id = c.doc_id WHERE rag_fts MATCH ? AND c.source_type IN (${types.map(() => '?').join(',')}) ORDER BY baseScore DESC LIMIT ?`;
+        return db.prepare(sql).all(expr, ...types, cap);
+      } catch (_) { return []; }
+    };
+    let rows = primary.length >= 2 ? runMatch(primary.join(' AND ')) : [];
+    if (rows.length < limit && primary.length) rows = runMatch(primary.join(' OR '));
+    if (rows.length < limit && fallback.length) rows = runMatch(allClauses.join(' OR '));
 
     return rows.map((r) => {
       const low = r.text.toLowerCase(), tLow = (r.title || '').toLowerCase();
@@ -280,16 +291,18 @@ function createBm25Index({ indexDir, db: sharedDb } = {}) {
       for (const g of enGroups) {
         let best = 0;
         for (const v of g.vars) {
-          const hit = v.weight === W.enPrefix ? low.includes(v.term) : new RegExp(`(?:^|[^a-z0-9])${v.term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?:$|[^a-z0-9])`).test(low);
-          if (hit) best = Math.max(best, v.weight * v.idf * (v.weight === W.enExact ? 1.5 : 1.0));
+          if (v.re ? v.re.test(low) : low.includes(v.term)) best = Math.max(best, v.weight * v.idf * (v.weight === W.enExact ? 1.5 : 1.0));
         }
         if (best === 0 && (Number(r.baseScore) || 0) > 0) best = Math.min(2.0, Number(r.baseScore) * 0.25);
         if (tLow.includes(g.exact)) best += 0.5;
         score += best;
       }
       for (const zw of zhWords) { if (r.text.includes(zw)) score += 1.2; if ((r.title || '').includes(zw)) score += 0.5; }
-      return { docId: r.docId, filePath: r.filePath, sourceType: r.sourceType, title: r.title, score: Number(score.toFixed(4)), snippet: buildSnippet(r.text, snippetTerms), locator: JSON.parse(r.locatorJson || '{}') };
-    }).sort((a, b) => b.score - a.score).slice(0, limit);
+      return { r, score: Number(score.toFixed(4)) };
+    }).sort((a, b) => b.score - a.score).slice(0, limit).map(({ r, score }) => ({
+      docId: r.docId, filePath: r.filePath, sourceType: r.sourceType, title: r.title, score,
+      snippet: buildSnippet(r.text, snippetTerms), locator: JSON.parse(r.locatorJson || '{}'),
+    }));
   }
 
   const stats = () => ({ version: INDEX_VERSION, totalDocs: st.countDocs.get().c, totalChunks: st.countChunks.get().c, totalTerms: st.countTerms.get().c, enVocabSize: st.countEnVocab.get().c });

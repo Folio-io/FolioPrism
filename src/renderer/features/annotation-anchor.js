@@ -287,7 +287,10 @@ export function resolveAnnotationRange(item, docIndex) {
   } else if (anchor.mode !== 'pdf-flow') {
     const sec = (idx.byHeadingId.get(anchor.headingId || '')?.length ? idx.byHeadingId.get(anchor.headingId || '') : (anchor.headingText ? idx.byHeadingText.get(anchor.headingText) : null)) || [];
     const targetIdx = Number.isFinite(anchor.blockIndex) ? anchor.blockIndex : 0;
-    for (const c of sec.map((b) => ({ b, dist: Math.abs(b.blockIndex - targetIdx) })).filter((x) => x.dist <= 2).sort((a, b) => a.dist - b.dist)) {
+    const near = sec[targetIdx]?.blockIndex === targetIdx
+      ? [0, -1, 1, -2, 2].map((d) => ({ b: sec[targetIdx + d], d, dist: Math.abs(d) })).filter((x) => x.b?.blockIndex === targetIdx + x.d)
+      : sec.map((b) => ({ b, dist: Math.abs(b.blockIndex - targetIdx) })).filter((x) => x.dist <= 2).sort((a, b) => a.dist - b.dist);
+    for (const c of near) {
       const hit = tryMatchInBlock(c.b.blockEl, false, item, c.dist === 0, idx);
       if (hit) return { range: hit.range, anchored: true, fallback: c.dist !== 0 || hit.fallback, blockEl: c.b.blockEl };
     }
