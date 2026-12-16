@@ -1,34 +1,23 @@
 'use strict';
 
 /** 原生 Node Edge TTS WebSocket 引擎（零第三方依赖）与 CLI 流式回退 */
-
 const http = require('node:http'), https = require('node:https'), crypto = require('node:crypto'), cp = require('node:child_process');
 
-const TRUSTED_TOKEN = '6A5AA1D4EAFF4E9FB37E23D68491D6F4';
+const TRUSTED_TOKEN = '6A5AA1D4EAFF4E9FB37E23D68491D6F4', SEC_MS_GEC_VERSION = '1-130.0.2849.68', WS_GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
 const EDGE_WSS_URL = `wss://speech.platform.bing.com/consumer/speech/synthesize/readaloud/edge/v1?TrustedClientToken=${TRUSTED_TOKEN}`;
-const SEC_MS_GEC_VERSION = '1-130.0.2849.68';
-const WS_GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
 const SPEECH_CFG = '{"context":{"synthesis":{"audio":{"metadataoptions":{"sentenceBoundaryEnabled":"false","wordBoundaryEnabled":"false"},"outputFormat":"audio-24khz-48kbitrate-mono-mp3"}}}}';
 const EDGE_HDRS = {
-  Pragma: 'no-cache', 'Cache-Control': 'no-cache', Origin: 'chrome-extension://jdiccldimpdaibmpdkjnbmckianbfold',
+  Pragma: 'no-cache', 'Cache-Control': 'no-cache', Origin: 'chrome-extension://jdiccldimpdaibmpdkjnbmckianbfold', 'Accept-Language': 'en-US,en;q=0.9',
   'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36 Edg/130.0.0.0',
-  'Accept-Language': 'en-US,en;q=0.9',
 };
 const hex16 = () => crypto.randomBytes(16).toString('hex');
-
-function generateSecMsGec(nowSec = Date.now() / 1000) {
-  const ticks = String(Math.floor((nowSec + 11644473600) / 300) * 300) + '0000000';
-  return crypto.createHash('sha256').update(ticks + TRUSTED_TOKEN, 'ascii').digest('hex').toUpperCase();
-}
-
-function buildEdgeSsml(text, voice = 'en-US-AriaNeural', rateStr = '+0%') {
-  const esc = String(text || '').replace(/[\x00-\x08\x0b\x0c\x0e-\x1f]/g, ' ').replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]));
-  return `<speak version='1.0' xmlns='http://www.w3.org/2001/10/synthesis' xml:lang='en-US'><voice name='${voice}'><prosody pitch='+0Hz' rate='${rateStr}' volume='+0%'>${esc}</prosody></voice></speak>`;
-}
+const generateSecMsGec = (nowSec = Date.now() / 1000) => crypto.createHash('sha256').update(String(Math.floor((nowSec + 11644473600) / 300) * 300) + '0000000' + TRUSTED_TOKEN, 'ascii').digest('hex').toUpperCase();
+const buildEdgeSsml = (text, voice = 'en-US-AriaNeural', rateStr = '+0%') =>
+  `<speak version='1.0' xmlns='http://www.w3.org/2001/10/synthesis' xml:lang='en-US'><voice name='${voice}'><prosody pitch='+0Hz' rate='${rateStr}' volume='+0%'>${String(text || '').replace(/[\x00-\x08\x0b\x0c\x0e-\x1f]/g, ' ').replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]))}</prosody></voice></speak>`;
 
 function encodeClientFrame(op, data) {
-  const buf = Buffer.isBuffer(data) ? data : Buffer.from(String(data || ''), 'utf8');
-  const len = buf.length, h = len < 126 ? 2 : len < 65536 ? 4 : 10, out = Buffer.allocUnsafe(h + 4 + len), mask = crypto.randomBytes(4);
+  const buf = Buffer.isBuffer(data) ? data : Buffer.from(String(data || ''), 'utf8'), len = buf.length;
+  const h = len < 126 ? 2 : len < 65536 ? 4 : 10, out = Buffer.allocUnsafe(h + 4 + len), mask = crypto.randomBytes(4);
   out[0] = 0x80 | (op & 0x0f);
   if (len < 126) out[1] = 0x80 | len;
   else if (len < 65536) { out[1] = 0x80 | 126; out.writeUInt16BE(len, 2); }
@@ -44,8 +33,8 @@ function openRawWebSocket(urlStr, opts = {}) {
     const accept = crypto.createHash('sha1').update(wsKey + WS_GUID).digest('base64');
     let settled = false;
     const req = (isTls ? https : http).request({
-      protocol: isTls ? 'https:' : 'http:', hostname: u.hostname, port: u.port || (isTls ? 443 : 80),
-      path: u.pathname + u.search, method: 'GET', agent: false, family: opts.family || undefined,
+      protocol: isTls ? 'https:' : 'http:', hostname: u.hostname, port: u.port || (isTls ? 443 : 80), path: u.pathname + u.search,
+      method: 'GET', agent: false, family: opts.family || undefined,
       headers: { ...opts.headers, Connection: 'Upgrade', Upgrade: 'websocket', 'Sec-WebSocket-Version': '13', 'Sec-WebSocket-Key': wsKey },
     });
     const fail = (err) => { if (!settled) { settled = true; clearTimeout(timer); reject(err); } };
@@ -56,8 +45,7 @@ function openRawWebSocket(urlStr, opts = {}) {
     req.on('upgrade', (res, sock, head) => {
       if (settled || res.headers['sec-websocket-accept'] !== accept) { sock.destroy(); return fail(new Error('Invalid Sec-WebSocket-Accept')); }
       settled = true; clearTimeout(timer); sock.setNoDelay?.(true);
-      const queue = [];
-      let waiter = null, recvBuf = Buffer.alloc(0), fragOp = 0, fragParts = [];
+      const queue = []; let waiter = null, recvBuf = Buffer.alloc(0), fragOp = 0, fragParts = [];
       const push = (m) => { if (waiter) { const w = waiter; waiter = null; clearTimeout(w.t); w.res(m); } else queue.push(m); };
       const send = (op, d) => { if (!ws.closed && !sock.destroyed && sock.writable) sock.write(encodeClientFrame(op, d)); };
       const ws = {
@@ -66,10 +54,8 @@ function openRawWebSocket(urlStr, opts = {}) {
           if (ws.closed) return;
           ws.closed = true;
           try {
-            if (!sock.destroyed && sock.writable) {
-              sock.end(encodeClientFrame(0x8, Buffer.alloc(0))); sock.unref?.();
-              const kt = setTimeout(() => sock.destroy(), 100); kt.unref?.(); sock.once('close', () => clearTimeout(kt));
-            } else sock.destroy();
+            if (!sock.destroyed && sock.writable) { sock.end(encodeClientFrame(0x8, Buffer.alloc(0))); sock.unref?.(); const kt = setTimeout(() => sock.destroy(), 100); kt.unref?.(); sock.once('close', () => clearTimeout(kt)); }
+            else sock.destroy();
           } catch (_) {}
           push({ type: 'close', code }); ws.onClose?.();
         },
@@ -98,8 +84,7 @@ function openRawWebSocket(urlStr, opts = {}) {
           if (op) { fragOp = op; fragParts = [payload]; } else if (fragOp) fragParts.push(payload);
           if (fin && fragOp) {
             const full = fragParts.length === 1 ? fragParts[0] : Buffer.concat(fragParts), type = fragOp === 1 ? 'text' : 'binary';
-            fragOp = 0; fragParts = [];
-            push({ type, data: type === 'text' ? full.toString('utf8') : full });
+            fragOp = 0; fragParts = []; push({ type, data: type === 'text' ? full.toString('utf8') : full });
           }
         }
       };
@@ -161,7 +146,6 @@ function createTtsWorkerPool({ runtime, wsUrl, standbyTarget = 2, maxStandbyAgeM
       ws.socket.unref?.(); standby.push({ ws, openedAt: Date.now() });
     }))).finally(() => { refillRunning = false; });
   }
-
   function checkoutWs(avoidIp) {
     pruneStandby();
     let best = -1, bestScore = 1e12;
@@ -171,7 +155,6 @@ function createTtsWorkerPool({ runtime, wsUrl, standbyTarget = 2, maxStandbyAgeM
     picked?.socket.ref?.(); scheduleRefill();
     return picked;
   }
-
   function ensureTtsWorker() {
     if (process.env.FOLIOPRISM_DISABLE_NATIVE_EDGE === '1' || process.env.FOLIOPRISM_DISABLE_NATIVE_TTS === '1') return Promise.resolve(null);
     stopped = false;
@@ -179,7 +162,6 @@ function createTtsWorkerPool({ runtime, wsUrl, standbyTarget = 2, maxStandbyAgeM
     scheduleRefill();
     return Promise.resolve({ ready: true, native: true });
   }
-
   function resetTtsWorker() {
     stopped = true; clearInterval(keeperTimer); keeperTimer = null;
     standby.splice(0).forEach((it) => closeBg(it.ws));
@@ -195,7 +177,6 @@ function createTtsWorkerPool({ runtime, wsUrl, standbyTarget = 2, maxStandbyAgeM
     const dropProbes = (keep) => { for (const s of probes) if (s !== keep) { probes.delete(s); closeBg(s); } };
     const job = { abort: (err) => { if (aborted) return; aborted = true; activeJobs.delete(job); dropProbes(null); closeBg(winWs); winWs = null; err && callbacks.onError(err); } };
     activeJobs.add(job);
-
     const runProbe = async (avoidIp, ipBox) => {
       if (aborted || winWs) throw new Error('aborted');
       const ws = checkoutWs(avoidIp) || await openEdgeWs();
@@ -220,7 +201,6 @@ function createTtsWorkerPool({ runtime, wsUrl, standbyTarget = 2, maxStandbyAgeM
         probes.delete(ws); closeBg(ws); throw e;
       }
     };
-
     (async () => {
       const ip1 = { ip: null }, p1 = runProbe(null, ip1); p1.catch(() => {});
       let p2 = null, winner = null;
@@ -249,7 +229,6 @@ function createTtsWorkerPool({ runtime, wsUrl, standbyTarget = 2, maxStandbyAgeM
         if (!aborted) { activeJobs.delete(job); callbacks.onError(e instanceof AggregateError ? (e.errors.at(-1) || e) : e); }
       } finally { dropProbes(null); closeBg(winWs); winWs = null; }
     })();
-
     return () => job.abort(null);
   }
 
@@ -263,14 +242,13 @@ function createTtsWorkerPool({ runtime, wsUrl, standbyTarget = 2, maxStandbyAgeM
     child.stderr.on('data', (d) => { errText = (errText + d.toString()).slice(-1000); });
     child.stdout.on('data', (c) => { if (!done && c?.length) { gotAudio = true; bump(); callbacks.onChunk(c); } });
     child.on('error', (e) => stop(() => callbacks.onError(e)));
-    child.on('close', (code) => stop(() => callbacks[code ? 'onError' : !gotAudio ? 'onError' : 'onEnd'](code ? new Error(`edge-tts 退出码 ${code}${errText ? '：' + errText.slice(0, 200) : ''}`) : !gotAudio ? new Error('没有生成音频') : undefined)));
+    child.on('close', (code) => stop(() => callbacks[code || !gotAudio ? 'onError' : 'onEnd'](code ? new Error(`edge-tts 退出码 ${code}${errText ? '：' + errText.slice(0, 200) : ''}`) : !gotAudio ? new Error('没有生成音频') : undefined)));
     return () => stop(() => killChild(child));
   }
 
   return {
     ensureTtsWorker, warmTtsWorker: () => ensureTtsWorker().catch(() => null), resetTtsWorker,
-    resetWorkerFailures: () => { ipPenalty.clear(); ipLatency.clear(); },
-    dispatchWorkerJob, spawnCliStreamJob,
+    resetWorkerFailures: () => { ipPenalty.clear(); ipLatency.clear(); }, dispatchWorkerJob, spawnCliStreamJob,
     getPoolState: () => ({ standby: standby.length, active: activeSockets.size, ipPenalty }),
   };
 }

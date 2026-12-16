@@ -3,35 +3,29 @@
    ========================================================================== */
 
 import {
-  $, $$, byId, baseName, kindOf, normPath, preventEv, stopEv,
+  $, $$, byId, baseName, kindOf, preventEv, stopEv,
   isEditableTarget, isModalOpen, readJsonStore, writeStore, createLruMap,
 } from '../core/dom.js';
 import { state, LS, actions } from '../core/state.js';
 
 const MAX_TABS = 20, MAX_CLOSED = 20, VIRTUAL_PREFIX = '__onboarding__/';
 let tabs = [], activeTabId = '', tabSeq = 0, draggingTabId = '', initialized = false;
-const closedStack = [];
-const textCache = createLruMap(8);
-const domViewCache = createLruMap(6);
+const closedStack = [], textCache = createLruMap(8), domViewCache = createLruMap(6);
 
 const storageKey = () => LS?.tabs || 'media-reader/tabs';
 const clamp01 = (n) => { const v = Number(n); return Number.isFinite(v) ? Math.round(Math.min(1, Math.max(0, v)) * 1000) / 1000 : 0; };
 const isVirtual = (p) => String(p ?? '').trim().replace(/\\/g, '/').startsWith(VIRTUAL_PREFIX);
 const isPersistable = (t) => Boolean(t && !t.isWebLocal && String(t.path || '').trim() && !isVirtual(t.path));
-const tabIdOf = (el) => el?.getAttribute?.('data-tab-id') || el?.dataset?.tabId || '';
 
-export const normalizeTabPath = (p) => {
+export function normalizeTabPath(p) {
   const s = String(p ?? '').trim();
   if (!s) return '';
-  if (/^[A-Za-z]:/.test(s)) {
-    const sl = s.replace(/\\/g, '/').replace(/\/+/g, '/');
-    return (sl.length > 3 ? sl.replace(/\/+$/, '') : sl).toLowerCase();
-  }
+  if (/^[A-Za-z]:/.test(s)) { const sl = s.replace(/\\/g, '/').replace(/\/+/g, '/'); return (sl.length > 3 ? sl.replace(/\/+$/, '') : sl).toLowerCase(); }
   if (/^\\\\/.test(s)) return ('//' + s.slice(2).replace(/\\/g, '/').replace(/\/+/g, '/').replace(/\/+$/, '')).toLowerCase();
   if (s.startsWith('//')) return '//' + s.slice(2).replace(/\/+/g, '/').replace(/\/+$/, '');
   const c = s.replace(/\/+/g, '/');
   return c.length > 1 ? c.replace(/\/+$/, '') : c;
-};
+}
 
 function getPdfFlowPage(pf) {
   const raw = typeof pf?.currentPage === 'function' ? pf.currentPage() : (typeof pf?.getCurrentPage === 'function' ? pf.getCurrentPage() : pf?.currentPage);
@@ -42,17 +36,11 @@ function getPdfFlowPage(pf) {
 function computeScrollRatio() {
   if (typeof document === 'undefined') return 0;
   const doc = document.documentElement, max = doc ? (doc.scrollHeight || 0) - (doc.clientHeight || 0) : 0;
-  const y = (typeof window !== 'undefined' ? window.scrollY : 0) || doc?.scrollTop || 0;
-  return max > 0 ? clamp01(y / max) : 0;
+  return max > 0 ? clamp01(((typeof window !== 'undefined' ? window.scrollY : 0) || doc?.scrollTop || 0) / max) : 0;
 }
 
 function readActiveMediaTime() {
-  try {
-    for (const m of $$('#content video, #content audio')) {
-      const t = Number(m?.currentTime);
-      if (Number.isFinite(t) && t > 0) return Math.round(t * 100) / 100;
-    }
-  } catch (_) {}
+  try { for (const m of $$('#content video, #content audio')) { const t = Number(m?.currentTime); if (Number.isFinite(t) && t > 0) return Math.round(t * 100) / 100; } } catch (_) {}
   return 0;
 }
 
@@ -61,14 +49,11 @@ function makeTabRecord(raw, forceNonLocal) {
   const isWebLocal = forceNonLocal ? false : Boolean(s.isWebLocal);
   const pg = Number(s.pdfFlowPage), mt = Number(s.mediaTime), ts = Number(s.updatedAt);
   return {
-    id: 'tab-' + (++tabSeq), path,
-    title: String(s.title || (path ? baseName(path) : '') || path),
-    kind: String(s.kind || (path ? kindOf(path) : '')),
-    isWebLocal, fileObj: isWebLocal && s.fileObj ? s.fileObj : null,
+    id: 'tab-' + (++tabSeq), path, title: String(s.title || (path ? baseName(path) : '') || path),
+    kind: String(s.kind || (path ? kindOf(path) : '')), isWebLocal, fileObj: isWebLocal && s.fileObj ? s.fileObj : null,
     scrollRatio: typeof s.scrollRatio === 'number' ? clamp01(s.scrollRatio) : 0,
     bilingualMode: typeof s.bilingualMode === 'string' && s.bilingualMode ? s.bilingualMode : 'off',
-    pdfFlowActive: Boolean(s.pdfFlowActive),
-    pdfFlowPage: Number.isFinite(pg) && pg >= 1 ? Math.floor(pg) : 1,
+    pdfFlowActive: Boolean(s.pdfFlowActive), pdfFlowPage: Number.isFinite(pg) && pg >= 1 ? Math.floor(pg) : 1,
     pdfFlowView: typeof s.pdfFlowView === 'string' && s.pdfFlowView ? s.pdfFlowView : 'dual',
     pdfFlowGran: typeof s.pdfFlowGran === 'string' && s.pdfFlowGran ? s.pdfFlowGran : 'para',
     mediaTime: Number.isFinite(mt) && mt >= 0 ? Math.round(mt * 100) / 100 : 0,
@@ -77,12 +62,10 @@ function makeTabRecord(raw, forceNonLocal) {
 }
 
 const serializeTab = (t) => ({
-  path: t.path, title: t.title, kind: t.kind, scrollRatio: clamp01(t.scrollRatio),
-  bilingualMode: t.bilingualMode || 'off', pdfFlowActive: Boolean(t.pdfFlowActive),
-  pdfFlowPage: t.pdfFlowPage >= 1 ? t.pdfFlowPage : 1,
+  path: t.path, title: t.title, kind: t.kind, scrollRatio: clamp01(t.scrollRatio), bilingualMode: t.bilingualMode || 'off',
+  pdfFlowActive: Boolean(t.pdfFlowActive), pdfFlowPage: t.pdfFlowPage >= 1 ? t.pdfFlowPage : 1,
   pdfFlowView: t.pdfFlowView || 'dual', pdfFlowGran: t.pdfFlowGran || 'para',
-  mediaTime: Number.isFinite(t.mediaTime) ? t.mediaTime : 0,
-  updatedAt: Number.isFinite(t.updatedAt) ? t.updatedAt : Date.now(),
+  mediaTime: Number.isFinite(t.mediaTime) ? t.mediaTime : 0, updatedAt: Number.isFinite(t.updatedAt) ? t.updatedAt : Date.now(),
 });
 
 function sanitizePersistedItems(rawItems) {
@@ -102,50 +85,25 @@ function persistTabs() {
   writeStore(storageKey(), JSON.stringify({ version: 1, activePath: isPersistable(active) ? active.path : '', items }));
 }
 
-export function getCachedText(filePath) {
-  const entry = textCache.get(normalizeTabPath(filePath));
-  if (!entry) return null;
-  entry.at = Date.now();
-  return entry.data;
+export function getCachedText(fp) { const e = textCache.get(normalizeTabPath(fp)); if (!e) return null; e.at = Date.now(); return e.data; }
+export function setCachedText(fp, data) { const k = normalizeTabPath(fp); if (k && data != null) textCache.set(k, { data, at: Date.now() }); }
+export function invalidateCachedText(fp) { const k = normalizeTabPath(fp); if (k) { textCache.delete(k); domViewCache.delete(k); } }
+export function getCachedDomView(fp) {
+  const k = normalizeTabPath(fp);
+  if (!k || !domViewCache.has(k)) return null;
+  const e = domViewCache.get(k); domViewCache.delete(k);
+  return e?.frag?.childNodes?.length ? e : null;
 }
-
-export function setCachedText(filePath, data) {
-  const key = normalizeTabPath(filePath);
-  if (key && data != null) textCache.set(key, { data, at: Date.now() });
-}
-
-export function invalidateCachedText(filePath) {
-  const key = normalizeTabPath(filePath);
-  if (key) { textCache.delete(key); domViewCache.delete(key); }
-}
-
-export function getCachedDomView(filePath) {
-  const key = normalizeTabPath(filePath);
-  if (!key || !domViewCache.has(key)) return null;
-  const entry = domViewCache.get(key);
-  domViewCache.delete(key);
-  return entry?.frag?.childNodes?.length ? entry : null;
-}
-
-export function setCachedDomView(filePath, entry) {
-  const key = normalizeTabPath(filePath);
-  if (key && entry?.frag?.childNodes?.length) domViewCache.set(key, entry);
-}
-
-export function invalidateCachedDomView(filePath) {
-  if (!filePath) domViewCache.clear();
-  else { const key = normalizeTabPath(filePath); if (key) domViewCache.delete(key); }
-}
+export function setCachedDomView(fp, e) { const k = normalizeTabPath(fp); if (k && e?.frag?.childNodes?.length) domViewCache.set(k, e); }
+export function invalidateCachedDomView(fp) { if (!fp) domViewCache.clear(); else { const k = normalizeTabPath(fp); if (k) domViewCache.delete(k); } }
 
 export function captureCurrentDomView(filePath, opts = {}) {
   if (!filePath) return false;
   const prevKind = kindOf(filePath), contentEl = $('#content');
-  const canFrag = typeof document !== 'undefined' && typeof document.createDocumentFragment === 'function';
-  const hasMedia = Boolean(contentEl?.querySelector?.('iframe, video, audio'));
-  if (!opts.ready || opts.biMode !== 'off' || !canFrag || !contentEl?.childNodes.length ||
-      hasMedia || (prevKind !== 'markdown' && prevKind !== 'html' && prevKind !== 'text')) {
-    invalidateCachedDomView(filePath);
-    return false;
+  if (!opts.ready || opts.biMode !== 'off' || typeof document === 'undefined' || typeof document.createDocumentFragment !== 'function' ||
+      !contentEl?.childNodes.length || contentEl.querySelector?.('iframe, video, audio') ||
+      (prevKind !== 'markdown' && prevKind !== 'html' && prevKind !== 'text')) {
+    invalidateCachedDomView(filePath); return false;
   }
   const frag = document.createDocumentFragment();
   while (contentEl.firstChild) frag.appendChild(contentEl.firstChild);
@@ -158,11 +116,8 @@ export function captureCurrentDomView(filePath, opts = {}) {
 
 export function loadPersistedTabs() {
   const parsed = readJsonStore(storageKey(), null);
-  if (!parsed || typeof parsed !== 'object' || !Array.isArray(parsed.items) || (parsed.version !== 1 && parsed.version !== undefined)) {
-    return { version: 1, activePath: '', items: [] };
-  }
-  const activePath = typeof parsed.activePath === 'string' && !isVirtual(parsed.activePath) ? parsed.activePath.trim() : '';
-  return { version: 1, activePath, items: sanitizePersistedItems(parsed.items) };
+  if (!parsed || typeof parsed !== 'object' || !Array.isArray(parsed.items) || (parsed.version !== 1 && parsed.version !== undefined)) return { version: 1, activePath: '', items: [] };
+  return { version: 1, activePath: typeof parsed.activePath === 'string' && !isVirtual(parsed.activePath) ? parsed.activePath.trim() : '', items: sanitizePersistedItems(parsed.items) };
 }
 
 export function setTabsForBoot(persistedTabs, activePath) {
@@ -182,14 +137,9 @@ export function captureActiveTabSnapshot(opts) {
   const mode = actions.getBiMode?.();
   if (typeof mode === 'string' && mode) tab.bilingualMode = mode;
   const pf = state.pdfFlow;
-  if (pf) {
-    tab.pdfFlowActive = Boolean(pf.active);
-    tab.pdfFlowPage = getPdfFlowPage(pf);
-    if (pf.view) tab.pdfFlowView = pf.view;
-    if (pf.gran) tab.pdfFlowGran = pf.gran;
-  } else tab.pdfFlowActive = false;
-  tab.mediaTime = readActiveMediaTime();
-  tab.updatedAt = Date.now();
+  if (pf) { tab.pdfFlowActive = Boolean(pf.active); tab.pdfFlowPage = getPdfFlowPage(pf); if (pf.view) tab.pdfFlowView = pf.view; if (pf.gran) tab.pdfFlowGran = pf.gran; }
+  else tab.pdfFlowActive = false;
+  tab.mediaTime = readActiveMediaTime(); tab.updatedAt = Date.now();
   if (!opts?.skipPersist) persistTabs();
   return { ...tab };
 }
@@ -199,8 +149,7 @@ export function registerTabForFile(info) {
   const rawPath = String(info.path || '').trim();
   if (!rawPath) return null;
   const isWebLocal = Boolean(info.isWebLocal), fileObj = isWebLocal && info.fileObj ? info.fileObj : null;
-  let tab = isWebLocal
-    ? tabs.find((t) => t.isWebLocal && (fileObj ? t.fileObj === fileObj : t.path === rawPath))
+  let tab = isWebLocal ? tabs.find((t) => t.isWebLocal && (fileObj ? t.fileObj === fileObj : t.path === rawPath))
     : tabs.find((t) => !t.isWebLocal && normalizeTabPath(t.path) === normalizeTabPath(rawPath));
   if (tab) {
     if (info.title) tab.title = String(info.title);
@@ -214,11 +163,9 @@ export function registerTabForFile(info) {
       const [evicted] = tabs.splice(evictIdx, 1);
       if (evicted?.path) invalidateCachedDomView(evicted.path);
     }
-    tab = makeTabRecord(info, false);
-    tabs.push(tab);
+    tabs.push((tab = makeTabRecord(info, false)));
   }
-  activeTabId = tab.id;
-  renderTabBar(); persistTabs();
+  activeTabId = tab.id; renderTabBar(); persistTabs();
   return tab;
 }
 
@@ -226,12 +173,10 @@ export function activateTab(tabId, opts) {
   const tab = tabs.find((t) => t.id === tabId);
   if (!tab || tab.id === activeTabId) return false;
   if (activeTabId) captureActiveTabSnapshot({ skipPersist: true });
-  activeTabId = tab.id;
-  tab.updatedAt = Date.now();
-  renderTabBar(); persistTabs();
-  const snapshot = { ...tab }, fromCloseTab = Boolean(opts?.fromCloseTab);
-  if (tab.isWebLocal && tab.fileObj) return actions.openWebLocalFile ? actions.openWebLocalFile(tab.fileObj, { fromTab: true, fromCloseTab, tabSnapshot: snapshot }) : true;
-  if (!tab.isWebLocal && tab.path) return actions.openFile ? actions.openFile(tab.path, { fromTab: true, fromCloseTab, tabSnapshot: snapshot }) : true;
+  activeTabId = tab.id; tab.updatedAt = Date.now(); renderTabBar(); persistTabs();
+  const payload = { fromTab: true, fromCloseTab: Boolean(opts?.fromCloseTab), tabSnapshot: { ...tab } };
+  if (tab.isWebLocal && tab.fileObj) return actions.openWebLocalFile ? actions.openWebLocalFile(tab.fileObj, payload) : true;
+  if (!tab.isWebLocal && tab.path) return actions.openFile ? actions.openFile(tab.path, payload) : true;
   return false;
 }
 
@@ -242,17 +187,10 @@ export function closeTab(tabId) {
   if (wasActive) captureActiveTabSnapshot({ skipPersist: true });
   const [removed] = tabs.splice(idx, 1);
   if (removed?.path) invalidateCachedDomView(removed.path);
-  if (isPersistable(removed)) {
-    closedStack.push(serializeTab(removed));
-    if (closedStack.length > MAX_CLOSED) closedStack.shift();
-  }
+  if (isPersistable(removed)) { closedStack.push(serializeTab(removed)); if (closedStack.length > MAX_CLOSED) closedStack.shift(); }
   if (!wasActive) { renderTabBar(); persistTabs(); return true; }
-  if (tabs.length) {
-    activeTabId = '';
-    return activateTab(tabs[Math.min(idx, tabs.length - 1)].id, { fromCloseTab: true });
-  }
-  activeTabId = ''; renderTabBar(); persistTabs();
-  actions.showWelcome?.();
+  if (tabs.length) { activeTabId = ''; return activateTab(tabs[Math.min(idx, tabs.length - 1)].id, { fromCloseTab: true }); }
+  activeTabId = ''; renderTabBar(); persistTabs(); actions.showWelcome?.();
   return true;
 }
 
@@ -269,65 +207,48 @@ export function reorderTab(fromId, toId) {
   const fromIdx = tabs.findIndex((t) => t.id === fromId), toIdx = tabs.findIndex((t) => t.id === toId);
   if (fromIdx < 0 || toIdx < 0) return false;
   tabs.splice(toIdx, 0, tabs.splice(fromIdx, 1)[0]);
-  renderTabBar(); persistTabs();
-  return true;
+  renderTabBar(); persistTabs(); return true;
 }
 
-function clearDragClasses() {
-  const list = byId('tabbar-list') || byId('tabbar');
-  Array.from(list?.querySelectorAll?.('.tab-item') || []).forEach((el) => el.classList?.remove('dragging', 'drag-over'));
-}
+const clearDragClasses = () => Array.from((byId('tabbar-list') || byId('tabbar'))?.querySelectorAll?.('.tab-item') || []).forEach((n) => n.classList?.remove('dragging', 'drag-over'));
 
 export function renderTabBar() {
   if (typeof document === 'undefined') return;
   document.body?.classList?.toggle('has-tabs', tabs.length > 0);
-  const bar = byId('tabbar');
+  const bar = byId('tabbar'), list = byId('tabbar-list') || bar;
   if (bar) bar.hidden = tabs.length === 0;
-  const list = byId('tabbar-list') || bar;
   if (!list) return;
   if (!list.getAttribute?.('role')) list.setAttribute?.('role', 'tablist');
   list.innerHTML = '';
-
   const frag = typeof document.createDocumentFragment === 'function' ? document.createDocumentFragment() : list;
   for (const tab of tabs) {
     const isActive = tab.id === activeTabId, title = tab.title || baseName(tab.path) || tab.path;
-    const el = document.createElement('div');
-    el.className = 'tab-item' + (isActive ? ' active' : '');
-    el.draggable = true; el.title = tab.path || title;
-    if (el.dataset) el.dataset.tabId = tab.id;
-    for (const [k, v] of [['role', 'tab'], ['aria-selected', String(isActive)], ['tabindex', isActive ? '0' : '-1'], ['draggable', 'true'], ['data-tab-id', tab.id], ['title', tab.path || title]]) el.setAttribute(k, v);
-
+    const node = document.createElement('div');
+    node.className = 'tab-item' + (isActive ? ' active' : '');
+    node.draggable = true; node.title = tab.path || title;
+    if (node.dataset) node.dataset.tabId = tab.id;
+    for (const [k, v] of [['role', 'tab'], ['aria-selected', String(isActive)], ['tabindex', isActive ? '0' : '-1'], ['draggable', 'true'], ['data-tab-id', tab.id], ['title', tab.path || title]]) node.setAttribute(k, v);
     const label = document.createElement('span'); label.className = 'tab-label'; label.textContent = title;
     const closeBtn = document.createElement('button');
     closeBtn.type = 'button'; closeBtn.className = 'tab-close'; closeBtn.textContent = '×'; closeBtn.title = '关闭标签 (Ctrl+W)';
     if (closeBtn.dataset) closeBtn.dataset.tabId = tab.id;
     for (const [k, v] of [['title', '关闭标签 (Ctrl+W)'], ['aria-label', '关闭 ' + title], ['data-tab-id', tab.id]]) closeBtn.setAttribute(k, v);
-
     closeBtn.addEventListener('click', (e) => { stopEv(e); closeTab(tab.id); });
-    el.addEventListener('click', (e) => { stopEv(e); activateTab(tab.id); });
-    el.addEventListener('mousedown', (e) => { if (e?.button === 1) { preventEv(e); stopEv(e); } });
-    el.addEventListener('auxclick', (e) => { if (e?.button === 1) { preventEv(e); stopEv(e); closeTab(tab.id); } });
-    el.addEventListener('dragstart', (e) => {
-      stopEv(e); draggingTabId = tab.id; el.classList?.add('dragging');
-      try { if (e?.dataTransfer) { e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData?.('text/plain', tab.id); } } catch (_) {}
-    });
-    el.addEventListener('dragover', (e) => {
+    node.addEventListener('click', (e) => { stopEv(e); activateTab(tab.id); });
+    node.addEventListener('mousedown', (e) => { if (e?.button === 1) { preventEv(e); stopEv(e); } });
+    node.addEventListener('auxclick', (e) => { if (e?.button === 1) { preventEv(e); stopEv(e); closeTab(tab.id); } });
+    node.addEventListener('dragstart', (e) => { stopEv(e); draggingTabId = tab.id; node.classList?.add('dragging'); try { if (e?.dataTransfer) { e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData?.('text/plain', tab.id); } } catch (_) {} });
+    node.addEventListener('dragover', (e) => {
       if (!draggingTabId) return;
       stopEv(e); preventEv(e);
       try { if (e?.dataTransfer) e.dataTransfer.dropEffect = 'move'; } catch (_) {}
-      Array.from((byId('tabbar-list') || byId('tabbar'))?.querySelectorAll?.('.tab-item.drag-over') || []).forEach((n) => { if (n !== el) n.classList?.remove('drag-over'); });
-      if (tab.id !== draggingTabId) el.classList?.add('drag-over');
+      Array.from((byId('tabbar-list') || byId('tabbar'))?.querySelectorAll?.('.tab-item.drag-over') || []).forEach((n) => { if (n !== node) n.classList?.remove('drag-over'); });
+      if (tab.id !== draggingTabId) node.classList?.add('drag-over');
     });
-    el.addEventListener('drop', (e) => {
-      stopEv(e);
-      const fromId = draggingTabId || e?.dataTransfer?.getData?.('text/plain') || '';
-      draggingTabId = ''; clearDragClasses();
-      if (fromId) { preventEv(e); if (fromId !== tab.id) reorderTab(fromId, tab.id); }
-    });
-    el.addEventListener('dragend', (e) => { stopEv(e); draggingTabId = ''; clearDragClasses(); });
-
-    el.appendChild(label); el.appendChild(closeBtn);
-    frag.appendChild(el);
+    node.addEventListener('drop', (e) => { stopEv(e); const f = draggingTabId || e?.dataTransfer?.getData?.('text/plain') || ''; draggingTabId = ''; clearDragClasses(); if (f) { preventEv(e); if (f !== tab.id) reorderTab(f, tab.id); } });
+    node.addEventListener('dragend', (e) => { stopEv(e); draggingTabId = ''; clearDragClasses(); });
+    node.appendChild(label); node.appendChild(closeBtn);
+    frag.appendChild(node);
   }
   if (frag !== list) list.appendChild(frag);
 }
@@ -336,10 +257,8 @@ function onTabsKeyDown(e) {
   if (!e || isModalOpen('trans-modal') || isEditableTarget(e)) return;
   const key = String(e.key || ''), lower = key.toLowerCase(), mod = Boolean(e.ctrlKey || e.metaKey);
   if (e.ctrlKey && !e.altKey && !e.metaKey && key === 'Tab' && tabs.length) {
-    preventEv(e);
-    if (tabs.length < 2) return;
-    const cur = Math.max(0, tabs.findIndex((t) => t.id === activeTabId));
-    activateTab(tabs[(cur + (e.shiftKey ? -1 : 1) + tabs.length) % tabs.length].id);
+    preventEv(e); if (tabs.length < 2) return;
+    activateTab(tabs[(Math.max(0, tabs.findIndex((t) => t.id === activeTabId)) + (e.shiftKey ? -1 : 1) + tabs.length) % tabs.length].id);
   } else if (mod && !e.shiftKey && !e.altKey && lower === 'w' && activeTabId) { preventEv(e); closeTab(activeTabId); }
   else if (mod && e.shiftKey && !e.altKey && lower === 't' && closedStack.length) { preventEv(e); reopenLastClosedTab(); }
   else if (mod && !e.shiftKey && !e.altKey && /^[1-9]$/.test(key) && tabs.length) {
@@ -352,17 +271,13 @@ function syncTabsFromStorage() {
   const saved = loadPersistedTabs();
   if (!saved.items.length && !tabs.some(isPersistable)) return;
   const byPath = new Map(tabs.filter(isPersistable).map((t) => [normalizeTabPath(t.path), t]));
-  const next = saved.items.map((rec) => {
+  tabs = saved.items.map((rec) => {
     const cur = byPath.get(normalizeTabPath(rec.path));
-    if (cur && cur.id !== activeTabId && rec.updatedAt > cur.updatedAt) {
-      Object.assign(cur, { title: rec.title, kind: rec.kind, scrollRatio: rec.scrollRatio, bilingualMode: rec.bilingualMode, pdfFlowActive: rec.pdfFlowActive, pdfFlowPage: rec.pdfFlowPage, pdfFlowView: rec.pdfFlowView, pdfFlowGran: rec.pdfFlowGran, mediaTime: rec.mediaTime, updatedAt: rec.updatedAt });
-    }
+    if (cur && cur.id !== activeTabId && rec.updatedAt > cur.updatedAt) Object.assign(cur, serializeTab(rec));
     return cur || rec;
-  });
-  tabs = next.concat(tabs.filter((t) => !isPersistable(t)));
+  }).concat(tabs.filter((t) => !isPersistable(t)));
   if (activeTabId && !tabs.some((t) => t.id === activeTabId)) {
-    const hit = saved.activePath ? tabs.find((t) => !t.isWebLocal && normalizeTabPath(t.path) === normalizeTabPath(saved.activePath)) : null;
-    activeTabId = hit?.id || tabs[0]?.id || '';
+    activeTabId = (saved.activePath && tabs.find((t) => !t.isWebLocal && normalizeTabPath(t.path) === normalizeTabPath(saved.activePath))?.id) || tabs[0]?.id || '';
   }
   renderTabBar();
 }
@@ -382,10 +297,7 @@ export function initTabs() {
 
 export const getTabs = () => tabs.map((t) => ({ ...t }));
 export const getActiveTab = () => { const t = tabs.find((x) => x.id === activeTabId); return t ? { ...t } : null; };
-export const getTabsState = () => ({
-  tabs: getTabs(), activeTabId, activeTab: getActiveTab(),
-  closedCount: closedStack.length, textCacheSize: textCache.size, domViewCacheSize: domViewCache.size,
-});
+export const getTabsState = () => ({ tabs: getTabs(), activeTabId, activeTab: getActiveTab(), closedCount: closedStack.length, textCacheSize: textCache.size, domViewCacheSize: domViewCache.size });
 
 export async function applyTabSnapshot(snap, isStillCurrent) {
   if (!snap || (typeof isStillCurrent === 'function' && !isStillCurrent())) return false;
@@ -404,10 +316,7 @@ export async function applyTabSnapshot(snap, isStillCurrent) {
   }
   if (typeof snap.mediaTime === 'number' && snap.mediaTime > 0) {
     const m = $('#content video, #content audio');
-    if (m) {
-      const seek = () => { try { m.currentTime = snap.mediaTime; } catch (_) {} };
-      m.readyState >= 1 ? seek() : m.addEventListener?.('loadedmetadata', seek, { once: true });
-    }
+    if (m) { const seek = () => { try { m.currentTime = snap.mediaTime; } catch (_) {} }; m.readyState >= 1 ? seek() : m.addEventListener?.('loadedmetadata', seek, { once: true }); }
   }
   if (state.translatable && (snap.bilingualMode === 'dual' || snap.bilingualMode === 'zh')) {
     if (!state.docLang) state.docLang = actions.guessDocLang?.(($('#content').textContent || '').slice(0, 2000)) || '';

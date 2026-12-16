@@ -17,29 +17,22 @@ const MAX_FAVORITES = 100, MAX_WORKSPACES = 30, MAX_TREE_DEPTH = 12;
 
 let favorites = [], workspaces = [], activeWorkspaceId = '', sidebarTab = 'outline', outlineListTab = 'recent';
 let currentBrowsePath = '', currentBrowseParent = null, showAllFiles = false, browseSeq = 0, wsSeq = 0, initialized = false;
-const dirCache = createLruMap(64);
-const favKeySet = new Set(), expandedDirs = new Set(), loadingDirs = new Set(), brokenFavs = new Set();
+const dirCache = createLruMap(64), favKeySet = new Set(), expandedDirs = new Set(), loadingDirs = new Set(), brokenFavs = new Set();
 
 const keyOf = (k, fb) => LS?.[k] || fb;
-const setHidden = (node, hide) => { if (node) { node.hidden = Boolean(hide); toggleCls(node, 'hidden', hide); } };
+const setHidden = (n, hide) => { if (n) { n.hidden = Boolean(hide); toggleCls(n, 'hidden', hide); } };
 const isVirtual = (p) => String(p ?? '').trim().replace(/\\/g, '/').startsWith(VIRTUAL_PREFIX);
 const makeWsId = () => `ws-${Date.now().toString(36)}-${++wsSeq}`;
 const activeFileKey = () => (state.currentFile && !state.isWebLocalFile ? normPath(state.currentFile) : '');
 const activeWs = () => workspaces.find((w) => w.id === activeWorkspaceId) || null;
 const labelForPath = (p) => { const r = String(p || '').trim(); return !r ? '' : r === DRIVES_PATH ? '此电脑' : r === '/' ? '/' : (baseName(r) || r); };
 const extBadgeOf = (e) => String(e?.ext || extOf(e?.name || '') || '').trim().toUpperCase().slice(0, 6);
-const isOpenableFile = (name) => Boolean(name && (formats?.isOpenable ? formats.isOpenable(name) : (kindOf(name) !== 'unsupported' || formats?.OPENABLE_EXT?.includes(extOf(name)))));
-
-function rebuildFavKeys() {
-  favKeySet.clear();
-  for (const f of favorites) favKeySet.add(normPath(f.path));
-}
+const isOpenableFile = (n) => Boolean(n && (formats?.isOpenable ? formats.isOpenable(n) : (kindOf(n) !== 'unsupported' || formats?.OPENABLE_EXT?.includes(extOf(n)))));
+const rebuildFavKeys = () => { favKeySet.clear(); for (const f of favorites) favKeySet.add(normPath(f.path)); };
 
 function loadPersistedList(key, max, buildItem) {
   const parsed = readJsonStore(key, null);
-  if (!parsed || typeof parsed !== 'object' || !Array.isArray(parsed.items) || (parsed.version !== 1 && parsed.version !== undefined)) {
-    return { raw: null, items: [] };
-  }
+  if (!parsed || typeof parsed !== 'object' || !Array.isArray(parsed.items) || (parsed.version !== 1 && parsed.version !== undefined)) return { raw: null, items: [] };
   const seen = new Set(), items = [];
   for (const it of parsed.items) {
     if (items.length >= max || !it || typeof it !== 'object') continue;
@@ -52,8 +45,7 @@ function loadPersistedList(key, max, buildItem) {
 
 const loadPersistedFavorites = () => loadPersistedList(keyOf('favorites', 'media-reader/favorites'), MAX_FAVORITES, (it, p) => ({
   path: p, type: it.type === 'dir' ? 'dir' : 'file',
-  name: String(it.name || '').trim() || labelForPath(p),
-  pinnedAt: Number(it.pinnedAt) > 0 ? Number(it.pinnedAt) : Date.now(),
+  name: String(it.name || '').trim() || labelForPath(p), pinnedAt: Number(it.pinnedAt) > 0 ? Number(it.pinnedAt) : Date.now(),
 })).items;
 
 function loadPersistedWorkspaces() {
@@ -95,15 +87,11 @@ export function setOutlineListTab(tab) {
 }
 
 export const isFavorited = (p) => { const k = normPath(p); return Boolean(k && favKeySet.has(k)); };
-
 function applyStarUi(btn, fav, titleOn, titleOff) {
-  toggleCls(btn, 'active', fav);
-  btn.textContent = fav ? '★' : '☆';
-  btn.setAttribute?.('aria-pressed', fav ? 'true' : 'false');
-  btn.setAttribute?.('title', fav ? titleOn : titleOff);
+  toggleCls(btn, 'active', fav); btn.textContent = fav ? '★' : '☆';
+  btn.setAttribute?.('aria-pressed', String(Boolean(fav))); btn.setAttribute?.('title', fav ? titleOn : titleOff);
 }
-
-const syncTreeStars = () => $$('#ws-tree .ws-star').forEach((btn) => applyStarUi(btn, isFavorited(dataAttr(btn, 'starPath', 'data-star-path')), '取消收藏', '加入收藏'));
+const syncTreeStars = () => $$('#ws-tree .ws-star').forEach((b) => applyStarUi(b, isFavorited(dataAttr(b, 'starPath', 'data-star-path')), '取消收藏', '加入收藏'));
 
 export function syncCurrentFileStar() {
   const btn = byId('btn-star-current') || $('#btn-star-current');
@@ -113,35 +101,29 @@ export function syncCurrentFileStar() {
   applyStarUi(btn, canStar && isFavorited(cur), '取消收藏当前文件', '收藏当前文件');
 }
 
-function refreshFavoritesUi() { rebuildFavKeys(); persistFavorites(); renderFavorites(); syncCurrentFileStar(); syncTreeStars(); }
+const refreshFavoritesUi = () => { rebuildFavKeys(); persistFavorites(); renderFavorites(); syncCurrentFileStar(); syncTreeStars(); };
 
 export function toggleFavorite(item) {
   const rawPath = typeof item === 'string' ? item.trim() : String(item?.path || '').trim(), key = normPath(rawPath);
   if (!key || key === DRIVES_PATH || isVirtual(rawPath)) return { favorited: false };
   const idx = favorites.findIndex((f) => normPath(f.path) === key);
   if (idx >= 0) { favorites.splice(idx, 1); brokenFavs.delete(key); refreshFavoritesUi(); return { favorited: false }; }
-  favorites.unshift({
-    path: rawPath, type: item?.type === 'dir' ? 'dir' : 'file',
-    name: (typeof item === 'object' && String(item?.name || '').trim()) || labelForPath(rawPath),
-    pinnedAt: Date.now(),
-  });
+  favorites.unshift({ path: rawPath, type: item?.type === 'dir' ? 'dir' : 'file', name: (typeof item === 'object' && String(item?.name || '').trim()) || labelForPath(rawPath), pinnedAt: Date.now() });
   if (favorites.length > MAX_FAVORITES) favorites.length = MAX_FAVORITES;
   brokenFavs.delete(key); refreshFavoritesUi();
   return { favorited: true };
 }
 
 export function removeFavorite(p) {
-  const key = normPath(p);
+  const key = normPath(p), prev = favorites.length;
   if (!key) return false;
-  const prev = favorites.length;
   favorites = favorites.filter((f) => normPath(f.path) !== key);
   brokenFavs.delete(key);
   if (favorites.length === prev) return false;
-  refreshFavoritesUi();
-  return true;
+  refreshFavoritesUi(); return true;
 }
 
-export function markFavoriteBroken(p) { const k = normPath(p); if (k) { brokenFavs.add(k); renderFavorites(); } }
+export const markFavoriteBroken = (p) => { const k = normPath(p); if (k) { brokenFavs.add(k); renderFavorites(); } };
 
 async function openFavoriteItem(item, key) {
   let ok = false;
@@ -151,7 +133,7 @@ async function openFavoriteItem(item, key) {
   if (!ok) {
     markFavoriteBroken(item.path);
     toast((item.type === 'dir' ? '收藏目录已失效或无法访问：' : '收藏文件已失效或无法打开：') + (item.name || labelForPath(item.path)), 'warn');
-  } else if (brokenFavs.has(key)) { brokenFavs.delete(key); renderFavorites(); }
+  } else if (brokenFavs.delete(key)) renderFavorites();
 }
 
 export function renderFavorites() {
@@ -159,23 +141,17 @@ export function renderFavorites() {
   if (!box || typeof document === 'undefined') return;
   box.innerHTML = '';
   if (!favorites.length) { box.appendChild(el('div', { class: 'fav-empty', text: '暂无收藏，点击顶栏 ☆ 或文件树星标固定常用文件与目录' })); return; }
-  const curKey = activeFileKey();
-  const frag = typeof document.createDocumentFragment === 'function' ? document.createDocumentFragment() : box;
+  const curKey = activeFileKey(), frag = typeof document.createDocumentFragment === 'function' ? document.createDocumentFragment() : box;
   for (const item of favorites) {
     const key = normPath(item.path), broken = brokenFavs.has(key), active = item.type === 'file' && Boolean(curKey && curKey === key);
-    frag.appendChild(el('div', {
-      class: 'fav-item' + (broken ? ' broken' : '') + (active ? ' active' : ''),
-      'data-fav-path': item.path, 'data-fav-type': item.type,
-    },
+    frag.appendChild(el('div', { class: `fav-item${broken ? ' broken' : ''}${active ? ' active' : ''}`, 'data-fav-path': item.path, 'data-fav-type': item.type },
       el('div', { class: 'fav-row' },
         el('button', { type: 'button', class: 'fav-main', title: broken ? `${item.path}（路径已失效或无法访问）` : item.path },
           el('span', { class: 'fav-ico', 'aria-hidden': 'true', text: item.type === 'dir' ? '📁' : '📄' }),
           el('span', { class: 'fav-name', text: item.name || labelForPath(item.path) }),
           broken ? el('span', { class: 'fav-broken-badge', text: '已失效' }) : null),
         el('button', { type: 'button', class: 'fav-rm', title: '取消收藏', 'aria-label': '取消收藏', text: '×' })),
-      broken ? el('div', { class: 'fav-broken-bar' },
-        el('span', { class: 'fav-broken-hint', text: '路径已失效' }),
-        el('button', { type: 'button', class: 'btn btn-mini fav-broken-rm', text: '移除' })) : null));
+      broken ? el('div', { class: 'fav-broken-bar' }, el('span', { class: 'fav-broken-hint', text: '路径已失效' }), el('button', { type: 'button', class: 'btn btn-mini fav-broken-rm', text: '移除' })) : null));
   }
   if (frag !== box) box.appendChild(frag);
 }
@@ -192,10 +168,11 @@ function renderWorkspaceBar() {
 
 function updateBrowseHeader() {
   const curEl = byId('ws-cur-path'), upBtn = byId('ws-up-btn'), pinBtn = byId('ws-pin-cur-btn'), input = byId('ws-path-input');
+  const isDrives = !currentBrowsePath || currentBrowsePath === DRIVES_PATH;
   if (curEl) { curEl.textContent = currentBrowsePath === DRIVES_PATH ? '此电脑' : (currentBrowsePath || '未选择目录'); curEl.title = currentBrowsePath || ''; }
-  if (upBtn) upBtn.disabled = !currentBrowsePath || currentBrowsePath === DRIVES_PATH;
-  if (pinBtn) pinBtn.disabled = !currentBrowsePath || currentBrowsePath === DRIVES_PATH || isVirtual(currentBrowsePath);
-  if (input && currentBrowsePath && currentBrowsePath !== DRIVES_PATH) input.value = currentBrowsePath;
+  if (upBtn) upBtn.disabled = isDrives;
+  if (pinBtn) pinBtn.disabled = isDrives || isVirtual(currentBrowsePath);
+  if (input && !isDrives) input.value = currentBrowsePath;
 }
 
 async function activateWorkspaceObj(ws) {
@@ -208,9 +185,10 @@ export async function addWorkspace(dirPath, name) {
   const raw = String(dirPath || '').trim(), key = normPath(raw);
   if (!key || key === DRIVES_PATH || isVirtual(raw)) return null;
   let ws = workspaces.find((w) => normPath(w.path) === key) || null;
-  if (ws) { if (typeof name === 'string' && name.trim()) ws.name = name.trim(); }
+  const cleanName = typeof name === 'string' ? name.trim() : '';
+  if (ws) { if (cleanName) ws.name = cleanName; }
   else {
-    ws = { id: makeWsId(), name: (typeof name === 'string' && name.trim()) || labelForPath(raw), path: raw, addedAt: Date.now() };
+    ws = { id: makeWsId(), name: cleanName || labelForPath(raw), path: raw, addedAt: Date.now() };
     workspaces.push(ws);
     if (workspaces.length > MAX_WORKSPACES) workspaces.shift();
   }
@@ -233,7 +211,7 @@ export function removeWorkspace(id) {
   return true;
 }
 
-export async function selectWorkspace(id) { const ws = workspaces.find((w) => w.id === id); return ws ? activateWorkspaceObj(ws) : null; }
+export const selectWorkspace = async (id) => { const ws = workspaces.find((w) => w.id === id); return ws ? activateWorkspaceObj(ws) : null; };
 
 export async function openDirectoryInSidebar(dirPath) {
   const target = String(dirPath || '').trim();
@@ -244,10 +222,7 @@ export async function openDirectoryInSidebar(dirPath) {
   return Boolean(await loadDirectory(target));
 }
 
-export async function browseDrivesFallback() {
-  expandedDirs.clear(); applySidebarTab('files', { skipAutoLoad: true });
-  return loadDirectory(DRIVES_PATH, { refresh: true });
-}
+export const browseDrivesFallback = () => { expandedDirs.clear(); applySidebarTab('files', { skipAutoLoad: true }); return loadDirectory(DRIVES_PATH, { refresh: true }); };
 
 export async function promptAddWorkspace() {
   const native = typeof window !== 'undefined' ? window.readerNative : null;
@@ -313,8 +288,7 @@ export async function toggleSubdir(dirPath) {
   if (!key) return;
   if (expandedDirs.has(key)) { expandedDirs.delete(key); renderTree(); return; }
   expandedDirs.add(key);
-  if (dirCache.has(key) && !dirCache.get(key).error) { renderTree(); return; }
-  if (loadingDirs.has(key)) return;
+  if ((dirCache.has(key) && !dirCache.get(key).error) || loadingDirs.has(key)) { renderTree(); return; }
   loadingDirs.add(key); renderTree();
   try { cacheBrowseRec(key, await api('/api/browse', { path: target }), target, ''); }
   catch (err) { cacheBrowseRec(key, null, target, err?.message || '无法读取目录'); }
@@ -334,18 +308,16 @@ function renderEntries(container, entries, depth, ancestors, isDrivesRoot) {
     const badge = !isDir && openable ? extBadgeOf(entry) : '';
     const starBtn = !unreadable ? el('button', { type: 'button', class: 'ws-act ws-star', 'data-star-path': entry.path }) : null;
     if (starBtn) applyStarUi(starBtn, isFavorited(entry.path), '取消收藏', '加入收藏');
-    const rowCls = `ws-row ${isDir ? 'ws-dir' : 'ws-file'}${expanded ? ' expanded' : ''}${!isDir ? (openable ? ' ws-openable' : ' ws-non-openable') : ''}${unreadable ? ' unreadable' : ''}${active ? ' active' : ''}`;
     container.appendChild(el('div', {
-      class: rowCls, 'data-ws-path': entry.path, 'data-ws-type': isDir ? 'dir' : 'file', 'data-ws-name': entry.name,
+      class: `ws-row ${isDir ? 'ws-dir' : 'ws-file'}${expanded ? ' expanded' : ''}${!isDir ? (openable ? ' ws-openable' : ' ws-non-openable') : ''}${unreadable ? ' unreadable' : ''}${active ? ' active' : ''}`,
+      'data-ws-path': entry.path, 'data-ws-type': isDir ? 'dir' : 'file', 'data-ws-name': entry.name,
       title: unreadable ? errTitle : undefined, style: { paddingLeft: (depth * 14 + 6) + 'px' },
     },
       el('button', { type: 'button', class: 'ws-main', title: errTitle, disabled: unreadable },
         isDir ? el('span', { class: 'ws-caret', 'aria-hidden': 'true', text: expanded ? '▾' : '▸' }) : null,
         el('span', { class: 'ws-ico', 'aria-hidden': 'true', text: isDir ? (isDrivesRoot ? '💿' : '📁') : '📄' }),
         el('span', { class: 'ws-name', text: entry.name }), badge ? el('span', { class: 'ws-ext-badge', text: badge }) : null),
-      !unreadable ? el('span', { class: 'ws-row-actions' },
-        isDir ? el('button', { type: 'button', class: 'ws-act ws-pin-ws', title: '设为工作区', 'aria-label': '设为工作区', text: '设为工作区' }) : null,
-        starBtn) : null));
+      !unreadable ? el('span', { class: 'ws-row-actions' }, isDir ? el('button', { type: 'button', class: 'ws-act ws-pin-ws', title: '设为工作区', 'aria-label': '设为工作区', text: '设为工作区' }) : null, starBtn) : null));
     if (isDir && expanded && !unreadable && depth < MAX_TREE_DEPTH && !ancestors.has(entryKey)) {
       const pad = ((depth + 1) * 14 + 10) + 'px', subBox = el('div', { class: 'ws-children' });
       if (loadingDirs.has(entryKey)) subBox.appendChild(el('div', { class: 'ws-status ws-sub-status', style: { paddingLeft: pad }, text: '载入中…' }));
@@ -392,8 +364,6 @@ export function onActiveFileChanged() {
   $$('#favorites-list .fav-item').forEach((r) => toggleCls(r, 'active', dataAttr(r, 'favType', 'data-fav-type') === 'file' && Boolean(curKey && normPath(dataAttr(r, 'favPath', 'data-fav-path')) === curKey)));
 }
 
-const submitPathInput = () => { const v = String(byId('ws-path-input')?.value || '').trim(); if (v) void openDirectoryInSidebar(v); };
-
 export function initWorkspace() {
   favorites = loadPersistedFavorites(); rebuildFavKeys();
   const loadedWs = loadPersistedWorkspaces();
@@ -402,8 +372,7 @@ export function initWorkspace() {
   outlineListTab = (typeof localStorage !== 'undefined' ? localStorage.getItem(keyOf('outlineListTab', 'media-reader/outlineListTab')) : '') === 'favorites' ? 'favorites' : 'recent';
   currentBrowsePath = ''; currentBrowseParent = null;
   dirCache.clear(); expandedDirs.clear(); loadingDirs.clear(); brokenFavs.clear();
-  const showAllEl = byId('ws-show-all');
-  showAllFiles = Boolean(showAllEl?.checked);
+  const showAllEl = byId('ws-show-all'); showAllFiles = Boolean(showAllEl?.checked);
   renderWorkspaceBar(); updateBrowseHeader(); renderFavorites(); syncCurrentFileStar();
   setOutlineListTab(outlineListTab); applySidebarTab(sidebarTab);
   if (initialized) return;
@@ -415,22 +384,15 @@ export function initWorkspace() {
     const p = dataAttr(row, 'wsPath', 'data-ws-path'), type = dataAttr(row, 'wsType', 'data-ws-type'), name = dataAttr(row, 'wsName', 'data-ws-name') || labelForPath(p);
     if (btn.classList.contains('ws-star')) { stopEv(e); toggleFavorite({ path: p, type: type === 'dir' ? 'dir' : 'file', name }); }
     else if (btn.classList.contains('ws-pin-ws')) { stopEv(e); void addWorkspace(p, name); toast('已设为工作区：' + name); }
-    else if (btn.classList.contains('ws-main')) {
-      if (type === 'dir') void toggleSubdir(p);
-      else if (actions.openFile) Promise.resolve(actions.openFile(p)).then(() => onActiveFileChanged(), () => {});
-    }
+    else if (btn.classList.contains('ws-main')) { type === 'dir' ? void toggleSubdir(p) : actions.openFile && Promise.resolve(actions.openFile(p)).then(() => onActiveFileChanged(), () => {}); }
   });
   onEl(byId('favorites-list'), 'click', (e) => {
     const btn = e.target?.closest?.('button'), row = btn?.closest?.('.fav-item');
     if (!btn || !row) return;
     const p = dataAttr(row, 'favPath', 'data-fav-path'), key = normPath(p);
     if (btn.classList.contains('fav-rm') || btn.classList.contains('fav-broken-rm')) { stopEv(e); removeFavorite(p); }
-    else if (btn.classList.contains('fav-main')) {
-      const item = favorites.find((f) => normPath(f.path) === key);
-      if (item) void openFavoriteItem(item, key);
-    }
+    else if (btn.classList.contains('fav-main')) { const it = favorites.find((f) => normPath(f.path) === key); if (it) void openFavoriteItem(it, key); }
   });
-
   window?.addEventListener?.('folioprism:state-external-sync', (ev) => {
     const k = ev?.detail?.key;
     if (k === keyOf('favorites', 'media-reader/favorites')) { favorites = loadPersistedFavorites(); rebuildFavKeys(); renderFavorites(); syncCurrentFileStar(); syncTreeStars(); }
@@ -438,24 +400,24 @@ export function initWorkspace() {
   });
   onEl(byId('btn-star-current') || $('#btn-star-current'), 'click', () => {
     if (!state.currentFile || state.isWebLocalFile || isVirtual(state.currentFile)) return;
-    const res = toggleFavorite({ path: state.currentFile, type: 'file', name: baseName(state.currentFile) });
-    toast(res.favorited ? '已加入收藏' : '已取消收藏');
+    toast(toggleFavorite({ path: state.currentFile, type: 'file', name: baseName(state.currentFile) }).favorited ? '已加入收藏' : '已取消收藏');
   });
   $$('[data-sb-tab]').forEach((b) => onEl(b, 'click', () => setSidebarTab(dataAttr(b, 'sbTab', 'data-sb-tab'))));
   $$('[data-olist-tab]').forEach((b) => onEl(b, 'click', () => setOutlineListTab(dataAttr(b, 'olistTab', 'data-olist-tab'))));
   onEl(byId('ws-select'), 'change', () => { const v = byId('ws-select')?.value; if (v) void selectWorkspace(v); });
   onEl(byId('ws-add-btn'), 'click', () => { void promptAddWorkspace(); });
   onEl(byId('ws-pin-cur-btn'), 'click', () => {
-    const target = currentBrowsePath && currentBrowsePath !== DRIVES_PATH ? currentBrowsePath : (state.root && !isVirtual(state.root) ? state.root : '');
-    if (!target) return toast('请先进入具体目录再设为工作区', 'warn');
-    void addWorkspace(target); toast('已添加工作区：' + labelForPath(target));
+    const t = currentBrowsePath && currentBrowsePath !== DRIVES_PATH ? currentBrowsePath : (state.root && !isVirtual(state.root) ? state.root : '');
+    if (!t) return toast('请先进入具体目录再设为工作区', 'warn');
+    void addWorkspace(t); toast('已添加工作区：' + labelForPath(t));
   });
   onEl(byId('ws-remove-btn'), 'click', () => { if (removeWorkspace(activeWorkspaceId)) toast('已移除工作区'); });
   onEl(byId('ws-up-btn'), 'click', () => { if (currentBrowseParent) void loadDirectory(currentBrowseParent); else if (currentBrowsePath && currentBrowsePath !== DRIVES_PATH) void browseDrivesFallback(); });
   onEl(byId('ws-refresh-btn'), 'click', () => { dirCache.clear(); void loadDirectory(currentBrowsePath || activeWs()?.path || DRIVES_PATH, { refresh: true }); });
   onEl(byId('ws-drives-btn'), 'click', () => { void browseDrivesFallback(); });
   onEl(showAllEl, 'change', () => { showAllFiles = Boolean(showAllEl?.checked); renderTree(); });
-  onEl(byId('ws-path-go'), 'click', submitPathInput);
-  onEl(byId('ws-path-input'), 'keydown', (e) => { if (e?.key === 'Enter') { preventEv(e); submitPathInput(); } });
+  const submitPath = () => { const v = String(byId('ws-path-input')?.value || '').trim(); if (v) void openDirectoryInSidebar(v); };
+  onEl(byId('ws-path-go'), 'click', submitPath);
+  onEl(byId('ws-path-input'), 'keydown', (e) => { if (e?.key === 'Enter') { preventEv(e); submitPath(); } });
   window?.readerNative?.onOpenFolder?.((dir) => { if (dir) { applySidebarTab('files', { skipAutoLoad: true }); void addWorkspace(dir); } });
 }

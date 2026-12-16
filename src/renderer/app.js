@@ -1,83 +1,57 @@
 /* ==========================================================================
-   FolioPrism（棱阅）—— 前端主入口（统一文档调度管线 · 并行启动 · 动作注册）
+   FolioPrism（棱阅）—— 前端主入口（统一文档调度 · 本地编码解码 · 并行启动）
    ========================================================================== */
 
-import {
-  $, $$, escapeHtml, formats, extOf, baseName, dirOf, kindOf, writeStore,
-} from './core/dom.js';
-import {
-  state, LS, registerActions, getOpenSeq, nextOpenSeq,
-  cleanupActiveMedia, revokeActiveBlobUrl, saveScroll, restoreScroll,
-} from './core/state.js';
+import { $, $$, escapeHtml, formats, extOf, baseName, dirOf, kindOf, writeStore } from './core/dom.js';
+import { state, LS, registerActions, getOpenSeq, nextOpenSeq, cleanupActiveMedia, revokeActiveBlobUrl, saveScroll, restoreScroll } from './core/state.js';
 import { api, apiPost } from './core/api.js';
-import {
-  hydrateStateFromServer, installStateSyncBridge, flushStateSync, getStateSyncStats,
-  getStateSyncConflicts, clearStateSyncConflicts, setStateConflictResolver,
-  recoverStateSync, destroyStateSync, runWithoutSyncPush,
-} from './core/state-sync.js';
+import { hydrateStateFromServer, installStateSyncBridge, flushStateSync, getStateSyncStats, getStateSyncConflicts, clearStateSyncConflicts, setStateConflictResolver, recoverStateSync, destroyStateSync, runWithoutSyncPush } from './core/state-sync.js';
 import { lib, ensureLib } from './core/libs.js';
 import { basicSanitize, sanitizeHtml } from './core/sanitize.js';
 import { buildToc, clearToc, settleImages } from './renderers/prose.js';
-import {
-  renderMarkdownFromData, renderHtmlFromData, renderTextFromData,
-  renderMarkdown, renderHtml, renderTextFile,
-} from './renderers/markdown.js';
+import { renderMarkdownFromData, renderHtmlFromData, renderTextFromData, renderMarkdown, renderHtml, renderTextFile } from './renderers/markdown.js';
 import { renderDocx, renderSheet, renderDocxBuffer, renderSheetBuffer } from './renderers/office.js';
-import {
-  initVideoProgress, renderImageFile, renderVideoFile, renderAudioFile,
-  renderUnsupported, renderTooLarge, renderError,
-} from './renderers/media.js';
+import { initVideoProgress, renderImageFile, renderVideoFile, renderAudioFile, renderUnsupported, renderTooLarge, renderError } from './renderers/media.js';
 import { renderPdf, renderLocalPdfBlob } from './renderers/pdf.js';
 import { renderEpub } from './renderers/epub.js';
-import {
-  syncRootState, setRoot, touchContinue, renderContinue,
-  applySystemTextScale, stepPdfZoom, stepFont, initPrefs, initNav,
-} from './features/nav.js';
+import { syncRootState, setRoot, touchContinue, renderContinue, applySystemTextScale, stepPdfZoom, stepFont, initPrefs, initNav } from './features/nav.js';
 import { updateProgress, onScroll, openLightbox, initLightbox } from './features/lightbox.js';
 import { clearFind, initFind } from './features/find.js';
 import { initCommandPalette, openCommandPalette } from './features/command-palette.js';
 import { hideWordTip, initWordTip, lookupTextAtRect, syncWordTipVocabButton, isWordTipDragging, clearLookupCache } from './features/lookup.js';
 import { initVocab, hasVocabWord, toggleVocabWord, touchVocabLookup, onVocabDocChanged, getVocabState, loadVocab } from './features/vocab.js';
 import { initWorkspace, onActiveFileChanged, syncCurrentFileStar, toggleFavorite, setOutlineListTab, getWorkspaceState } from './features/workspace.js';
-import {
-  bi, resetBilingual, resetBilingualAfterConfigChange, setBilingualMode,
-  localeForText, targetLang, shouldSkipTranslation, guessDocLang,
-  detectDocLanguage, splitSentences, setTranslatedNodeText, translateCurrent,
-} from './features/bilingual.js';
-import {
-  openTranslateSettings, initTranslate, setSettingsTab, applyProviderPreset,
-  testTranslateConnection, appendGlossaryTerm,
-} from './features/settings.js';
-import {
-  initTabs, loadPersistedTabs, setTabsForBoot, captureActiveTabSnapshot,
-  registerTabForFile, activateTab, closeTab, reopenLastClosedTab, reorderTab,
-  applyTabSnapshot, getTabsState, getCachedText, setCachedText, invalidateCachedText,
-  getCachedDomView, captureCurrentDomView, invalidateCachedDomView,
-} from './features/tabs.js';
-import {
-  initAutoReload, recordFileFingerprint, checkCurrentFileForReload,
-  forceReloadCurrentFile, getAutoReloadState, checkTabFreshness,
-} from './features/auto-reload.js';
-import {
-  initJumpHistory, pushJumpPoint, applyJumpLocation, jumpBack, jumpForward,
-  getJumpHistoryState, clearJumpHistory,
-} from './features/jump-history.js';
-import {
-  initOnboarding, shouldAutoOpenOnboarding, openOnboardingGuide,
-  openOnboardingAudio, notifyOnboardingStep, hideOnboardingBar, getOnboardingState,
-} from './features/onboarding.js';
+import { bi, resetBilingual, resetBilingualAfterConfigChange, setBilingualMode, localeForText, targetLang, shouldSkipTranslation, guessDocLang, detectDocLanguage, splitSentences, setTranslatedNodeText, translateCurrent } from './features/bilingual.js';
+import { openTranslateSettings, initTranslate, setSettingsTab, applyProviderPreset, testTranslateConnection, appendGlossaryTerm } from './features/settings.js';
+import { initTabs, loadPersistedTabs, setTabsForBoot, captureActiveTabSnapshot, registerTabForFile, activateTab, closeTab, reopenLastClosedTab, reorderTab, applyTabSnapshot, getTabsState, getCachedText, setCachedText, invalidateCachedText, getCachedDomView, captureCurrentDomView, invalidateCachedDomView } from './features/tabs.js';
+import { initAutoReload, recordFileFingerprint, checkCurrentFileForReload, forceReloadCurrentFile, getAutoReloadState, checkTabFreshness } from './features/auto-reload.js';
+import { initJumpHistory, pushJumpPoint, applyJumpLocation, jumpBack, jumpForward, getJumpHistoryState, clearJumpHistory } from './features/jump-history.js';
+import { initOnboarding, shouldAutoOpenOnboarding, openOnboardingGuide, openOnboardingAudio, notifyOnboardingStep, hideOnboardingBar, getOnboardingState } from './features/onboarding.js';
 import { tts, ttsClean, splitLongPiece, splitTtsChunks, readableTranslationText } from './features/tts-audio.js';
 import { makeTtsButton, enhanceTts, speakOne, stopTts, startArticle, initTts } from './features/tts.js';
 import { initRightPanel, clearRightPanel, toggleRightPanel, toggleVocabPanel } from './features/right-panel.js';
-import {
-  initCompanionNote, onMediaOpenedForCompanion, toggleCompanionNote,
-  flushCompanionNote, clearCompanionNoteView,
-} from './features/companion-note.js';
+import { initCompanionNote, onMediaOpenedForCompanion, toggleCompanionNote, flushCompanionNote, clearCompanionNoteView } from './features/companion-note.js';
 import { initAnnotations, loadAnnotationsForDoc, clearAnnotationsView, onDocContentMutated } from './features/annotations.js';
-import { createWebLocal, readLocalFileTextSmart } from './features/web-local.js';
 
 const ANNOTATABLE_DISK = new Set(['markdown', 'html', 'docx', 'pdf', 'epub']);
 const ANNOTATABLE_LOCAL = new Set(['markdown', 'html', 'docx', 'pdf']);
+const MAX_LOCAL_TEXT_BYTES = 32 * 1024 * 1024;
+
+async function readLocalFileTextSmart(fileObj) {
+  if ((typeof fileObj?.size === 'number' ? fileObj.size : 0) > MAX_LOCAL_TEXT_BYTES) {
+    throw Object.assign(new Error('文件过大，暂不支持内联预览（上限 32 MB）'), { status: 413, code: 'too-large' });
+  }
+  const buf = new Uint8Array(await fileObj.arrayBuffer());
+  if (buf.length >= 3 && buf[0] === 0xef && buf[1] === 0xbb && buf[2] === 0xbf) return { text: new TextDecoder('utf-8').decode(buf.subarray(3)), encoding: 'utf-8-bom', size: buf.length };
+  if (buf.length >= 2 && buf[0] === 0xff && buf[1] === 0xfe) return { text: new TextDecoder('utf-16le').decode(buf.subarray(2)), encoding: 'utf-16le', size: buf.length };
+  if (buf.length >= 2 && buf[0] === 0xfe && buf[1] === 0xff) return { text: new TextDecoder('utf-16be').decode(buf.subarray(2)), encoding: 'utf-16be', size: buf.length };
+  for (const [enc, opts, label] of [['utf-8', { fatal: true }, 'utf-8'], ['gbk', undefined, 'gbk'], ['iso-8859-1', undefined, 'latin1']]) {
+    try { return { text: new TextDecoder(enc, opts).decode(buf), encoding: label, size: buf.length }; } catch (_) {}
+  }
+  const parts = [];
+  for (let i = 0; i < buf.length; i += 0x8000) parts.push(String.fromCharCode(...buf.subarray(i, i + 0x8000)));
+  return { text: parts.join(''), encoding: 'latin1', size: buf.length };
+}
 
 function setCrumb(cur, dir, title) {
   const crumb = $('#crumb');
@@ -88,19 +62,14 @@ function setCrumb(cur, dir, title) {
 
 function teardownView(opts = {}) {
   if (!opts.keepOnboarding) hideOnboardingBar();
-  stopTts();
-  clearFind(true);
-  cleanupActiveMedia();
+  stopTts(); clearFind(true); cleanupActiveMedia();
   if (opts.prevFile && !opts.prevIsWebLocal && opts.prevFile !== opts.nextFile) {
-    if (opts.skipDomCache) invalidateCachedDomView(opts.prevFile);
-    else captureCurrentDomView(opts.prevFile, { ready: window.__reader.ready, biMode: bi.mode });
+    opts.skipDomCache ? invalidateCachedDomView(opts.prevFile) : captureCurrentDomView(opts.prevFile, { ready: window.__reader.ready, biMode: bi.mode });
   }
-  resetBilingual();
-  state.pdfFlow?.dispose?.();
+  resetBilingual(); state.pdfFlow?.dispose?.();
   document.body.classList.remove('pdf-view');
   state.onPdfZoomChanged = state.onPdfConfigChanged = state.pdfFlow = null;
-  state.translatable = false;
-  state.docLang = '';
+  state.translatable = false; state.docLang = '';
 }
 
 async function renderLocalSource(file, fileName, kind, ext, seq) {
@@ -119,28 +88,20 @@ async function renderLocalSource(file, fileName, kind, ext, seq) {
     if (kind === 'docx') await renderDocxBuffer(buf, fileName, seq, true);
     else renderSheetBuffer(buf, fileName);
   } else if (kind === 'image' || kind === 'video' || kind === 'audio' || kind === 'pdf') {
-    const blobUrl = URL.createObjectURL(file);
-    state.activeBlobUrl = blobUrl;
+    const blobUrl = (state.activeBlobUrl = URL.createObjectURL(file));
     if (kind === 'image') renderImageFile(fileName, blobUrl, meta);
     else if (kind === 'video') renderVideoFile(fileName, blobUrl, meta);
     else if (kind === 'audio') renderAudioFile(fileName, blobUrl, meta);
     else renderLocalPdfBlob(fileName, blobUrl, file, seq);
-  } else if (kind === 'pptx') {
-    renderUnsupported(fileName, 'PPT 暂不支持内联预览', 'PPTX 是二进制压缩包格式，浏览器端没有可靠且轻量的渲染方案，因此这里不做内联预览。', true);
-  } else {
-    renderUnsupported(fileName, '暂不支持预览此格式', `无法识别的文件类型：${ext ? '.' + ext : (fileName || '(无扩展名)')}。`, true);
-  }
+  } else if (kind === 'pptx') renderUnsupported(fileName, 'PPT 暂不支持内联预览', 'PPTX 是二进制压缩包格式，浏览器端没有可靠且轻量的渲染方案，因此这里不做内联预览。', true);
+  else renderUnsupported(fileName, '暂不支持预览此格式', `无法识别的文件类型：${ext ? '.' + ext : (fileName || '(无扩展名)')}。`, true);
 }
 
 async function openDocument(source, opts = {}) {
-  const isLocal = Boolean(opts.isLocal);
-  const fileObj = isLocal ? source : null;
-  const filePath = isLocal ? source?.name : source;
+  const isLocal = Boolean(opts.isLocal), fileObj = isLocal ? source : null, filePath = isLocal ? source?.name : source;
   if (!filePath || typeof filePath !== 'string') return false;
-
   await flushCompanionNote();
-  const seq = nextOpenSeq();
-  const prevFile = state.currentFile, prevIsWebLocal = state.isWebLocalFile;
+  const seq = nextOpenSeq(), prevFile = state.currentFile, prevIsWebLocal = state.isWebLocalFile;
   if (prevFile && (isLocal || prevFile !== filePath)) {
     if (!opts.fromTab) captureActiveTabSnapshot();
     if (!isLocal && !opts.fromTab && !opts.restoreJump && !prevIsWebLocal) pushJumpPoint(baseName(prevFile));
@@ -148,22 +109,16 @@ async function openDocument(source, opts = {}) {
   }
   teardownView({ prevFile, prevIsWebLocal, nextFile: filePath, skipDomCache: Boolean(opts.fromCloseTab) });
   if (isLocal ? !prevIsWebLocal : dirOf(prevFile || '') !== dirOf(filePath)) bi.cache.clear();
-
-  state.isWebLocalFile = isLocal;
-  state.currentFile = filePath;
+  state.isWebLocalFile = isLocal; state.currentFile = filePath;
   if (isLocal) setCrumb(filePath, '浏览器本地文件预览', filePath);
   else { setCrumb(baseName(filePath), dirOf(filePath), filePath); syncRootState(dirOf(filePath)); touchContinue(filePath); }
   document.body.classList.remove('sidebar-open');
-  window.__reader.ready = false;
-  window.__reader.stats = null;
+  window.__reader.ready = false; window.__reader.stats = null;
 
-  const c = $('#content');
-  const ext = extOf(filePath), kind = kindOf(filePath);
-  const prefetched = Boolean(opts.usePrefetchedCache);
+  const c = $('#content'), ext = extOf(filePath), kind = kindOf(filePath), prefetched = Boolean(opts.usePrefetchedCache);
   let useCache = !isLocal && Boolean(prefetched || (opts.fromTab && !opts.fromAutoReload));
-  const cachedDomCand = (useCache && !prefetched && (kind === 'markdown' || kind === 'html' || kind === 'text'));
+  const cachedDomCand = useCache && !prefetched && (kind === 'markdown' || kind === 'html' || kind === 'text');
   if (!cachedDomCand) c.innerHTML = '<div class="welcome"><h1>正在载入…</h1></div>';
-
   if (useCache && !prefetched) {
     const changed = await checkTabFreshness(filePath);
     if (seq !== getOpenSeq()) return false;
@@ -178,14 +133,12 @@ async function openDocument(source, opts = {}) {
   const cachedDom = cachedDomCand && useCache ? getCachedDomView(filePath) : null;
   if (!cachedDom && cachedDomCand) c.innerHTML = '<div class="welcome"><h1>正在载入…</h1></div>';
   try {
-    if (isLocal) {
-      await renderLocalSource(fileObj, filePath, kind, ext, seq);
-    } else if (cachedDom) {
+    if (isLocal) await renderLocalSource(fileObj, filePath, kind, ext, seq);
+    else if (cachedDom) {
       c.innerHTML = ''; c.appendChild(cachedDom.frag);
-      state.translatable = Boolean(cachedDom.translatable);
-      state.docLang = cachedDom.docLang || '';
+      state.translatable = Boolean(cachedDom.translatable); state.docLang = cachedDom.docLang || '';
       state.lightboxItems = Array.isArray(cachedDom.lightboxItems) ? cachedDom.lightboxItems.slice() : [];
-      if (kind === 'text') clearToc(); else buildToc();
+      kind === 'text' ? clearToc() : buildToc();
     } else if (kind === 'markdown') await renderMarkdown(filePath, seq, { useCache });
     else if (kind === 'html') await renderHtml(filePath, seq, { useCache });
     else if (kind === 'docx') await renderDocx(filePath, seq);
@@ -201,14 +154,10 @@ async function openDocument(source, opts = {}) {
   } catch (e) {
     if (seq !== getOpenSeq()) return false;
     ok = false;
-    if (e?.status === 413 || e?.code === 'too-large') renderTooLarge(filePath, e, isLocal);
-    else renderError(e, filePath, isLocal ? () => openWebLocalFile(fileObj) : undefined);
+    (e?.status === 413 || e?.code === 'too-large') ? renderTooLarge(filePath, e, isLocal) : renderError(e, filePath, isLocal ? () => openWebLocalFile(fileObj) : undefined);
   }
-
   if (seq !== getOpenSeq()) return false;
-  if (!opts.skipTabRegister) {
-    registerTabForFile(isLocal ? { path: filePath, title: filePath, kind, isWebLocal: true, fileObj } : { path: filePath, title: baseName(filePath), kind, isWebLocal: false });
-  }
+  if (!opts.skipTabRegister) registerTabForFile(isLocal ? { path: filePath, title: filePath, kind, isWebLocal: true, fileObj } : { path: filePath, title: baseName(filePath), kind, isWebLocal: false });
 
   let restoredExtra = false;
   if (ok && !isLocal && opts.restoreJump) { await applyJumpLocation(opts.restoreJump); restoredExtra = true; }
@@ -219,26 +168,17 @@ async function openDocument(source, opts = {}) {
   await settleImages();
   if (seq !== getOpenSeq()) return false;
   if (!isLocal && !restoredExtra && Math.abs((window.scrollY || 0) - restoredY) < 2) restoreScroll(filePath);
-  updateStats();
-  updateProgress();
-  window.__reader.ready = true;
+  updateStats(); updateProgress(); window.__reader.ready = true;
 
   if (ok) {
     if (!isLocal) writeStore(LS.lastFile, filePath);
     if (isAnnotatable) loadAnnotationsForDoc({ filePath, docKind: kind, isLocal });
-    onActiveFileChanged();
-    onVocabDocChanged();
-    if (!isLocal) {
-      recordFileFingerprint(filePath);
-      apiPost('/api/vocab/relocate', { filePath }).then((r) => { if (r?.updated > 0) loadVocab(); }).catch(() => {});
-    }
-  } else if (!opts.fromAutoReload) {
-    clearAnnotationsView();
-  }
+    onActiveFileChanged(); onVocabDocChanged();
+    if (!isLocal) { recordFileFingerprint(filePath); apiPost('/api/vocab/relocate', { filePath }).then((r) => { if (r?.updated > 0) loadVocab(); }).catch(() => {}); }
+  } else if (!opts.fromAutoReload) clearAnnotationsView();
 
   if (ok && !isLocal && state.translatable && !opts.tabSnapshot?.bilingualMode) {
-    let pref = 'off';
-    try { pref = localStorage.getItem(LS.bilingual) || 'off'; } catch (_) {}
+    let pref = 'off'; try { pref = localStorage.getItem(LS.bilingual) || 'off'; } catch (_) {}
     if (pref === 'dual' || pref === 'zh') {
       if (!state.docLang) state.docLang = guessDocLang($('#content').textContent.slice(0, 2000));
       setBilingualMode(pref, { autoResume: true });
@@ -248,13 +188,11 @@ async function openDocument(source, opts = {}) {
 }
 
 const openFile = (filePath, opts) => openDocument(filePath, opts);
-const { openWebLocalFile } = createWebLocal({ openDocument });
-
+const openWebLocalFile = (file, opts) => openDocument(file, { ...opts, isLocal: true });
 function openPath(filePath) {
   const p = String(filePath || '').trim();
   if (!p) return Promise.resolve(false);
-  const dir = dirOf(p);
-  if (dir && dir !== state.root) syncRootState(dir);
+  const dir = dirOf(p); if (dir && dir !== state.root) syncRootState(dir);
   return openFile(p);
 }
 
@@ -262,17 +200,15 @@ async function resetViewForVirtual(vPath, crumbTitle) {
   await flushCompanionNote();
   const seq = nextOpenSeq();
   teardownView({ prevFile: state.currentFile, prevIsWebLocal: state.isWebLocalFile, nextFile: vPath, skipDomCache: true, keepOnboarding: true });
-  state.isWebLocalFile = true;
-  state.currentFile = vPath;
+  state.isWebLocalFile = true; state.currentFile = vPath;
   setCrumb(crumbTitle, '内置离线演示', vPath);
   return seq;
 }
 
-async function renderOnboardingGuide(markdownText, info = {}) {
-  const vPath = info.virtualPath || '__onboarding__/welcome-guide.md';
-  const seq = await resetViewForVirtual(vPath, 'FolioPrism 交互式上手指南');
+async function renderOnboardingGuide(md, info = {}) {
+  const vPath = info.virtualPath || '__onboarding__/welcome-guide.md', seq = await resetViewForVirtual(vPath, 'FolioPrism 交互式上手指南');
   clearCompanionNoteView();
-  renderMarkdownFromData({ path: 'FolioPrism 上手指南.md', size: String(markdownText || '').length, encoding: 'utf-8', text: markdownText || '' }, '', true);
+  renderMarkdownFromData({ path: 'FolioPrism 上手指南.md', size: String(md || '').length, encoding: 'utf-8', text: md || '' }, '', true);
   if (info.resolvedDiagramUrl) $$('#content img').forEach((img) => { if (/guide-diagram\.svg/i.test(img.getAttribute('src') || '')) img.src = info.resolvedDiagramUrl; });
   window.scrollTo({ top: 0, left: 0, behavior: 'instant' });
   await settleImages();
@@ -295,14 +231,12 @@ async function renderOnboardingAudio(info = {}) {
 function updateStats() {
   const c = $('#content'), imgs = $$('img', c);
   return (window.__reader.stats = {
-    file: state.currentFile, imgs: imgs.length,
-    broken: imgs.filter((i) => i.complete && i.naturalWidth === 0).length,
-    pending: imgs.filter((i) => !i.complete).length,
-    imgErrors: $$('.img-error', c).length, tocItems: $$('#toc a').length,
+    file: state.currentFile, imgs: imgs.length, broken: imgs.filter((i) => i.complete && i.naturalWidth === 0).length,
+    pending: imgs.filter((i) => !i.complete).length, imgErrors: $$('.img-error', c).length, tocItems: $$('#toc a').length,
     codeBlocks: $$('pre', c).length, copyButtons: $$('button.code-copy', c).length,
     videoEmbeds: $$('iframe[src*="player.bilibili.com"], iframe[src*="youtube.com/embed"]', c).length,
-    treeFiles: 0, mdFiles: 0, translations: $$('.trans-block', c).length,
-    bilingualMode: bi.mode, progress: $('#progress > i').style.width, theme: document.body.dataset.theme,
+    treeFiles: 0, mdFiles: 0, translations: $$('.trans-block', c).length, bilingualMode: bi.mode,
+    progress: $('#progress > i').style.width, theme: document.body.dataset.theme,
     rects: {
       imgs: imgs.length,
       first: imgs.length ? { complete: imgs[0].complete, nw: imgs[0].naturalWidth, src: imgs[0].currentSrc || imgs[0].src } : null,
@@ -314,17 +248,11 @@ function updateStats() {
 function showWelcome() {
   nextOpenSeq();
   teardownView({ prevFile: state.currentFile, prevIsWebLocal: state.isWebLocalFile, nextFile: '', skipDomCache: true });
-  clearCompanionNoteView(); clearAnnotationsView(); clearRightPanel();
-  syncCurrentFileStar(); onVocabDocChanged();
-  state.isWebLocalFile = false; state.currentFile = '';
-  setCrumb('', '', '');
-  clearToc('打开文档后显示目录');
-  $('#content').innerHTML = '<div class="welcome"><h1>FolioPrism <span class="brand-zh">棱阅</span></h1>' +
-    '<p class="muted">请通过顶部菜单「文件 → 打开文件…」（Ctrl+O）、拖拽文件到窗口，或从左侧「继续阅读」打开文档。</p>' +
-    '<div class="welcome-actions"><button id="btn-welcome-onboarding" type="button" class="btn btn-primary">打开交互式上手指南</button></div></div>';
+  clearCompanionNoteView(); clearAnnotationsView(); clearRightPanel(); syncCurrentFileStar(); onVocabDocChanged();
+  state.isWebLocalFile = false; state.currentFile = ''; setCrumb('', '', ''); clearToc('打开文档后显示目录');
+  $('#content').innerHTML = '<div class="welcome"><h1>FolioPrism <span class="brand-zh">棱阅</span></h1><p class="muted">请通过顶部菜单「文件 → 打开文件…」（Ctrl+O）、拖拽文件到窗口，或从左侧「继续阅读」打开文档。</p><div class="welcome-actions"><button id="btn-welcome-onboarding" type="button" class="btn btn-primary">打开交互式上手指南</button></div></div>';
   $('#btn-welcome-onboarding')?.addEventListener?.('click', () => openOnboardingGuide({ force: true }));
-  window.__reader.ready = true;
-  updateStats();
+  window.__reader.ready = true; updateStats();
 }
 
 async function fetchConfigWithRetry() {
@@ -353,8 +281,7 @@ async function boot() {
         { title: '打开批注/生词右侧面板', keywords: 'vocab annotations 批注 生词', hint: '右侧栏', run: () => (toggleRightPanel() || toggleVocabPanel() || toggleCompanionNote()) },
       ],
     });
-    initTabs(); initJumpHistory(); initOnboarding(); initVocab(); initWorkspace();
-    initVideoProgress(); initAutoReload(); renderContinue();
+    initTabs(); initJumpHistory(); initOnboarding(); initVocab(); initWorkspace(); initVideoProgress(); initAutoReload(); renderContinue();
   });
 
   window.addEventListener('scroll', onScroll, { passive: true });
@@ -365,8 +292,7 @@ async function boot() {
     flushStateSync({ keepalive: true }); destroyStateSync(); revokeActiveBlobUrl();
   });
 
-  const bootSeq = getOpenSeq();
-  const [cfgRes, launchFile] = await Promise.all([cfgPromise, launchPromise]);
+  const bootSeq = getOpenSeq(), [cfgRes, launchFile] = await Promise.all([cfgPromise, launchPromise]);
   if (cfgRes.err) return renderError(cfgRes.err, '(无法连接本地服务 /api/config)', () => location.reload());
   state.config = cfgRes.cfg;
   if (!bootHydrate.available) await recoverStateSync();
@@ -375,7 +301,6 @@ async function boot() {
   try { lastRoot = localStorage.getItem(LS.lastRoot) || ''; lastFile = localStorage.getItem(LS.lastFile) || ''; } catch (_) {}
   syncRootState(launchFile ? dirOf(launchFile) : (lastRoot || (lastFile ? dirOf(lastFile) : '') || state.config.defaultRoot));
   if (!state.currentFile) state.currentFile = launchFile || lastFile || '';
-
   const persistedTabs = loadPersistedTabs();
   if (persistedTabs.items.length) setTabsForBoot(persistedTabs.items, launchFile || persistedTabs.activePath || lastFile);
   if (getOpenSeq() !== bootSeq) return;
@@ -389,12 +314,8 @@ async function boot() {
       if (!opened) showWelcome();
     }
   } else if (shouldAutoOpenOnboarding({ launchFile, lastFile })) {
-    if (!(await openOnboardingGuide({ auto: true }))) {
-      if (!(fallback && await openFile(fallback))) showWelcome();
-    }
-  } else if (!(fallback && await openFile(fallback))) {
-    showWelcome();
-  }
+    if (!(await openOnboardingGuide({ auto: true })) && !(fallback && await openFile(fallback))) showWelcome();
+  } else if (!(fallback && await openFile(fallback))) showWelcome();
 }
 
 window.__reader = {
@@ -410,8 +331,7 @@ window.__reader = {
   onboarding: { state: getOnboardingState, open: openOnboardingGuide, openAudio: openOnboardingAudio, notifyStep: notifyOnboardingStep },
   settings: { setTab: setSettingsTab, applyPreset: applyProviderPreset, testConnection: testTranslateConnection, appendGlossaryTerm },
   bilingual: { mode: () => bi.mode, setMode: setBilingualMode, translate: translateCurrent },
-  pdfFlow: () => state.pdfFlow,
-  openTranslateSettings, stepFont, stepPdfZoom, applySystemTextScale,
+  pdfFlow: () => state.pdfFlow, openTranslateSettings, stepFont, stepPdfZoom, applySystemTextScale,
   tts: { state: tts, get lastMetric() { return tts.lastMetric; }, splitChunks: splitTtsChunks, start: startArticle, stop: stopTts, speak: speakOne },
 };
 

@@ -1,34 +1,25 @@
 'use strict';
 
-/** 翻译模块配置中心：用户数据目录解析、语言元数据、配置持久化与 safeStorage 密钥加密管理 */
-
-const fs = require('node:fs');
-const path = require('node:path');
-const os = require('node:os');
+/** 翻译模块配置中心：数据目录、语言元数据、配置持久化与 safeStorage 密钥管理 */
+const fs = require('node:fs'), path = require('node:path'), os = require('node:os');
 const glossaryMod = require(path.join(__dirname, '..', 'shared', 'glossary'));
 
-const API_KEY_ENCODING_V1 = 'safeStorage-v1';
-const UNSAFE_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
-const SERVICE_VALUES = new Set(['bing', 'google', 'openai']);
-const PDF_SERVICE_VALUES = new Set(['', 'bing', 'google', 'openai']);
-const TTS_ENGINE_VALUES = new Set(['auto', 'edge', 'local']);
-const VOICE_RE = /^[a-z]{2}-[A-Z]{2}-[A-Za-z]+Neural$/;
+const API_KEY_ENCODING_V1 = 'safeStorage-v1', UNSAFE_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+const SERVICE_VALUES = new Set(['bing', 'google', 'openai']), PDF_SERVICE_VALUES = new Set(['', 'bing', 'google', 'openai']);
+const TTS_ENGINE_VALUES = new Set(['auto', 'edge', 'local']), VOICE_RE = /^[a-z]{2}-[A-Z]{2}-[A-Za-z]+Neural$/;
 const SCRIPT_LANGS = [[/[぀-ヿ]/, 'ja'], [/[가-힯]/, 'ko'], [/[一-鿿]/, 'zh'], [/[؀-ۿ]/, 'ar'], [/[ऀ-ॿ]/, 'hi'], [/[฀-๿]/, 'th'], [/[Ѐ-ӿ]/, 'ru']];
 
 function resolveDataBaseDir(platform, env, homeDir) {
   const plat = platform || process.platform, e = env || process.env, home = homeDir || os.homedir();
   if (plat === 'win32') return e.LOCALAPPDATA || path.join(home, 'AppData', 'Local');
-  if (plat === 'darwin') return e.XDG_DATA_HOME || e.LOCALAPPDATA || path.join(home, 'Library', 'Application Support');
-  return e.XDG_DATA_HOME || e.LOCALAPPDATA || path.join(home, '.local', 'share');
+  return e.XDG_DATA_HOME || e.LOCALAPPDATA || (plat === 'darwin' ? path.join(home, 'Library', 'Application Support') : path.join(home, '.local', 'share'));
 }
 
 const DEFAULT_CONFIG = {
-  service: 'bing', targetLang: 'zh-CN', sourceLang: 'auto', translationStyle: glossaryMod.DEFAULT_STYLE,
-  glossary: { global: '', byDir: {} },
+  service: 'bing', targetLang: 'zh-CN', sourceLang: 'auto', translationStyle: glossaryMod.DEFAULT_STYLE, glossary: { global: '', byDir: {} },
   openai: { baseUrl: 'https://api.deepseek.com/v1', apiKey: '', model: 'deepseek-chat' },
   pdf: { service: '', fallbackToGoogle: true, fallbackTimeoutSec: 15, pdf2zhPath: '', extraArgs: '' },
-  install: { uvPath: '', indexUrl: 'https://pypi.tuna.tsinghua.edu.cn/simple' },
-  hfEndpoint: 'https://hf-mirror.com',
+  install: { uvPath: '', indexUrl: 'https://pypi.tuna.tsinghua.edu.cn/simple' }, hfEndpoint: 'https://hf-mirror.com',
   tts: { engine: 'auto', voiceEn: 'en-US-AriaNeural', voiceZh: 'zh-CN-XiaoxiaoNeural', rate: 0, edgeTtsPath: '', localPythonPath: '', localModelDir: '' },
 };
 
@@ -45,7 +36,7 @@ const LANGS = Object.fromEntries([
 const baseLang = (code) => String(code || '').split(/[-_]/)[0].toLowerCase();
 const langInfo = (code) => LANGS[code] || LANGS[baseLang(code)] || null;
 const pdfLangCode = (code) => langInfo(code)?.pdf || baseLang(code) || 'en';
-const detectScriptLang = (text) => { const s = String(text || ''); for (const [re, code] of SCRIPT_LANGS) if (re.test(s)) return code; return ''; };
+const detectScriptLang = (text) => SCRIPT_LANGS.find(([re]) => re.test(String(text || '')))?.[1] || '';
 const ensureDir = (dir) => { try { fs.mkdirSync(dir, { recursive: true }); } catch (_) {} };
 const clampInt = (v, lo, hi) => (v != null && v !== '' && Number.isFinite(Number(v)) ? Math.max(lo, Math.min(hi, Math.round(Number(v)))) : undefined);
 const trimStr = (v) => (typeof v === 'string' ? v.trim() : undefined);
@@ -63,8 +54,7 @@ function deepMerge(base, patch) {
 }
 
 const PATCH_RULES = {
-  service: (v) => (SERVICE_VALUES.has(v) ? v : undefined),
-  targetLang: (v) => (Object.hasOwn(LANGS, v) ? v : undefined),
+  service: (v) => (SERVICE_VALUES.has(v) ? v : undefined), targetLang: (v) => (Object.hasOwn(LANGS, v) ? v : undefined),
   sourceLang: (v) => (v === 'auto' || Object.hasOwn(LANGS, v) ? v : undefined),
   hfEndpoint: (v) => (typeof v === 'string' && /^https?:\/\//i.test(v) ? v : undefined),
   translationStyle: (v) => (glossaryMod.VALID_STYLES.has(v) ? v : undefined),
@@ -127,10 +117,7 @@ function normalizeGlossaryState(cfg) {
   if (!cfg || typeof cfg !== 'object') return cfg;
   cfg.translationStyle = glossaryMod.normalizeStyle(cfg.translationStyle);
   const rawG = cfg.glossary && typeof cfg.glossary === 'object' && !Array.isArray(cfg.glossary) ? cfg.glossary : {};
-  cfg.glossary = {
-    global: typeof rawG.global === 'string' ? glossaryMod.clampUtf8Bytes(rawG.global, glossaryMod.GLOSSARY_MAX_BYTES) : '',
-    byDir: cleanGlossaryDirs(rawG.byDir, false),
-  };
+  cfg.glossary = { global: typeof rawG.global === 'string' ? glossaryMod.clampUtf8Bytes(rawG.global, glossaryMod.GLOSSARY_MAX_BYTES) : '', byDir: cleanGlossaryDirs(rawG.byDir, false) };
   return cfg;
 }
 
@@ -152,18 +139,14 @@ function createConfig(opts = {}) {
 
   function resolveKeyState(plainKey, encBlob = '', encVer = '') {
     if (plainKey) {
-      if (canEncryptSecret()) {
-        try { const blob = String(secretStore.encrypt(plainKey) || '').trim(); if (blob) return { apiKey: plainKey, migrated: true, meta: { storage: 'encrypted', encryptedBlob: blob, encoding: API_KEY_ENCODING_V1 } }; } catch (_) {}
-      }
+      if (canEncryptSecret()) try { const blob = String(secretStore.encrypt(plainKey) || '').trim(); if (blob) return { apiKey: plainKey, migrated: true, meta: { storage: 'encrypted', encryptedBlob: blob, encoding: API_KEY_ENCODING_V1 } }; } catch (_) {}
       return { apiKey: plainKey, migrated: false, meta: { storage: 'plain', encryptedBlob: '', encoding: '' } };
     }
     if (!encBlob) return { apiKey: '', migrated: false, meta: { storage: 'none', encryptedBlob: '', encoding: '' } };
     const encoding = encVer || API_KEY_ENCODING_V1;
     if (!canEncryptSecret()) return { apiKey: '', migrated: false, meta: { storage: 'locked', encryptedBlob: encBlob, encoding } };
-    try {
-      const dec = String(secretStore.decrypt(encBlob) || '').trim();
-      return { apiKey: dec, migrated: false, meta: { storage: dec ? 'encrypted' : 'unreadable', encryptedBlob: encBlob, encoding } };
-    } catch (_) { return { apiKey: '', migrated: false, meta: { storage: 'unreadable', encryptedBlob: encBlob, encoding } }; }
+    try { const dec = String(secretStore.decrypt(encBlob) || '').trim(); return { apiKey: dec, migrated: false, meta: { storage: dec ? 'encrypted' : 'unreadable', encryptedBlob: encBlob, encoding } }; }
+    catch (_) { return { apiKey: '', migrated: false, meta: { storage: 'unreadable', encryptedBlob: encBlob, encoding } }; }
   }
 
   function loadConfigFromDisk() {
@@ -202,33 +185,27 @@ function createConfig(opts = {}) {
 
   function configureSecretStore(store) {
     secretStore = store || null;
-    const res = loadConfigFromDisk();
-    config = res.config;
+    const res = loadConfigFromDisk(); config = res.config;
     if (res.migrated) saveConfig();
     return { migrated: res.migrated, keyStorage: keyMeta.storage, encryptionAvailable: canEncryptSecret() };
   }
 
   function updateConfig(patch) {
     const clean = sanitizePatch(patch), keyProvided = Boolean(clean.openai && Object.hasOwn(clean.openai, 'apiKey'));
-    config = deepMerge(config, clean);
-    normalizeGlossaryState(config);
+    config = deepMerge(config, clean); normalizeGlossaryState(config);
     if (keyProvided) { const st = resolveKeyState(String(config.openai.apiKey || '').trim()); config.openai.apiKey = st.apiKey; keyMeta = st.meta; }
-    saveConfig();
-    onConfigChange?.();
+    saveConfig(); onConfigChange?.();
     return config;
   }
 
-  function publicConfig() {
-    return {
-      service: config.service, targetLang: config.targetLang, sourceLang: config.sourceLang,
-      translationStyle: glossaryMod.normalizeStyle(config.translationStyle),
-      glossary: { global: config.glossary?.global || '', byDir: { ...(config.glossary?.byDir || {}) } },
-      openai: { baseUrl: config.openai.baseUrl, model: config.openai.model, hasKey: !!config.openai.apiKey, keyStorage: keyMeta.storage, encryptionAvailable: canEncryptSecret() },
-      pdf: { service: config.pdf.service, fallbackToGoogle: config.pdf.fallbackToGoogle !== false, fallbackTimeoutSec: clampInt(config.pdf.fallbackTimeoutSec, 5, 120) ?? 15 },
-      tts: { engine: TTS_ENGINE_VALUES.has(config.tts.engine) ? config.tts.engine : 'auto', voiceEn: config.tts.voiceEn, voiceZh: config.tts.voiceZh, rate: config.tts.rate },
-      dataDir: APP_DIR,
-    };
-  }
+  const publicConfig = () => ({
+    service: config.service, targetLang: config.targetLang, sourceLang: config.sourceLang, translationStyle: glossaryMod.normalizeStyle(config.translationStyle),
+    glossary: { global: config.glossary?.global || '', byDir: { ...(config.glossary?.byDir || {}) } },
+    openai: { baseUrl: config.openai.baseUrl, model: config.openai.model, hasKey: !!config.openai.apiKey, keyStorage: keyMeta.storage, encryptionAvailable: canEncryptSecret() },
+    pdf: { service: config.pdf.service, fallbackToGoogle: config.pdf.fallbackToGoogle !== false, fallbackTimeoutSec: clampInt(config.pdf.fallbackTimeoutSec, 5, 120) ?? 15 },
+    tts: { engine: TTS_ENGINE_VALUES.has(config.tts.engine) ? config.tts.engine : 'auto', voiceEn: config.tts.voiceEn, voiceZh: config.tts.voiceZh, rate: config.tts.rate },
+    dataDir: APP_DIR,
+  });
 
   return {
     APP_DIR, CONFIG_FILE, CACHE_DIR, PDF_CACHE_DIR, TTS_CACHE_DIR, LOCAL_TTS_DIR, LOCAL_TTS_VENV_DIR, LOCAL_TTS_MODEL_DIR, TEXT_CACHE_FILE,
@@ -237,7 +214,4 @@ function createConfig(opts = {}) {
   };
 }
 
-module.exports = {
-  createConfig, resolveDataBaseDir, DEFAULT_CONFIG, LANGS, baseLang, langInfo,
-  pdfLangCode, detectScriptLang, ensureDir, deepMerge, sanitizePatch, API_KEY_ENCODING_V1,
-};
+module.exports = { createConfig, resolveDataBaseDir, DEFAULT_CONFIG, LANGS, baseLang, langInfo, pdfLangCode, detectScriptLang, ensureDir, deepMerge, sanitizePatch, API_KEY_ENCODING_V1 };
