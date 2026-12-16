@@ -111,11 +111,16 @@ export function writeStore(key, val) {
   } catch (_) { return false; }
 }
 
-export function isEditableTarget(target) {
-  const node = target && target.nodeType === 3 ? target.parentElement : target;
-  if (!node) return false;
-  const tag = String(node.tagName || '').toUpperCase();
-  return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || Boolean(node.isContentEditable);
+function isEditableNode(el) {
+  const n = el?.nodeType === 3 ? el.parentElement : el;
+  if (!n) return false;
+  const tag = String(n.tagName || '').toUpperCase();
+  return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || Boolean(n.isContentEditable) || n.getAttribute?.('contenteditable') === 'true';
+}
+
+export function isEditableTarget(evOrNode) {
+  const t = evOrNode && 'target' in evOrNode ? evOrNode.target : evOrNode;
+  return isEditableNode(t) || isEditableNode(typeof document !== 'undefined' ? document.activeElement : null);
 }
 
 export function isModalOpen() {

@@ -1,244 +1,137 @@
 /* ==========================================================================
-   FolioPrism（棱阅）—— 图片 / 视频 / 音频 / 不支持与错误卡片渲染器及视频续播
+   FolioPrism（棱阅）—— 图片 / 视频 / 音频 / 错误卡片渲染器与音视频续播
    ========================================================================== */
 
-import { $, escapeHtml, escapeAttr, baseName, extOf, toast } from '../core/dom.js';
+import {
+  $, escapeHtml, escapeAttr, baseName, extOf, readJsonStore, writeStore, copyText, toast,
+} from '../core/dom.js';
 import { state, LS, actions } from '../core/state.js';
 import { rawUrl } from '../core/api.js';
-import { bindZoom, clearToc } from './prose.js';
-
-/* ---------------------------------------------------- 视频续播 */
+import { createVideoFigure, configureLightboxImage, clearToc } from './prose.js';
 
 const videoSavedAt = new WeakMap();
-
-function readVideoMap() {
-  try {
-    const m = JSON.parse(localStorage.getItem(LS.video) || '{}');
-    return m && typeof m === 'object' ? m : {};
-  } catch (_) {
-    return {};
-  }
-}
+const isMediaEl = (el) => el?.tagName === 'VIDEO' || el?.tagName === 'AUDIO';
 
 function videoKey(el) {
   const raw = String(el.currentSrc || el.src || '');
-  // 端口每次启动可能不同，用 pathname+query（含 path=...）作为稳定键
-  try {
-    const u = new URL(raw);
-    return u.pathname + u.search;
-  } catch (_) {
-    return raw;
-  }
+  try { const u = new URL(raw); return u.pathname + u.search; } catch (_) { return raw; }
 }
 
 function saveVideoTime(video) {
-  const key = videoKey(video);
-  const t = video.currentTime;
+  const key = videoKey(video), t = video.currentTime;
   if (!key || !Number.isFinite(t) || t < 1) return;
-  const map = readVideoMap();
+  const map = readJsonStore(LS.video, {});
   map[key] = { t: Math.round(t), at: Date.now() };
   const keys = Object.keys(map);
   if (keys.length > 300) {
-    keys
-      .sort((a, b) => (map[a].at || 0) - (map[b].at || 0))
-      .slice(0, keys.length - 300)
-      .forEach((k) => { delete map[k]; });
+    keys.sort((a, b) => (map[a].at || 0) - (map[b].at || 0)).slice(0, keys.length - 300).forEach((k) => delete map[k]);
   }
-  try { localStorage.setItem(LS.video, JSON.stringify(map)); } catch (_) { /* ignore */ }
+  writeStore(LS.video, JSON.stringify(map));
 }
 
-const isMediaElement = (el) => !!el && (el.tagName === 'VIDEO' || el.tagName === 'AUDIO');
-
-/**
- * 音视频是 innerHTML 动态生成的，逐个挂事件很麻烦；这里用捕获阶段统一处理。
- * error 不冒泡但能被捕获，正好用来替代“黑屏没提示”。
- */
 export function initVideoProgress() {
   document.addEventListener('loadedmetadata', (e) => {
     const v = e.target;
-    if (!isMediaElement(v)) return;
-    if (v.dataset && v.dataset.userSeeked) return;
-    const rec = readVideoMap()[videoKey(v)];
-    if (
-      rec && typeof rec.t === 'number' && rec.t > 2 &&
-      Number.isFinite(v.duration) && rec.t < v.duration - 3
-    ) {
-      try { v.currentTime = rec.t; } catch (_) { /* ignore */ }
+    if (!isMediaEl(v) || v.dataset?.userSeeked) return;
+    const rec = readJsonStore(LS.video, {})[videoKey(v)];
+    if (rec && typeof rec.t === 'number' && rec.t > 2 && Number.isFinite(v.duration) && rec.t < v.duration - 3) {
+      try { v.currentTime = rec.t; } catch (_) {}
     }
   }, true);
 
   document.addEventListener('timeupdate', (e) => {
-    const v = e.target;
-    if (!isMediaElement(v)) return;
-    const now = Date.now();
-    if (now - (videoSavedAt.get(v) || 0) < 5000) return;
+    const v = e.target, now = Date.now();
+    if (!isMediaEl(v) || now - (videoSavedAt.get(v) || 0) < 5000) return;
     videoSavedAt.set(v, now);
     saveVideoTime(v);
   }, true);
 
-  const flush = (e) => {
-    const v = e.target;
-    if (!isMediaElement(v)) return;
-    saveVideoTime(v);
-  };
+  const flush = (e) => { if (isMediaEl(e.target)) saveVideoTime(e.target); };
   document.addEventListener('pause', flush, true);
   document.addEventListener('ended', flush, true);
 
   document.addEventListener('error', (e) => {
     const v = e.target;
-    if (!v) return;
-    if (v.tagName === 'VIDEO') {
-      const frame = v.closest('.video-frame');
-      if (!frame || frame.querySelector('.media-error')) return;
-      const box = document.createElement('div');
-      box.className = 'media-error';
-      box.textContent = '视频无法播放：文件可能损坏，或编码不受支持（可尝试转码为 H.264 MP4）。';
-      frame.appendChild(box);
-    } else if (v.tagName === 'AUDIO') {
-      const frame = v.closest('.audio-frame');
-      if (!frame || frame.querySelector('.media-error')) return;
-      const box = document.createElement('div');
-      box.className = 'media-error';
-      box.textContent = '音频无法播放：文件可能损坏，或编码不受当前浏览器支持。';
-      frame.appendChild(box);
-    }
+    if (!isMediaEl(v)) return;
+    const isVid = v.tagName === 'VIDEO';
+    const frame = v.closest(isVid ? '.video-frame' : '.audio-frame');
+    if (!frame || frame.querySelector('.media-error')) return;
+    const box = document.createElement('div');
+    box.className = 'media-error';
+    box.textContent = isVid
+      ? '视频无法播放：文件可能损坏，或编码不受支持（可尝试转码为 H.264 MP4）。'
+      : '音频无法播放：文件可能损坏，或编码不受当前浏览器支持。';
+    frame.appendChild(box);
   }, true);
 }
 
-/* ---------------------------------------------------- 图片 / 视频 / 音频 / 不支持 */
-
 export function renderImageFile(filePath, customUrl, displayMeta) {
-  const c = $('#content');
-  const url = customUrl || rawUrl(filePath);
-  c.innerHTML = '<div class="doc-meta">' + escapeHtml(displayMeta || filePath) + '</div>';
-  const fig = document.createElement('figure');
-  fig.className = 'md-figure';
-  const img = document.createElement('img');
-  img.src = url;
-  img.alt = baseName(filePath);
-  img.loading = 'eager';
-  img.referrerPolicy = 'no-referrer';
-  img.addEventListener('load', () => img.classList.add('loaded'), { once: true });
-  img.addEventListener('error', () => {
-    const box = document.createElement('div');
-    box.className = 'img-error';
-    box.textContent = '图片加载失败：' + filePath;
-    if (fig.parentNode) fig.replaceWith(box);
-  }, { once: true });
+  const c = $('#content'), url = customUrl || rawUrl(filePath), name = baseName(filePath);
+  c.innerHTML = `<div class="doc-meta">${escapeHtml(displayMeta || filePath)}</div>`;
+  const fig = document.createElement('figure'); fig.className = 'md-figure';
+  const img = document.createElement('img'); img.alt = name;
+  state.lightboxItems = [];
+  configureLightboxImage(img, url, name, {
+    eager: true,
+    onError: () => {
+      const box = document.createElement('div');
+      box.className = 'img-error';
+      box.textContent = '图片加载失败：' + filePath;
+      if (fig.parentNode) fig.replaceWith(box);
+    },
+  });
   fig.appendChild(img);
   c.appendChild(fig);
-  state.lightboxItems = [{ src: url, caption: baseName(filePath) }];
-  bindZoom(img, 0);
   clearToc();
 }
 
-function renderMediaMeta(c, displayMeta, filePath) {
+function mountMediaView(kind, filePath, displayMeta, fig) {
+  const c = $('#content');
   c.innerHTML =
-    '<div class="doc-meta">' +
-    '<span class="doc-meta-path">' + escapeHtml(displayMeta || filePath) + '</span>' +
-    '<button type="button" class="btn btn-mini media-note-btn" id="media-note-toggle">📝 伴读笔记</button>' +
-    '</div>';
-  const btn = c.querySelector('#media-note-toggle');
-  if (btn && typeof btn.addEventListener === 'function') {
-    btn.addEventListener('click', () => {
-      if (typeof actions.toggleCompanionNote === 'function') actions.toggleCompanionNote();
-    });
-  }
+    `<div class="doc-meta"><span class="doc-meta-path">${escapeHtml(displayMeta || filePath)}</span>` +
+    '<button type="button" class="btn btn-mini media-note-btn" id="media-note-toggle">📝 伴读笔记</button></div>';
+  c.querySelector('#media-note-toggle')?.addEventListener?.('click', () => actions.toggleCompanionNote?.());
+  c.appendChild(fig);
+  clearToc();
+  actions.onMediaOpened?.({ filePath, kind, isLocal: Boolean(state.isWebLocalFile) });
 }
 
 export function renderVideoFile(filePath, customUrl, displayMeta) {
-  const c = $('#content');
-  const url = customUrl || rawUrl(filePath);
-  renderMediaMeta(c, displayMeta, filePath);
-  const fig = document.createElement('figure');
-  fig.className = 'video-embed';
-  fig.innerHTML = '<div class="video-frame"><video controls preload="metadata" src="' +
-    escapeAttr(url) + '"></video></div>';
-  c.appendChild(fig);
-  clearToc();
-  if (typeof actions.onMediaOpened === 'function') {
-    actions.onMediaOpened({ filePath, kind: 'video', isLocal: Boolean(state.isWebLocalFile) });
-  }
+  mountMediaView('video', filePath, displayMeta, createVideoFigure(customUrl || rawUrl(filePath)));
 }
 
 export function renderAudioFile(filePath, customUrl, displayMeta) {
-  const c = $('#content');
-  const url = customUrl || rawUrl(filePath);
-  const name = baseName(filePath);
-  const ext = (extOf(filePath) || 'audio').toUpperCase();
-  renderMediaMeta(c, displayMeta, filePath);
+  const url = customUrl || rawUrl(filePath), name = baseName(filePath), ext = (extOf(filePath) || 'audio').toUpperCase();
   const fig = document.createElement('figure');
   fig.className = 'audio-embed';
   fig.innerHTML =
-    '<div class="audio-card">' +
-    '<div class="audio-head">' +
-    '<span class="audio-ico" aria-hidden="true">🎵</span>' +
-    '<div class="audio-meta">' +
-    '<div class="audio-title">' + escapeHtml(name) + '</div>' +
-    '<div class="audio-sub">' + escapeHtml(ext) + ' 音频文件</div>' +
-    '</div></div>' +
-    '<div class="audio-frame"><audio controls preload="metadata" src="' + escapeAttr(url) + '"></audio></div>' +
-    '</div>';
-  c.appendChild(fig);
-  clearToc();
-  if (typeof actions.onMediaOpened === 'function') {
-    actions.onMediaOpened({ filePath, kind: 'audio', isLocal: Boolean(state.isWebLocalFile) });
-  }
+    `<div class="audio-card"><div class="audio-head"><span class="audio-ico" aria-hidden="true">🎵</span>` +
+    `<div class="audio-meta"><div class="audio-title">${escapeHtml(name)}</div><div class="audio-sub">${escapeHtml(ext)} 音频文件</div></div></div>` +
+    `<div class="audio-frame"><audio controls preload="metadata" src="${escapeAttr(url)}"></audio></div></div>`;
+  mountMediaView('audio', filePath, displayMeta, fig);
 }
 
 export function renderUnsupported(filePath, title, desc, isLocalPreview) {
   const c = $('#content');
-  const actionsHtml = isLocalPreview
+  const btns = isLocalPreview
     ? '<button class="btn" id="btn-copy-path">复制文件名</button>'
-    : '<a class="btn btn-primary" href="' + escapeAttr(rawUrl(filePath)) + '" download>下载文件</a>' +
-      '<button class="btn" id="btn-copy-path">复制文件路径</button>';
-  c.innerHTML =
-    '<div class="card">' +
-    '<h3>' + escapeHtml(title) + '</h3>' +
-    '<p class="muted">' + escapeHtml(desc) + '</p>' +
-    '<p class="muted path-mono">' + escapeHtml(filePath) + '</p>' +
-    '<div class="actions">' + actionsHtml + '</div></div>';
+    : `<a class="btn btn-primary" href="${escapeAttr(rawUrl(filePath))}" download>下载文件</a><button class="btn" id="btn-copy-path">复制文件路径</button>`;
+  c.innerHTML = `<div class="card"><h3>${escapeHtml(title)}</h3><p class="muted">${escapeHtml(desc)}</p><p class="muted path-mono">${escapeHtml(filePath)}</p><div class="actions">${btns}</div></div>`;
   clearToc();
-  const cp = $('#btn-copy-path');
-  if (cp) {
-    cp.addEventListener('click', () => {
-      try {
-        navigator.clipboard.writeText(filePath);
-        toast('路径已复制');
-      } catch (_) { toast('复制失败', 'err'); }
-    });
-  }
+  $('#btn-copy-path')?.addEventListener('click', async () => { const ok = await copyText(filePath); toast(ok ? '路径已复制' : '复制失败', ok ? '' : 'err'); });
 }
 
 export function renderTooLarge(filePath, err, isLocalPreview) {
-  const msg = (err && err.data && err.data.error) || (err && err.message) || '文件超过 32 MB 内联预览上限';
-  renderUnsupported(
-    filePath,
-    '文件过大，暂不支持内联预览',
-    msg + '。为避免大文件阻塞页面渲染，超过 32 MB 的文本文件请下载或复制路径后用本地编辑器打开。',
-    isLocalPreview
-  );
+  const msg = err?.data?.error || err?.message || '文件超过 32 MB 内联预览上限';
+  renderUnsupported(filePath, '文件过大，暂不支持内联预览', msg + '。为避免大文件阻塞页面渲染，超过 32 MB 的文本文件请下载或复制路径后用本地编辑器打开。', isLocalPreview);
 }
 
 export function renderError(err, filePath, onRetry) {
-  const c = $('#content');
-  const lines = [];
-  lines.push('文件：' + filePath);
-  if (err && err.requestUrl) lines.push('请求：' + err.requestUrl);
-  if (err && err.message) lines.push('原因：' + err.message);
-  c.innerHTML =
-    '<div class="card err-card">' +
-    '<h3>载入失败</h3>' +
-    '<pre>' + escapeHtml(lines.join('\n')) + '</pre>' +
-    '<div class="actions"><button class="btn" id="btn-retry">重试</button></div>' +
-    '</div>';
+  const lines = ['文件：' + filePath];
+  if (err?.requestUrl) lines.push('请求：' + err.requestUrl);
+  if (err?.message) lines.push('原因：' + err.message);
+  $('#content').innerHTML = `<div class="card err-card"><h3>载入失败</h3><pre>${escapeHtml(lines.join('\n'))}</pre><div class="actions"><button class="btn" id="btn-retry">重试</button></div></div>`;
   clearToc();
-  const rb = $('#btn-retry');
-  if (rb) {
-    rb.addEventListener('click', () => {
-      if (onRetry) onRetry();
-      else if (typeof actions.openFile === 'function') actions.openFile(filePath);
-    });
-  }
-  toast('载入失败：' + (err && err.message ? err.message : '未知错误'), 'err');
+  $('#btn-retry')?.addEventListener('click', () => (onRetry ? onRetry() : actions.openFile?.(filePath)));
+  toast('载入失败：' + (err?.message || '未知错误'), 'err');
 }
