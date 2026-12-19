@@ -133,6 +133,39 @@ test('extOf, kindOf, isTextFile, and hljsLangFor handle dotfiles and extensionle
   assert.equal(formats.hljsLangFor('D:\\notes\\main.py'), 'py');
 });
 
+test('FolioFormats exposes color, darkColor, and icon metadata for every format group', () => {
+  assert.ok(formats.FORMAT_STYLES && typeof formats.FORMAT_STYLES === 'object');
+  assert.ok(formats.FORMAT_META && typeof formats.FORMAT_META === 'object');
+  assert.equal(typeof formats.formatStyleOf, 'function');
+
+  for (const [grp, meta] of Object.entries(formats.FORMAT_META)) {
+    assert.match(meta.color, /^#[0-9a-f]{6}$/i, grp + ' must define hex color');
+    assert.match(meta.darkColor, /^#[0-9a-f]{6}$/i, grp + ' must define hex darkColor');
+    assert.ok(meta.icon && typeof meta.icon === 'string', grp + ' must define icon');
+  }
+
+  const cases = [
+    ['D:\\Papers\\attention.pdf', 'pdf', '#dc2626', '#f87171', 'pdf'],
+    ['D:\\Notes\\README.md', 'markdown', '#2563eb', '#60a5fa', 'markdown'],
+    ['D:\\Books\\systems.epub', 'epub', '#16a34a', '#4ade80', 'epub'],
+    ['D:\\Media\\lecture.mp4', 'video', '#7c3aed', '#a78bfa', 'video'],
+    ['D:\\Code\\benchmark.py', 'code', '#ea580c', '#fb923c', 'code'],
+    ['D:\\Code\\Makefile', 'code', '#ea580c', '#fb923c', 'code'],
+    ['D:\\Audio\\podcast.mp3', 'audio', '#0891b2', '#22d3ee', 'audio'],
+    ['D:\\Docs\\report.docx', 'default', '#64748b', '#94a3b8', 'file'],
+    ['D:\\Docs\\notes.txt', 'default', '#64748b', '#94a3b8', 'file'],
+    ['D:\\Docs\\photo.png', 'default', '#64748b', '#94a3b8', 'file'],
+    ['D:\\Docs\\unknown.xyz', 'default', '#64748b', '#94a3b8', 'file'],
+  ];
+  for (const [fp, key, color, darkColor, icon] of cases) {
+    const st = formats.formatStyleOf(fp);
+    assert.equal(st.key, key, fp + ' key');
+    assert.equal(st.color, color, fp + ' color');
+    assert.equal(st.darkColor, darkColor, fp + ' darkColor');
+    assert.equal(st.icon, icon, fp + ' icon');
+  }
+});
+
 /* ------------------------------------------------------------------ */
 /* 2. dirOf 与 extractFileArg 路径边界                                   */
 /* ------------------------------------------------------------------ */

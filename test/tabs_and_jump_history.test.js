@@ -813,3 +813,55 @@ test('Jump history navigation: Alt+Left/Right, mouse buttons 3/4, and #btn-nav-b
   assert.equal(jh.state().forwardCount, 0);
   assert.equal(fwdBtn.disabled, true);
 });
+
+test('Multi-tabs format color coding: tabs render format icon and CSS vars matching FolioFormats', async () => {
+  const items = [
+    { path: 'D:\\Docs\\paper.pdf', title: 'paper.pdf', kind: 'pdf' },
+    { path: 'D:\\Docs\\notes.md', title: 'notes.md', kind: 'markdown' },
+    { path: 'D:\\Docs\\book.epub', title: 'book.epub', kind: 'epub' },
+    { path: 'D:\\Docs\\clip.mp4', title: 'clip.mp4', kind: 'video' },
+    { path: 'D:\\Docs\\bench.py', title: 'bench.py', kind: 'text' },
+    { path: 'D:\\Docs\\voice.mp3', title: 'voice.mp3', kind: 'audio' },
+    { path: 'D:\\Docs\\plain.txt', title: 'plain.txt', kind: 'text' },
+  ];
+  const h = createRebootTabsHarness({
+    initialStorage: {
+      'media-reader/tabs': JSON.stringify({ version: 1, activePath: 'D:\\Docs\\paper.pdf', items }),
+    },
+    files: {
+      'D:\\Docs\\paper.pdf': { text: '' },
+      'D:\\Docs\\notes.md': { text: '# Notes' },
+      'D:\\Docs\\plain.txt': { text: 'hello' },
+    },
+  });
+  await waitForCondition(() => h.ids['tabbar-list'].querySelectorAll('.tab-item').length === 7, 1500);
+
+  const tabEls = h.ids['tabbar-list'].querySelectorAll('.tab-item');
+  assert.equal(tabEls.length, 7);
+
+  const expected = [
+    ['pdf', '#dc2626', '#f87171', 'pdf', true],
+    ['markdown', '#2563eb', '#60a5fa', 'markdown', false],
+    ['epub', '#16a34a', '#4ade80', 'epub', false],
+    ['video', '#7c3aed', '#a78bfa', 'video', false],
+    ['code', '#ea580c', '#fb923c', 'code', false],
+    ['audio', '#0891b2', '#22d3ee', 'audio', false],
+    ['default', '#64748b', '#94a3b8', 'file', false],
+  ];
+  expected.forEach(([fmtKey, color, darkColor, icon, isActive], idx) => {
+    const node = tabEls[idx];
+    assert.equal(node.getAttribute('data-fmt'), fmtKey);
+    assert.equal(node.getAttribute('data-fmt-icon'), icon);
+    assert.equal(node.style._vars['--fmt-color'], color);
+    assert.equal(node.style._vars['--fmt-color-dark'], darkColor);
+    assert.equal(node.classList.contains('active'), isActive);
+    const ico = node.querySelector('.tab-ico.fmt-ico');
+    assert.ok(ico, 'tab must render .tab-ico.fmt-ico before label');
+    assert.ok(ico.querySelector('svg'), 'tab icon must render inline SVG');
+    assert.equal(node.childNodes[0], ico, 'format icon must appear on the left of tab');
+  });
+
+  const css = fs.readFileSync(STYLE_CSS_PATH, 'utf8');
+  assert.ok(css.includes('--fmt-accent: var(--fmt-color'), 'light theme must read --fmt-color');
+  assert.ok(css.includes('body[data-theme="dark"] :is(.tab-item, .ws-file, .fmt-ico)'), 'dark theme must brighten format color');
+});

@@ -87,6 +87,7 @@ test('Server /api/state: requires auth, persists whitelisted keys atomically, ig
     const post1 = await httpRequest(port, 'POST', '/api/state', authHeaders, {
       values: {
         'media-reader/theme': 'dark',
+        'media-reader/sidebarWidth': '312',
         'media-reader/workspaces': JSON.stringify({ version: 1, items: [{ id: 'w1', path: 'D:/Notes' }] }),
         'evil/key': 'should-be-dropped',
         '__proto__': 'polluted',
@@ -95,12 +96,13 @@ test('Server /api/state: requires auth, persists whitelisted keys atomically, ig
     assert.equal(post1.status, 200);
     assert.equal(post1.json.ok, true);
     assert.equal(post1.json.revision, 1);
-    assert.equal(post1.json.count, 2);
+    assert.equal(post1.json.count, 3);
 
     // 4) 再次读取确认落盘且过滤非法键
     const get1 = await httpRequest(port, 'GET', '/api/state', authHeaders);
     assert.equal(get1.status, 200);
     assert.equal(get1.json.values['media-reader/theme'], 'dark');
+    assert.equal(get1.json.values['media-reader/sidebarWidth'], '312');
     assert.equal(get1.json.values['evil/key'], undefined);
     assert.equal(fs.existsSync(path.join(tmpDir, 'state.json')), true);
 

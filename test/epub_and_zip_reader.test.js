@@ -10,7 +10,8 @@ const zlib = require('node:zlib');
 
 const ROOT = path.resolve(__dirname, '..');
 const { parseZipBuffer, normalizeZipEntryPath, resolveZipRelativePath } = require(path.join(ROOT, 'src', 'server', 'zip'));
-const { withServerHarness } = require('./helpers/install_harness');
+const { withServerHarness, waitForCondition } = require('./helpers/install_harness');
+const { createDomHarness } = require('./helpers/render_harness');
 
 /**
  * 极简纯 Node ZIP 打包器（用于构造真实 Store/Deflate EPUB 与恶意 Zip Slip / Zip Bomb 样本）
@@ -169,4 +170,46 @@ test('Batch 2: EPUB HTTP routes require auth, parse TOC/chapters, rewrite resour
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
+});
+
+test('EPUB frontend renderer binds lightbox zoom via bindZoom without rewriting /api/epub/ image URLs', async () => {
+  const epubPath = 'D:\\Books\\demo.epub';
+  const epubImgUrl = '/api/epub/resource?path=D%3A%5CBooks%5Cdemo.epub&entry=OEBPS%2Fimages%2Ffig.png';
+  const h = createDomHarness({
+    customFetch: async (u, _init, jsonRes) => {
+      if (u.pathname === '/api/epub/meta') {
+        return jsonRes(200, {
+          path: epubPath,
+          title: 'Demo EPUB',
+          author: 'Ada',
+          chapters: [{ index: 0, id: 'c1', href: 'OEBPS/text/ch1.xhtml', title: 'Chapter 1' }],
+        });
+      }
+      if (u.pathname === '/api/epub/chapter') {
+        return jsonRes(200, {
+          index: 0,
+          total: 1,
+          title: 'Chapter 1',
+          href: 'OEBPS/text/ch1.xhtml',
+          html: `<h1>Intro</h1><p><img src="${epubImgUrl}" alt="Figure 1"></p>`,
+        });
+      }
+      if (u.pathname === '/api/annotations') {
+        return jsonRes(200, { filePath: epubPath, items: [] });
+      }
+      return undefined;
+    },
+  });
+  await waitForCondition(() => h.sandbox.__reader && h.sandbox.__reader.ready);
+
+  const ok = await h.sandbox.__reader.openFile(epubPath);
+  assert.equal(ok, true);
+  const img = h.content.querySelector('#epub-body img');
+  assert.ok(img, 'EPUB chapter image must render');
+  assert.equal(img.getAttribute('src'), epubImgUrl, 'EPUB image src must not be rewritten');
+  assert.equal(h.content.querySelectorAll('.md-figure').length, 0, 'EPUB must not invoke rewriteImages .md-figure wrapping');
+
+  img.click();
+  assert.equal(h.lightbox.hidden, false, 'clicking EPUB image must open lightbox');
+  assert.equal(h.lightbox.querySelector('#lb-img').src, epubImgUrl);
 });

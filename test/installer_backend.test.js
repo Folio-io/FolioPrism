@@ -159,7 +159,7 @@ test('target=all: pdf2zh step-0 exit 1 skips dep-patch and still installs edge-t
       assert.equal(finished.meta.results.edgeTts.error, '');
       assert.equal(translator.status().engine.tts.available, true);
       assert.equal(translator.status().engine.available, false);
-      assert.ok(workerSpawns.length >= 1, 'warmTtsWorker must be invoked when tts is available');
+      assert.equal(workerSpawns.length, 0, 'native Node Edge TTS must not spawn Python tts_worker');
     }
   );
 });
@@ -199,7 +199,7 @@ test('target=all: pdf2zh child error event skips dep-patch, settles once, and st
       assert.ok(finished.meta.results.pdf2zh.error.includes('EACCES'));
       assert.equal(finished.meta.results.edgeTts.ok, true);
       assert.equal(translator.status().engine.tts.available, true);
-      assert.ok(workerSpawns.length >= 1);
+      assert.equal(workerSpawns.length, 0);
     }
   );
 });
@@ -248,7 +248,7 @@ test('target=all: pdf2zh ok + dep-patch fail still installs edge-tts and marks r
       assert.ok(finished.meta.results.pdf2zh.error.includes('修正依赖版本'));
       assert.equal(finished.meta.results.edgeTts.ok, true);
       assert.equal(translator.status().engine.tts.available, true);
-      assert.ok(workerSpawns.length >= 1);
+      assert.equal(workerSpawns.length, 0);
     }
   );
 });
@@ -284,7 +284,7 @@ test('target=edge-tts installs only edge-tts, never invokes pdf2zh or pip, and w
       assert.equal(finished.meta.results.edgeTts.requested, true);
       assert.equal(finished.meta.results.edgeTts.ok, true);
       assert.equal(translator.status().engine.tts.available, true);
-      assert.ok(workerSpawns.length >= 1);
+      assert.equal(workerSpawns.length, 0);
     }
   );
 });

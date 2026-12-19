@@ -1,37 +1,55 @@
 'use strict';
 
-/**
- * 语音朗读（Edge TTS）：常驻 Python Worker 守护、CLI 流式回退与音频缓存落盘
- */
+/** 语音朗读（原生 Edge TTS + 本地离线回退）：20MB RAM LRU、原子落盘与 60s 离线熔断 */
 
-const fs = require('node:fs');
-const path = require('node:path');
-const crypto = require('node:crypto');
+const fs = require('node:fs'), path = require('node:path'), crypto = require('node:crypto');
 const { createTtsWorkerPool, TTS_WORKER_SCRIPT } = require('./tts_worker');
 
 const TTS_VOICE_RE = /^[a-z]{2}-[A-Z]{2}-[A-Za-z]+Neural$/;
 const LATIN_LANGS = new Set(['en', 'fr', 'de', 'es', 'pt', 'it', 'nl', 'pl', 'tr', 'vi', 'id']);
+const RAM_CACHE_MAX_BYTES = 20 * 1024 * 1024;
+const OFFLINE_COOLDOWN_MS = 60_000;
+const NET_ERR_CODES = new Set(['ECONNREFUSED', 'ENOTFOUND', 'ENETUNREACH', 'EHOSTUNREACH', 'ETIMEDOUT', 'ECONNRESET', 'EAI_AGAIN', 'WS_TIMEOUT', 'WS_CLOSED', 'tts-missing']);
+const sha1Hex = (parts, len) => crypto.createHash('sha1').update(parts.join('|')).digest('hex').slice(0, len);
+const isEdgeNetErr = (err) => Boolean(err && err.code !== 'NoAudioReceived' && (
+  NET_ERR_CODES.has(String(err.code || '')) || /connect|timeout|network|unreachable|socket|refused|dns|enotfound|econn|ws http|exit|退出/i.test(String(err.message || ''))
+));
+
+function fixWavHeader(buf) {
+  if (buf.length >= 44 && buf.subarray(0, 4).toString('ascii') === 'RIFF' && buf.readUInt32LE(4) === 0xffffffff) {
+    buf.writeUInt32LE(buf.length - 8, 4); buf.writeUInt32LE(buf.length - 44, 40);
+  }
+  return buf;
+}
 
 function createTts({ configStore, runtime, localTts }) {
   const { TTS_CACHE_DIR, LANGS, baseLang, detectScriptLang, ensureDir } = configStore;
-  const { findEdgeTts, findEdgeTtsPython, findLocalTtsModelDir } = runtime;
-  const {
-    ensureTtsWorker,
-    warmTtsWorker,
-    resetTtsWorker,
-    resetWorkerFailures,
-    dispatchWorkerJob,
-    spawnCliStreamJob,
-  } = createTtsWorkerPool({ runtime });
+  const { findEdgeTts, findLocalTtsModelDir } = runtime;
+  const pool = createTtsWorkerPool({ runtime });
+  const ttsPending = new Map(), ramCache = new Map();
+  let ramBytes = 0, cacheDirReady = false, tmpSeq = 0, edgeOfflineUntil = 0;
 
-  const ttsPending = new Map();
-  let ttsCacheDirEnsured = false;
-  let ttsTmpSeq = 0;
+  const ramGet = (k) => { const h = ramCache.get(k); if (!h) return null; ramCache.delete(k); ramCache.set(k, h); return h; };
+  function ramSet(k, entry) {
+    if (!entry?.buffer || entry.buffer.length <= 100 || entry.buffer.length > RAM_CACHE_MAX_BYTES) return;
+    const prev = ramCache.get(k);
+    if (prev) { ramBytes -= prev.buffer.length; ramCache.delete(k); }
+    while (ramBytes + entry.buffer.length > RAM_CACHE_MAX_BYTES && ramCache.size) {
+      const [ok, ov] = ramCache.entries().next().value;
+      ramCache.delete(ok); ramBytes -= ov.buffer.length;
+    }
+    ramCache.set(k, entry); ramBytes += entry.buffer.length;
+  }
 
-  function ensureTtsCacheDir() {
-    if (ttsCacheDirEnsured) return;
-    ensureDir(TTS_CACHE_DIR);
-    ttsCacheDirEnsured = true;
+  async function writeCacheAtomic(outPath, buf) {
+    if (!cacheDirReady) { ensureDir(TTS_CACHE_DIR); cacheDirReady = true; }
+    const tmp = `${outPath}.${process.pid}.${++tmpSeq}.tmp`;
+    try {
+      await fs.promises.writeFile(tmp, buf);
+      try { await fs.promises.rename(tmp, outPath); }
+      catch (_) { await fs.promises.copyFile(tmp, outPath); await fs.promises.unlink(tmp).catch(() => {}); }
+      return outPath;
+    } catch (e) { await fs.promises.unlink(tmp).catch(() => {}); throw e; }
   }
 
   function pickVoice(text, voice, langHint) {
@@ -39,450 +57,160 @@ function createTts({ configStore, runtime, localTts }) {
     if (voice && TTS_VOICE_RE.test(voice)) return voice;
     let lang = detectScriptLang(text);
     if (lang === 'zh' && /^zh-TW/i.test(langHint || '')) lang = 'zh-TW';
-    if (!lang) {
-      const b = baseLang(langHint);
-      lang = LATIN_LANGS.has(b) ? b : 'en';
-    }
+    if (!lang) { const b = baseLang(langHint); lang = LATIN_LANGS.has(b) ? b : 'en'; }
     if (lang === 'en') return cfg.tts.voiceEn || LANGS.en.voice;
     if (lang === 'zh') return cfg.tts.voiceZh || LANGS['zh-CN'].voice;
-    const info = LANGS[lang] || LANGS[baseLang(lang)];
-    return (info && info.voice) || cfg.tts.voiceEn || LANGS.en.voice;
+    return (LANGS[lang] || LANGS[baseLang(lang)])?.voice || cfg.tts.voiceEn || LANGS.en.voice;
   }
 
-  function buildLocalCacheTarget(q, rate) {
-    const modelDir = (typeof findLocalTtsModelDir === 'function' ? findLocalTtsModelDir() : '') || 'default';
-    const localKey =
-      'local-' +
-      crypto
-        .createHash('sha1')
-        .update(['local', path.basename(modelDir), rate, q].join('|'))
-        .digest('hex')
-        .slice(0, 20);
-    return {
-      key: localKey,
-      out: path.join(TTS_CACHE_DIR, localKey + '.wav'),
-      voice: 'local-matcha-zh-en',
-      contentType: 'audio/wav',
-    };
-  }
-
-  function parseTtsParams(text, opts) {
-    const cfg = configStore.getConfig();
-    const q = String(text || '').replace(/\s+/g, ' ').trim();
+  function parseTtsParams(text, opts = {}) {
+    const cfg = configStore.getConfig(), q = String(text || '').replace(/\s+/g, ' ').trim();
     if (!q) throw Object.assign(new Error('没有要朗读的文字'), { code: 'bad-request' });
-    if (q.length > 1200) {
-      throw Object.assign(new Error('一次最多朗读 1200 个字符'), { code: 'bad-request' });
-    }
-    const o = opts || {};
-    const rawMode = o.engine || (cfg.tts && cfg.tts.engine) || 'auto';
-    const mode = rawMode === 'edge' || rawMode === 'local' ? rawMode : 'auto';
-    const voice = pickVoice(q, o.voice, o.lang);
-    let rate = parseInt(o.rate != null ? o.rate : cfg.tts.rate, 10);
-    if (!Number.isFinite(rate)) rate = 0;
-    rate = Math.max(-50, Math.min(100, rate));
-    const rateStr = (rate >= 0 ? '+' : '') + rate + '%';
-    const edgeKey = crypto
-      .createHash('sha1')
-      .update([voice, rate, q].join('|'))
-      .digest('hex')
-      .slice(0, 24);
-    const edgeOut = path.join(TTS_CACHE_DIR, edgeKey + '.mp3');
-    const localTarget = buildLocalCacheTarget(q, rate);
-
-    const hasEdge = Boolean(findEdgeTts() || findEdgeTtsPython());
-    const hasLocal = Boolean(localTts && typeof localTts.isAvailable === 'function' && localTts.isAvailable());
-    const useLocalPrimary = mode === 'local' || (mode === 'auto' && !hasEdge && hasLocal);
-
-    if (useLocalPrimary) {
-      return {
-        q,
-        mode,
-        engine: 'local',
-        contentType: localTarget.contentType,
-        voice: localTarget.voice,
-        rate,
-        rateStr,
-        key: localTarget.key,
-        out: localTarget.out,
-        localTarget,
-        hasEdge,
-        hasLocal,
-        allowLocalFallback: false,
-      };
-    }
+    if (q.length > 1200) throw Object.assign(new Error('一次最多朗读 1200 个字符'), { code: 'bad-request' });
+    const raw = opts.engine || cfg.tts?.engine || 'auto', mode = raw === 'edge' || raw === 'local' ? raw : 'auto';
+    const voice = pickVoice(q, opts.voice, opts.lang);
+    const pr = parseInt(opts.rate != null ? opts.rate : cfg.tts.rate, 10);
+    const rate = Number.isFinite(pr) ? Math.max(-50, Math.min(100, pr)) : 0;
+    const edgeKey = sha1Hex([voice, rate, q], 24);
+    const modelDir = (typeof findLocalTtsModelDir === 'function' && findLocalTtsModelDir()) || 'default';
+    const localKey = 'local-' + sha1Hex(['local', path.basename(modelDir), rate, q], 20);
+    const localTarget = { key: localKey, out: path.join(TTS_CACHE_DIR, localKey + '.wav'), voice: 'local-matcha-zh-en', contentType: 'audio/wav' };
+    const nativeOk = process.env.FOLIOPRISM_DISABLE_NATIVE_EDGE !== '1' && process.env.FOLIOPRISM_DISABLE_NATIVE_TTS !== '1';
+    const hasEdge = nativeOk || Boolean(findEdgeTts());
+    const hasLocal = Boolean(localTts?.isAvailable?.());
+    const useLocal = mode === 'local' || (mode === 'auto' && hasLocal && (!hasEdge || edgeOfflineUntil > Date.now()));
     return {
-      q,
-      mode,
-      engine: 'edge',
-      contentType: 'audio/mpeg',
-      voice,
-      rate,
-      rateStr,
-      key: edgeKey,
-      out: edgeOut,
-      localTarget,
-      hasEdge,
-      hasLocal,
-      allowLocalFallback: mode === 'auto' && hasLocal,
+      q, mode, rate, rateStr: `${rate >= 0 ? '+' : ''}${rate}%`, localTarget, hasEdge, hasLocal,
+      engine: useLocal ? 'local' : 'edge', contentType: useLocal ? localTarget.contentType : 'audio/mpeg',
+      voice: useLocal ? localTarget.voice : voice, key: useLocal ? localTarget.key : edgeKey,
+      out: useLocal ? localTarget.out : path.join(TTS_CACHE_DIR, edgeKey + '.mp3'),
+      allowLocalFallback: !useLocal && mode === 'auto' && hasLocal,
     };
   }
 
   function createTtsStreamJob(params) {
     const { key, q, voice, rate, rateStr, out, engine, contentType, localTarget, allowLocalFallback } = params;
-    ensureTtsCacheDir();
-    const mkTmpPath = (k, ext) => path.join(TTS_CACHE_DIR, k + '.' + process.pid + '.' + (++ttsTmpSeq) + '.tmp' + ext);
-    let activeOut = out;
-    let tmpPath = mkTmpPath(key, engine === 'local' ? '.wav' : '.mp3');
-
-    let resolveFile;
-    let rejectFile;
-    const filePromise = new Promise((resolve, reject) => {
-      resolveFile = resolve;
-      rejectFile = reject;
-    });
-    // 防止流式调用方不直接 await filePromise 时触发 unhandledRejection
+    let activeKey = key, activeOut = out, localTried = false, resolveFile, rejectFile;
+    const filePromise = new Promise((res, rej) => { resolveFile = res; rejectFile = rej; });
     filePromise.catch(() => {});
-
-    let ws = null;
-    let cacheWriteFailed = false;
-    let wsError = null;
-    let localFallbackTried = false;
-
-    const openTmpStream = () => {
-      if (ws || cacheWriteFailed) return;
-      try {
-        ws = fs.createWriteStream(tmpPath);
-        ws.on('error', (e) => {
-          cacheWriteFailed = true;
-          wsError = e;
-        });
-      } catch (e) {
-        cacheWriteFailed = true;
-        wsError = e;
-      }
-    };
-
-    const cleanupTmp = async () => {
-      if (ws) {
-        const stream = ws;
-        ws = null;
-        await new Promise((resolve) => {
-          let done = false;
-          const finish = () => {
-            if (done) return;
-            done = true;
-            clearTimeout(t);
-            resolve();
-          };
-          const t = setTimeout(finish, 500);
-          if (t.unref) t.unref();
-          stream.once('close', finish);
-          stream.once('error', finish);
-          try { stream.destroy(); } catch (_) { finish(); }
-        });
-      }
-      try { await fs.promises.unlink(tmpPath); } catch (_) {}
-    };
-
-    const commitTmp = async () => {
-      if (cacheWriteFailed || !ws) {
-        await cleanupTmp();
-        if (wsError) throw wsError;
-        throw new Error('缓存写入失败');
-      }
-      await new Promise((resolve, reject) => {
-        ws.once('error', reject);
-        ws.end(resolve);
-      });
-      ws = null;
-      try {
-        await fs.promises.rename(tmpPath, activeOut);
-      } catch (_) {
-        // 某些 Windows 环境下 rename 可能报 EXDEV/EPERM，退回 copyFile
-        await fs.promises.copyFile(tmpPath, activeOut);
-        try { await fs.promises.unlink(tmpPath); } catch (_) {}
-      }
-      return activeOut;
-    };
-
-    const job = {
-      key,
-      engine: engine || 'edge',
-      contentType: contentType || 'audio/mpeg',
-      voice,
-      rate,
-      chunks: [],
-      totalBytes: 0,
-      done: false,
-      error: null,
-      cancelled: false,
-      subscribers: new Set(),
-      waiters: 0,
-      cancelUpstream: null,
-      filePromise,
-    };
+    const job = { key, engine, contentType, voice, rate, chunks: [], totalBytes: 0, done: false, error: null, cancelled: false, subscribers: new Set(), cancelUpstream: null, filePromise };
+    const isActive = () => !job.cancelled && !job.done && !job.error;
+    const metaOf = () => ({ engine: job.engine, contentType: job.contentType, voice: job.voice });
+    const entryOf = (buffer) => ({ buffer, file: activeOut, voice: job.voice, rate, key: activeKey, engine: job.engine, contentType: job.contentType });
+    const notify = (fn) => { for (const s of [...job.subscribers]) { try { fn(s); } catch (_) {} } };
 
     const failJob = (err) => {
-      if (job.cancelled || job.done || job.error) return;
-      job.error = err;
-      ttsPending.delete(key);
-      cleanupTmp();
-      for (const sub of Array.from(job.subscribers)) {
-        try { sub.onError(err); } catch (_) {}
-      }
-      job.subscribers.clear();
-      rejectFile(err);
+      if (!isActive()) return;
+      job.error = err; ttsPending.delete(key);
+      notify((s) => s.onError(err)); job.subscribers.clear(); rejectFile(err);
     };
-
     const emitChunk = (buf) => {
-      if (job.cancelled || job.done || job.error || !buf || !buf.length) return;
-      job.chunks.push(buf);
-      job.totalBytes += buf.length;
-      openTmpStream();
-      if (ws && !cacheWriteFailed) {
-        try { ws.write(buf); } catch (_) { cacheWriteFailed = true; }
-      }
-      const meta = { engine: job.engine, contentType: job.contentType, voice: job.voice };
-      for (const sub of Array.from(job.subscribers)) {
-        try { sub.onChunk(buf, meta); } catch (_) {}
-      }
+      if (!isActive() || !buf?.length) return;
+      if (job.engine === 'edge' && job.totalBytes === 0) edgeOfflineUntil = 0;
+      job.chunks.push(buf); job.totalBytes += buf.length;
+      const m = metaOf(); notify((s) => s.onChunk(buf, m));
     };
-
+    const completeCached = (buf) => {
+      job.chunks.push(buf); job.totalBytes += buf.length; job.done = true; ttsPending.delete(key);
+      const m = metaOf(); notify((s) => { s.onChunk(buf, m); s.onEnd(); }); job.subscribers.clear(); resolveFile(activeOut);
+    };
     const finishJob = () => {
-      if (job.cancelled || job.done || job.error) return;
-      if (job.totalBytes <= 0) {
-        handleUpstreamError(new Error('没有生成音频'));
-        return;
-      }
+      if (!isActive()) return;
+      if (job.totalBytes <= 0) return onEdgeError(new Error('没有生成音频'));
       job.done = true;
-      for (const sub of Array.from(job.subscribers)) {
-        try { sub.onEnd(); } catch (_) {}
-      }
-      job.subscribers.clear();
-      if (job.totalBytes > 100) {
-        commitTmp()
-          .then((savedPath) => {
-            ttsPending.delete(key);
-            resolveFile(savedPath);
-          })
-          .catch((e) => {
-            ttsPending.delete(key);
-            cleanupTmp();
-            rejectFile(e);
-          });
-      } else {
-        ttsPending.delete(key);
-        cleanupTmp();
-        rejectFile(new Error('音频过短'));
-      }
+      const fullBuf = job.chunks.length === 1 ? job.chunks[0] : Buffer.concat(job.chunks, job.totalBytes);
+      if (job.contentType === 'audio/wav') fixWavHeader(fullBuf);
+      if (fullBuf.length > 100) ramSet(activeKey, entryOf(fullBuf));
+      ttsPending.delete(key); notify((s) => s.onEnd()); job.subscribers.clear();
+      if (fullBuf.length > 100) writeCacheAtomic(activeOut, fullBuf).then(resolveFile, rejectFile);
+      else rejectFile(new Error('音频过短'));
     };
 
+    const localCb = { onChunk: emitChunk, onEnd: finishJob, onError: failJob };
+    const startLocal = () => { job.cancelUpstream = localTts.dispatchJob({ text: q, rate }, localCb); };
     const startLocalFallback = () => {
-      localFallbackTried = true;
-      job.engine = 'local';
-      job.contentType = localTarget.contentType;
-      job.voice = localTarget.voice;
-      activeOut = localTarget.out;
-      tmpPath = mkTmpPath(localTarget.key, '.wav');
-      fs.promises
-        .readFile(localTarget.out)
-        .then((buf) => {
-          if (job.cancelled || job.done || job.error) return;
-          if (buf && buf.length > 100) {
-            emitChunk(buf);
-            job.done = true;
-            for (const sub of Array.from(job.subscribers)) {
-              try { sub.onEnd(); } catch (_) {}
-            }
-            job.subscribers.clear();
-            ttsPending.delete(key);
-            cleanupTmp();
-            resolveFile(localTarget.out);
-            return;
-          }
-          job.cancelUpstream = localTts.dispatchJob({ text: q, rate }, localCallbacks);
-        })
-        .catch(() => {
-          if (job.cancelled || job.done || job.error) return;
-          job.cancelUpstream = localTts.dispatchJob({ text: q, rate }, localCallbacks);
-        });
+      localTried = true;
+      Object.assign(job, { engine: 'local', contentType: localTarget.contentType, voice: localTarget.voice });
+      activeKey = localTarget.key; activeOut = localTarget.out;
+      const ramHit = ramGet(localTarget.key);
+      if (ramHit) return completeCached(ramHit.buffer);
+      fs.promises.readFile(localTarget.out).then((buf) => {
+        if (!isActive()) return;
+        if (buf?.length > 100) { ramSet(localTarget.key, entryOf(buf)); return completeCached(buf); }
+        startLocal();
+      }).catch(() => { if (isActive()) startLocal(); });
     };
-
-    const handleUpstreamError = (err) => {
-      if (job.cancelled || job.done || job.error) return;
-      if (
-        allowLocalFallback &&
-        !localFallbackTried &&
-        job.totalBytes === 0 &&
-        localTts &&
-        localTts.isAvailable()
-      ) {
-        startLocalFallback();
-        return;
+    const onEdgeError = (err) => {
+      if (!isActive()) return;
+      if (allowLocalFallback && !localTried && job.totalBytes === 0 && localTts?.isAvailable?.()) {
+        if (isEdgeNetErr(err)) edgeOfflineUntil = Date.now() + OFFLINE_COOLDOWN_MS;
+        return startLocalFallback();
       }
       failJob(err);
     };
+    const edgeCb = { onChunk: emitChunk, onEnd: finishJob, onError: onEdgeError };
 
-    const callbacks = {
-      onChunk: emitChunk,
-      onEnd: finishJob,
-      onError: handleUpstreamError,
-    };
-
-    const localCallbacks = {
-      onChunk: emitChunk,
-      onEnd: finishJob,
-      onError: failJob,
-    };
-
-    job.subscribe = (handlers) => {
-      const h = handlers || {};
-      const sub = {
-        onChunk: typeof h.onChunk === 'function' ? h.onChunk : () => {},
-        onEnd: typeof h.onEnd === 'function' ? h.onEnd : () => {},
-        onError: typeof h.onError === 'function' ? h.onError : () => {},
-      };
-      const meta = { engine: job.engine, contentType: job.contentType, voice: job.voice };
-      for (const c of job.chunks) sub.onChunk(c, meta);
-      if (job.done) {
-        sub.onEnd();
-        return () => {};
-      }
-      if (job.error) {
-        sub.onError(job.error);
-        return () => {};
-      }
+    job.subscribe = (h = {}) => {
+      const sub = { onChunk: h.onChunk || (() => {}), onEnd: h.onEnd || (() => {}), onError: h.onError || (() => {}) };
+      const m = metaOf();
+      for (const c of job.chunks) sub.onChunk(c, m);
+      if (job.done) { sub.onEnd(); return () => {}; }
+      if (job.error) { sub.onError(job.error); return () => {}; }
       job.subscribers.add(sub);
       return () => {
         job.subscribers.delete(sub);
-        if (
-          job.subscribers.size === 0 &&
-          job.waiters === 0 &&
-          !job.done &&
-          !job.error &&
-          !job.cancelled
-        ) {
-          job.cancelled = true;
-          ttsPending.delete(key);
-          if (job.cancelUpstream) {
-            try { job.cancelUpstream(); } catch (_) {}
-          }
-          cleanupTmp();
+        if (job.subscribers.size === 0 && isActive()) {
+          job.cancelled = true; ttsPending.delete(key);
+          try { job.cancelUpstream?.(); } catch (_) {}
           rejectFile(Object.assign(new Error('已取消'), { code: 'cancelled' }));
         }
       };
     };
 
     if (job.engine === 'local') {
-      if (!localTts || !localTts.isAvailable()) {
-        failJob(Object.assign(new Error('离线语音引擎尚未安装'), { code: 'tts-missing' }));
-      } else {
-        job.cancelUpstream = localTts.dispatchJob({ text: q, rate }, localCallbacks);
-      }
+      if (!localTts?.isAvailable?.()) failJob(Object.assign(new Error('离线语音引擎尚未安装'), { code: 'tts-missing' }));
+      else startLocal();
       return job;
     }
-
-    // 启动上游合成：优先复用常驻 Python worker，不可用时自动退回 CLI 流式输出；auto 模式下失败则透明切到本地离线引擎
-    ensureTtsWorker()
-      .then((worker) => {
-        if (job.cancelled || job.done || job.error) return;
-        if (worker) {
-          try {
-            job.cancelUpstream = dispatchWorkerJob(worker, { text: q, voice, rateStr }, callbacks);
-            return;
-          } catch (_) {
-            /* worker stdin 不可写时落到 CLI 兜底 */
-          }
-        }
-        const exe = findEdgeTts();
-        if (!exe) {
-          handleUpstreamError(Object.assign(new Error('语音引擎尚未安装'), { code: 'tts-missing' }));
-          return;
-        }
-        job.cancelUpstream = spawnCliStreamJob(exe, { text: q, voice, rate }, callbacks);
-      })
-      .catch((e) => handleUpstreamError(e));
-
+    pool.ensureTtsWorker().then((worker) => {
+      if (!isActive()) return;
+      if (worker) { job.cancelUpstream = pool.dispatchWorkerJob(worker, { text: q, voice, rateStr }, edgeCb); return; }
+      const exe = findEdgeTts();
+      if (!exe) return onEdgeError(Object.assign(new Error('语音引擎尚未安装'), { code: 'tts-missing' }));
+      job.cancelUpstream = pool.spawnCliStreamJob(exe, { text: q, voice, rate }, edgeCb);
+    }).catch(onEdgeError);
     return job;
   }
 
-  async function acquireTtsJob(text, opts) {
-    const params = parseTtsParams(text, opts);
-    const { key, out, voice, rate, engine, contentType, mode, hasEdge, hasLocal } = params;
+  async function streamSpeech(text, opts) {
+    const params = parseTtsParams(text, opts), { key, out, voice, rate, engine, contentType, mode, hasEdge, hasLocal } = params;
+    const ramHit = ramGet(key);
+    if (ramHit) return { hit: true, ...ramHit };
     try {
-      const st = await fs.promises.stat(out);
-      if (st.isFile() && st.size > 100) {
-        return { hit: true, file: out, voice, rate, key, engine, contentType };
+      const buf = await fs.promises.readFile(out);
+      if (buf.length > 100) {
+        const entry = { buffer: buf, file: out, voice, rate, key, engine, contentType };
+        if (buf.length <= RAM_CACHE_MAX_BYTES) ramSet(key, entry);
+        return { hit: true, ...entry };
       }
-    } catch (_) {
-      /* 还没缓存 */
-    }
-
+    } catch (_) {}
     let job = ttsPending.get(key);
     if (!job) {
-      if (engine === 'local' && !hasLocal) {
-        throw Object.assign(
-          new Error('离线语音引擎尚未安装，请在「翻译设置」里点击安装离线语音引擎'),
-          { code: 'tts-missing' }
-        );
-      }
-      if (engine === 'edge' && !hasEdge && !(mode === 'auto' && hasLocal)) {
-        throw Object.assign(new Error('语音引擎尚未安装'), { code: 'tts-missing' });
-      }
-      job = createTtsStreamJob(params);
-      ttsPending.set(key, job);
+      if (engine === 'local' && !hasLocal) throw Object.assign(new Error('离线语音引擎尚未安装，请在「翻译设置」里点击安装离线语音引擎'), { code: 'tts-missing' });
+      if (engine === 'edge' && !hasEdge && !(mode === 'auto' && hasLocal)) throw Object.assign(new Error('语音引擎尚未安装'), { code: 'tts-missing' });
+      job = createTtsStreamJob(params); ttsPending.set(key, job);
     }
-    return { hit: false, job, rate, key };
+    return { hit: false, voice: job.voice, rate, key, engine: job.engine, contentType: job.contentType, getMeta: () => ({ engine: job.engine, contentType: job.contentType, voice: job.voice }), subscribe: (h) => job.subscribe(h), filePromise: job.filePromise };
   }
 
-  /**
-   * 流式语音合成：缓存命中时直接返回文件路径；未命中时返回可订阅的实时流，并在后台落盘缓存。
-   */
-  async function streamSpeech(text, opts) {
-    const res = await acquireTtsJob(text, opts);
-    if (res.hit) return res;
-    const { job, rate, key } = res;
-    return {
-      hit: false,
-      voice: job.voice,
-      rate,
-      key,
-      engine: job.engine,
-      contentType: job.contentType,
-      getMeta: () => ({ engine: job.engine, contentType: job.contentType, voice: job.voice }),
-      subscribe: (handlers) => job.subscribe(handlers),
-      filePromise: job.filePromise,
-    };
-  }
-
-  /**
-   * 合成一段语音，返回本地 mp3 或 wav 路径。相同文字/音色/语速直接命中缓存。
-   * @param {string} text
-   * @param {{voice?:string, rate?:number|string, engine?:string}} [opts]
-   */
-  async function synthesizeSpeech(text, opts) {
-    const res = await acquireTtsJob(text, opts);
-    if (res.hit) return res.file;
-    const { job } = res;
-    job.waiters++;
-    try {
-      return await job.filePromise;
-    } finally {
-      job.waiters--;
-    }
-  }
+  async function synthesizeSpeech(text, opts) { const r = await streamSpeech(text, opts); return r.hit ? r.file : r.filePromise; }
 
   return {
-    warmTtsWorker,
-    resetTtsWorker,
-    resetWorkerFailures,
-    pickVoice,
-    streamSpeech,
-    synthesizeSpeech,
+    warmTtsWorker: pool.warmTtsWorker, resetTtsWorker: pool.resetTtsWorker,
+    resetWorkerFailures: () => { edgeOfflineUntil = 0; pool.resetWorkerFailures(); },
+    isNativeAvailable: () => process.env.FOLIOPRISM_DISABLE_NATIVE_EDGE !== '1' && process.env.FOLIOPRISM_DISABLE_NATIVE_TTS !== '1',
+    pickVoice, streamSpeech, synthesizeSpeech,
   };
 }
 
-module.exports = {
-  createTts,
-  TTS_WORKER_SCRIPT,
-};
+module.exports = { createTts, TTS_WORKER_SCRIPT };

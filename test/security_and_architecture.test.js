@@ -28,6 +28,15 @@ test('P0-1: Electron main BrowserWindow enables sandbox: true and preload uses n
 
   const reqMatches = Array.from(preloadSrc.matchAll(/require\(\s*['"]([^'"]+)['"]\s*\)/g), (m) => m[1]);
   assert.deepStrictEqual(reqMatches, ['electron'], 'preload must only require("electron") with no Node modules');
+
+  assert.match(mainSrc, /titleBarStyle\s*[:=]\s*['"]hidden['"]/, 'main must enable hidden titlebar on win/linux');
+  assert.match(mainSrc, /titleBarStyle\s*[:=]\s*['"]hiddenInset['"]/, 'main must enable hiddenInset titlebar on macOS');
+  assert.match(mainSrc, /titleBarOverlay/, 'main must configure titleBarOverlay');
+  assert.match(mainSrc, /autoHideMenuBar\s*[:=]\s*true/, 'main must hide native menu bar on win/linux');
+  assert.match(mainSrc, /reader:popup-app-menu/, 'main must register reader:popup-app-menu IPC');
+  assert.match(mainSrc, /reader:set-titlebar-theme/, 'main must register reader:set-titlebar-theme IPC');
+  assert.match(preloadSrc, /popupAppMenu:/, 'preload must expose popupAppMenu');
+  assert.match(preloadSrc, /setTitleBarTheme:/, 'preload must expose setTitleBarTheme');
 });
 
 test('P0-3: translator apiKey encrypts via safeStorage adapter, auto-migrates legacy plaintext, and handles Web fallback safely', () => {
@@ -472,7 +481,6 @@ test('P1-2: translator modules are acyclic, strictly layered, <= 800 lines, relo
     'local_tts_worker.py',
     'pdf2zh_wrapper.py',
     'pdf_pages_extract.py',
-    'tts_worker.py',
   ]);
   for (const pyf of pyFiles) {
     const content = fs.readFileSync(path.join(pyDir, pyf), 'utf8');
@@ -529,6 +537,7 @@ test('P1-3: server modules are acyclic, strictly layered, zero third-party deps,
   assert.deepStrictEqual(diskJs, [
     'auth.js',
     'backup.js',
+    'db.js',
     'files.js',
     'fingerprint.js',
     'http_utils.js',
@@ -546,7 +555,7 @@ test('P1-3: server modules are acyclic, strictly layered, zero third-party deps,
     'zip.js',
   ].sort());
 
-  const BASE_LAYER = new Set(['http_utils.js', 'auth.js', 'backup.js', 'files.js', 'fingerprint.js', 'zip.js', 'rag_bm25.js']);
+  const BASE_LAYER = new Set(['http_utils.js', 'auth.js', 'backup.js', 'db.js', 'files.js', 'fingerprint.js', 'zip.js', 'rag_bm25.js']);
   const ROUTE_LAYER = new Set(['routes/static.js', 'routes/files.js', 'routes/translate.js', 'routes/companion.js', 'routes/annotations.js', 'routes/vocab.js', 'routes/state.js', 'routes/epub.js', 'routes/search.js']);
   const edges = new Map();
 

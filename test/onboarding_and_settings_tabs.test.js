@@ -154,6 +154,7 @@ function createIndexHtmlDomHarness(opts) {
     : fs.readFileSync(path.join(ONBOARDING_DIR, 'welcome-guide.md'), 'utf8');
   const guideStatus = o.guideStatus != null ? o.guideStatus : 200;
 
+  const cssProps = new Map();
   const sandbox = {
     console,
     setTimeout: (fn, ms, ...args) => setTimeout(fn, ms === 1500 ? 15 : ms, ...args),
@@ -186,7 +187,7 @@ function createIndexHtmlDomHarness(opts) {
     document: {
       readyState: 'complete',
       body,
-      documentElement: { scrollHeight: 1600, clientHeight: 800, style: { setProperty() {} } },
+      documentElement: { scrollHeight: 1600, clientHeight: 800, style: { setProperty(k, v) { cssProps.set(k, v); }, getPropertyValue(k) { return cssProps.get(k) || ''; } } },
       querySelector: (s) => queryInDoc(s),
       querySelectorAll: (s) => rootDoc.querySelectorAll(s),
       getElementById: (id) => rootDoc.querySelector('#' + id),
@@ -266,12 +267,16 @@ function createIndexHtmlDomHarness(opts) {
     matchMedia: () => ({ matches: false, addEventListener() {} }),
   };
 
+  const popupCalls = [];
+  const titlebarThemes = [];
   if (o.withReaderNative) {
     sandbox.readerNative = {
       isElectron: true,
       initialFile: async () => o.launchFile || '',
       onOpenFile: () => {},
       onViewAction: (fn) => { viewActionHandler = fn; },
+      popupAppMenu: () => { popupCalls.push(1); return Promise.resolve(true); },
+      setTitleBarTheme: (t) => { titlebarThemes.push(t); return Promise.resolve(true); },
     };
   }
 
@@ -293,6 +298,9 @@ function createIndexHtmlDomHarness(opts) {
     qAll: (sel) => sandbox.document.querySelectorAll(sel),
     postCalls,
     getCalls,
+    cssProps,
+    popupCalls,
+    titlebarThemes,
     getToasts: () => sandbox.document.getElementById('toast').childNodes.map((n) => ({ text: n.textContent, className: n.className })),
     triggerViewAction: (action) => { if (viewActionHandler) viewActionHandler(action); },
   };
@@ -843,4 +851,116 @@ test('Onboarding force-open via welcome button & Help menu, 4-step tracking (0/4
   await waitForCondition(() => h.sandbox.__reader.state.currentFile === '__onboarding__/welcome-guide.md');
   assert.equal(backGuideBtn.hidden, true);
   assert.equal(tryAudioBtn.hidden, false);
+});
+
+test('UI chrome refactor: Plan B merged topbar + standalone tabbar, SVG icon protection, Electron vs Web menus, Ctrl+K capsule, sidebar resizer, statusbar, and CSS image fallback', async () => {
+  // 1) Electron mode: is-electron class, native menu popup, theme sync, sidebar toggle & resizer clamp/dblclick, Ctrl+K capsule, statusbar
+  const he = createIndexHtmlDomHarness({
+    initialStorage: { 'media-reader/onboarded': 'v1' },
+    withReaderNative: true,
+    files: { 'D:\\Docs\\notes.md': { text: '# Heading\n\nEnglish paragraph for bilingual check.' } },
+  });
+  await waitForCondition(() => he.sandbox.__reader && he.sandbox.__reader.ready);
+
+  assert.equal(he.doc.body.classList.contains('is-electron'), true);
+  assert.equal(he.byId('titlebar'), null, '#titlebar must be merged into #topbar');
+  assert.equal(he.byId('topbar').hidden, false, '#topbar stays visible at 0 tabs');
+  assert.equal(he.byId('tabbar').hidden, true, '0 tabs hides #tabbar');
+  assert.equal(he.byId('tabbar').contains(he.byId('btn-app-menu')), false, '#btn-app-menu must live inside #topbar, not #tabbar');
+  assert.ok(he.byId('topbar').querySelector('svg.logo-mark'), 'inline geometric prism SVG logo must exist in #topbar');
+  assert.equal(he.byId('btn-toc'), null, 'duplicate #btn-toc inside sidebar must be removed');
+
+  // App menu in Electron calls popupAppMenu and does not open Web dropdown
+  he.byId('btn-app-menu').click();
+  assert.equal(he.popupCalls.length, 1);
+  assert.equal(he.byId('app-menu-dropdown').hidden, true);
+
+  // Settings dropdown + #btn-theme toggles dark/light and notifies setTitleBarTheme
+  he.byId('btn-settings-menu').click();
+  assert.equal(he.byId('settings-dropdown').hidden, false);
+  he.byId('btn-theme').click();
+  assert.equal(he.doc.body.dataset.theme, 'dark');
+  assert.equal(he.titlebarThemes[he.titlebarThemes.length - 1], 'dark');
+  he.byId('btn-theme').click();
+  assert.equal(he.doc.body.dataset.theme, 'light');
+  assert.equal(he.titlebarThemes[he.titlebarThemes.length - 1], 'light');
+
+  // Fixed #btn-toc-expand toggles sidebar & active state
+  const tocBtn = he.byId('btn-toc-expand');
+  assert.equal(he.doc.body.classList.contains('toc-off'), false);
+  assert.equal(tocBtn.classList.contains('active'), true);
+  tocBtn.click();
+  assert.equal(he.doc.body.classList.contains('toc-off'), true);
+  assert.equal(tocBtn.classList.contains('active'), false);
+  assert.equal(tocBtn.getAttribute('aria-expanded'), 'false');
+  tocBtn.click();
+  assert.equal(he.doc.body.classList.contains('toc-off'), false);
+  assert.equal(tocBtn.classList.contains('active'), true);
+
+  // Sidebar drag resize clamps [180, min(420, floor(innerWidth*0.35))] and dblclick resets to 240px
+  const resizer = he.byId('sb-resizer');
+  assert.ok(resizer, '#sb-resizer must exist');
+  resizer.dispatchEvent({ type: 'pointerdown', button: 0, pointerId: 1, preventDefault() {} });
+  assert.equal(he.doc.body.classList.contains('sb-resizing'), true);
+  const sbLeft = he.byId('sidebar').getBoundingClientRect().left || 0;
+  resizer.dispatchEvent({ type: 'pointermove', clientX: sbLeft + 320 });
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(he.cssProps.get('--sidebar-w'), '320px');
+  resizer.dispatchEvent({ type: 'pointermove', clientX: sbLeft + 900 });
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(he.cssProps.get('--sidebar-w'), '420px', 'must cap at 420px');
+  resizer.dispatchEvent({ type: 'pointermove', clientX: sbLeft + 80 });
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(he.cssProps.get('--sidebar-w'), '180px', 'must clamp min at 180px');
+  resizer.dispatchEvent({ type: 'pointerup', pointerId: 1 });
+  assert.equal(he.doc.body.classList.contains('sb-resizing'), false);
+  assert.equal(he.sandbox.localStorage.getItem('media-reader/sidebarWidth'), '180');
+  resizer.dispatchEvent({ type: 'dblclick', preventDefault() {} });
+  assert.equal(he.cssProps.get('--sidebar-w'), '240px');
+  assert.equal(he.sandbox.localStorage.getItem('media-reader/sidebarWidth'), '240');
+
+  // Centered Ctrl+K capsule opens command palette
+  he.byId('btn-cmd-capsule').click();
+  assert.equal(he.byId('cmd-palette-overlay').hidden, false);
+
+  // Opening a document shows standalone #tabbar, preserves .tabbar-actions, populates #statusbar, and preserves inline SVGs across state toggles
+  await he.sandbox.__reader.openFile('D:\\Docs\\notes.md');
+  assert.equal(he.byId('tabbar').hidden, false, 'opening doc shows #tabbar');
+  assert.ok(he.byId('tabbar').querySelector('.tabbar-actions #btn-new-tab'), '#tabbar must preserve #btn-new-tab inside .tabbar-actions');
+  assert.ok(he.byId('tabbar').querySelector('.tabbar-actions #btn-ai-draft'), '#tabbar must preserve #btn-ai-draft inside .tabbar-actions');
+  assert.equal(he.byId('statusbar-file').textContent, 'notes.md');
+  assert.ok(he.byId('statusbar-meta').textContent.includes('utf-8'));
+  assert.ok(he.byId('statusbar-meta').textContent.includes('Markdown'));
+  assert.equal(he.byId('statusbar-meta').textContent.includes('浏览器本地预览'), false);
+
+  // Toggling star, bilingual, annotations panel, vocab panel must never wipe inline <svg> icons
+  he.byId('btn-star-current').click();
+  assert.equal(he.byId('btn-star-current').classList.contains('active'), true);
+  he.sandbox.__reader.bilingual.setMode('dual');
+  he.sandbox.__reader.bilingual.setMode('zh');
+  he.sandbox.__reader.bilingual.setMode('off');
+  for (const id of ['btn-read', 'btn-bilingual', 'btn-star-current', 'btn-right-panel', 'btn-vocab-panel', 'btn-ai-assistant', 'btn-settings-menu']) {
+    assert.ok(he.byId(id).querySelector('svg'), `#${id} must keep its inline <svg> icon after state updates`);
+  }
+
+  // 2) Web mode: no is-electron class, top-left menu opens Web dropdown
+  const hw = createIndexHtmlDomHarness({
+    initialStorage: { 'media-reader/onboarded': 'v1' },
+    withReaderNative: false,
+  });
+  await waitForCondition(() => hw.sandbox.__reader && hw.sandbox.__reader.ready);
+  assert.equal(hw.doc.body.classList.contains('is-electron'), false);
+  hw.byId('btn-app-menu').click();
+  assert.equal(hw.byId('app-menu-dropdown').hidden, false);
+
+  // 3) CSS Plan B flex anti-overlap, dynamic --chrome-top-h, pure image fallback & no global max-height: 72vh
+  const css = fs.readFileSync(path.join(ROOT_DIR, 'src', 'renderer', 'style.css'), 'utf8');
+  assert.ok(css.includes('--chrome-top-h: var(--topbar-h);'));
+  assert.ok(css.includes('body.has-tabs { --chrome-top-h: calc(var(--topbar-h) + var(--tabbar-h)); }'));
+  assert.ok(css.includes('#topbar { position: sticky; top: 0; z-index: 52; display: flex; align-items: center; gap: 10px;'));
+  assert.ok(css.includes('.tb-mid { flex: 1 1 280px; min-width: 140px; max-width: 380px; margin: 0 auto; }'));
+  assert.ok(css.includes('& img { max-width: 100%; height: auto; }'));
+  assert.ok(css.includes('& p > img:only-child'));
+  assert.equal(css.includes('72vh'), false, 'must not add global max-height: 72vh');
+  assert.ok(css.includes('--statusbar-h: 26px'));
 });

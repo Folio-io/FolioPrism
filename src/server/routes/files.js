@@ -1,415 +1,137 @@
 'use strict';
 
-/**
- * 本地文件系统路由：/api/browse、/api/read、/api/raw、/api/asset
- */
-
+/** 本地文件系统路由：/api/browse、/api/read、/api/raw、/api/asset、/api/file/stat、/api/subtitles */
 const fs = require('node:fs');
 const path = require('node:path');
 const formats = require('../../shared/formats');
-const { sendJson, mapLimit } = require('../http_utils');
+const { sendJson, mapLimit, requirePathParam } = require('../http_utils');
 const { computeFileStatFingerprint } = require('../fingerprint');
-const {
-  BINARY_READ_EXT,
-  ASSET_EXT,
-  READ_MAX_BYTES,
-  kindFor,
-  applyRawPolicy,
-  sendFile,
-  findByNameRecursive,
-  readTextSmart,
-  safeJoin,
-} = require('../files');
+const { BINARY_READ_EXT, ASSET_EXT, READ_MAX_BYTES, kindFor, applyRawPolicy, sendFile, findByNameRecursive, readTextSmart, safeJoin } = require('../files');
 
-/** /api/browse 的虚拟路径：列出本机所有磁盘根，让用户能从「此电脑」开始浏览 */
-const DRIVES_PATH = '__DRIVES__';
+const DRIVES_PATH = '__DRIVES__', DRIVES_TTL = 30_000, DRIVE_STAT_TIMEOUT_MS = 1500;
+const NAME_COLLATOR = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
+const WINDOWS_LETTERS = Array.from({ length: 26 }, (_, i) => String.fromCharCode(65 + i));
+const READ_ERRORS = {
+  'not-file': (_e, p) => [404, { error: '不是文件: ' + p }],
+  'binary-file': (e, _p, ext) => [415, { error: e.message, code: 'binary-file', ext, hint: '/api/raw' }],
+  'too-large': (e, p) => [413, { error: e.message, code: 'too-large', path: p, maxBytes: READ_MAX_BYTES }],
+  ENOENT: (_e, p) => [404, { error: '文件不存在: ' + p }],
+};
+let drivesCache = { ts: 0, entries: null };
+
+function statWithTimeout(p, ms) {
+  let timer;
+  return Promise.race([fs.promises.stat(p), new Promise((_, rej) => { timer = setTimeout(() => rej(new Error('timeout')), ms); timer.unref?.(); })]).finally(() => clearTimeout(timer));
+}
+
+async function listDrives() {
+  if (process.platform !== 'win32') return [{ name: '/', isDir: true, path: '/', size: 0, ext: '', mtime: 0 }];
+  if (drivesCache.entries && Date.now() - drivesCache.ts < DRIVES_TTL) return drivesCache.entries;
+  const entries = (await mapLimit(WINDOWS_LETTERS, 8, async (letter) => {
+    try { return (await statWithTimeout(letter + ':\\', DRIVE_STAT_TIMEOUT_MS)).isDirectory() ? { name: letter + ':', isDir: true, path: letter + ':\\', size: 0, ext: '', mtime: 0 } : null; }
+    catch (_) { return null; }
+  })).filter(Boolean);
+  return (drivesCache = { ts: Date.now(), entries }).entries;
+}
 
 function createFileRoutes({ auth, getRoot, fallbackImageRoots }) {
   return async function handleFileRoutes(req, res, parsed, pathname) {
-    /* --- /api/browse --- */
     if (pathname === '/api/browse') {
       const p = parsed.searchParams.get('path') || getRoot();
-      const showHidden = parsed.searchParams.get('hidden') === '1';
-      const showDeps = parsed.searchParams.get('deps') === '1';
-
-      /* 虚拟目录「此电脑」：Windows 列出盘符根，macOS / Linux 返回根目录 / */
-      if (p === DRIVES_PATH) {
-        if (process.platform !== 'win32') {
-          sendJson(res, 200, {
-            path: DRIVES_PATH,
-            parent: null,
-            entries: [{ name: '/', isDir: true, path: '/', size: 0, ext: '', mtime: 0 }],
-            hiddenCount: 0,
-            depsHiddenCount: 0,
-          });
-          return true;
-        }
-        // 断开的网络盘 stat 可能卡好几秒，别用同步调用把整个服务堵住
-        const letters = [];
-        for (let c = 65; c <= 90; c++) letters.push(String.fromCharCode(c));
-        const drives = (
-          await mapLimit(letters, 8, async (letter) => {
-            const root = letter + ':\\';
-            try {
-              const st = await fs.promises.stat(root);
-              if (!st.isDirectory()) return null;
-            } catch (_) {
-              return null;
-            }
-            return { name: letter + ':', isDir: true, path: root, size: 0, ext: '', mtime: 0 };
-          })
-        ).filter(Boolean);
-        sendJson(res, 200, {
-          path: DRIVES_PATH,
-          parent: null,
-          entries: drives,
-          hiddenCount: 0,
-          depsHiddenCount: 0,
-        });
-        return true;
-      }
-
-      let stat;
-      try {
-        stat = await fs.promises.stat(p);
-      } catch (_) {
-        sendJson(res, 404, { error: '目录不存在: ' + p });
-        return true;
-      }
-      if (!stat.isDirectory()) {
-        sendJson(res, 404, { error: '不是目录: ' + p });
-        return true;
-      }
-
-      let dirents;
-      try {
-        dirents = await fs.promises.readdir(p, { withFileTypes: true });
-      } catch (_) {
-        sendJson(res, 404, { error: '无法读取目录: ' + p });
-        return true;
-      }
-
-      // 统计并按开关过滤隐藏项（点文件/目录）与依赖目录（node_modules）
-      let hiddenCount = 0;
-      let depsHiddenCount = 0;
-      const visible = [];
+      if (p === DRIVES_PATH) return sendJson(res, 200, { path: DRIVES_PATH, parent: null, entries: await listDrives(), hiddenCount: 0, depsHiddenCount: 0 }), true;
+      const stat = await fs.promises.stat(p).catch(() => null);
+      if (!stat) return sendJson(res, 404, { error: '目录不存在: ' + p }), true;
+      if (!stat.isDirectory()) return sendJson(res, 404, { error: '不是目录: ' + p }), true;
+      let dirents; try { dirents = await fs.promises.readdir(p, { withFileTypes: true }); } catch (_) { return sendJson(res, 404, { error: '无法读取目录: ' + p }), true; }
+      const showHidden = parsed.searchParams.get('hidden') === '1', showDeps = parsed.searchParams.get('deps') === '1', visible = [];
+      let hiddenCount = 0, depsHiddenCount = 0;
       for (const d of dirents) {
-        const isDep = d.name === 'node_modules';
-        const isDot = !isDep && d.name.startsWith('.');
-        if (isDep) {
-          depsHiddenCount++;
-          if (!showDeps) continue;
-        } else if (isDot) {
-          hiddenCount++;
-          if (!showHidden) continue;
-        }
+        if (d.name === 'node_modules') { depsHiddenCount++; if (!showDeps) continue; }
+        else if (d.name.startsWith('.')) { hiddenCount++; if (!showHidden) continue; }
         visible.push(d);
       }
-
-      // stat 失败不再静默丢弃：保留为 unreadable 占位项，前端灰显并展示原因
-      const entries = (
-        await mapLimit(visible, 32, async (d) => {
-          const full = path.join(p, d.name);
-          let st;
-          try {
-            st = await fs.promises.stat(full);
-          } catch (err) {
-            let isDir = false;
-            try {
-              isDir = Boolean(d.isDirectory && d.isDirectory());
-            } catch (_) {
-              isDir = false;
-            }
-            return {
-              name: d.name,
-              path: full,
-              isDir,
-              size: 0,
-              ext: isDir ? '' : formats.extOf(d.name),
-              mtime: 0,
-              unreadable: true,
-              error: (err && (err.code || err.message)) || '不可访问',
-            };
-          }
-          const isDir = st.isDirectory();
-          return {
-            name: d.name,
-            path: full,
-            isDir,
-            size: isDir ? 0 : st.size,
-            ext: isDir ? '' : formats.extOf(d.name),
-            mtime: Math.round(st.mtimeMs),
-          };
-        })
-      ).filter(Boolean);
-
-      entries.sort((a, b) => {
-        if (a.isDir !== b.isDir) return a.isDir ? -1 : 1;
-        return a.name.localeCompare(b.name);
+      const entries = await mapLimit(visible, 32, async (d) => {
+        const full = path.join(p, d.name);
+        if (d.isDirectory() && !d.isSymbolicLink()) return { name: d.name, path: full, isDir: true, size: 0, ext: '', mtime: 0 };
+        try {
+          const st = await fs.promises.stat(full), isDir = st.isDirectory();
+          return { name: d.name, path: full, isDir, size: isDir ? 0 : st.size, ext: isDir ? '' : formats.extOf(d.name), mtime: Math.round(st.mtimeMs) };
+        } catch (err) {
+          const isDir = Boolean(d.isDirectory?.());
+          return { name: d.name, path: full, isDir, size: 0, ext: isDir ? '' : formats.extOf(d.name), mtime: 0, unreadable: true, error: err?.code || err?.message || '不可访问' };
+        }
       });
-
+      entries.sort((a, b) => (a.isDir !== b.isDir ? (a.isDir ? -1 : 1) : NAME_COLLATOR.compare(a.name, b.name)));
       const parentDir = path.dirname(p);
-      sendJson(res, 200, {
-        path: p,
-        parent: parentDir === p ? null : parentDir,
-        entries,
-        hiddenCount,
-        depsHiddenCount,
-      });
-      return true;
+      return sendJson(res, 200, { path: p, parent: parentDir === p ? null : parentDir, entries, hiddenCount, depsHiddenCount }), true;
     }
 
-    /* --- /api/read --- */
     if (pathname === '/api/read') {
-      const p = parsed.searchParams.get('path');
-      if (!p) {
-        sendJson(res, 400, { error: 'missing path' });
-        return true;
-      }
-
+      const p = requirePathParam(parsed, res); if (!p) return true;
       const ext = formats.extOf(p);
-      if (BINARY_READ_EXT.has(ext)) {
-        sendJson(res, 415, {
-          error: '不支持通过 /api/read 读取二进制文件（.' + ext + '），请改用 /api/raw',
-          code: 'binary-file',
-          ext,
-          hint: '/api/raw',
-        });
-        return true;
-      }
-
-      let info;
+      if (BINARY_READ_EXT.has(ext)) return sendJson(res, 415, { error: `不支持通过 /api/read 读取二进制文件（.${ext}），请改用 /api/raw`, code: 'binary-file', ext, hint: '/api/raw' }), true;
       try {
-        info = await readTextSmart(p);
-      } catch (e) {
-        if (e.code === 'not-file') {
-          sendJson(res, 404, { error: '不是文件: ' + p });
-          return true;
-        }
-        if (e.code === 'binary-file') {
-          sendJson(res, 415, {
-            error: e.message,
-            code: 'binary-file',
-            ext,
-            hint: '/api/raw',
-          });
-          return true;
-        }
-        if (e.code === 'too-large') {
-          sendJson(res, 413, {
-            error: e.message,
-            code: 'too-large',
-            path: p,
-            maxBytes: READ_MAX_BYTES,
-          });
-          return true;
-        }
-        if (e.code === 'ENOENT') {
-          sendJson(res, 404, { error: '文件不存在: ' + p });
-          return true;
-        }
-        sendJson(res, 500, { error: '读取失败: ' + e.message });
-        return true;
-      }
-
-      sendJson(res, 200, {
-        path: p,
-        dir: formats.dirOf(p) || path.dirname(p),
-        name: path.basename(p),
-        ext,
-        kind: kindFor(p),
-        size: info.size,
-        encoding: info.encoding,
-        text: info.text,
-      });
+        const info = await readTextSmart(p);
+        sendJson(res, 200, { path: p, dir: formats.dirOf(p) || path.dirname(p), name: path.basename(p), ext, kind: kindFor(p), size: info.size, encoding: info.encoding, text: info.text });
+      } catch (e) { const m = READ_ERRORS[e?.code]; const [st, b] = m ? m(e, p, ext) : [500, { error: '读取失败: ' + e.message }]; sendJson(res, st, b); }
       return true;
     }
 
-    /* --- /api/raw --- */
     if (pathname === '/api/raw') {
-      const authorized = auth.isAuthorized(req, parsed);
       const ticket = parsed.searchParams.get('ticket');
-      let p = authorized ? parsed.searchParams.get('path') : '';
-      if (!p && ticket) {
-        p = auth.consumeTicket(ticket);
-        if (!p) {
-          sendJson(res, 403, { error: 'ticket expired or invalid' });
-          return true;
-        }
-      }
-      if (!p) {
-        sendJson(res, 400, { error: 'missing path' });
-        return true;
-      }
-      applyRawPolicy(res, p);
-      // 本地文件可能被外部程序覆盖，禁用缓存确保原版预览与流式抽取始终读取最新内容
-      res.setHeader('Cache-Control', 'no-cache');
-      // sendFile 自己会 stat 并返回 404，这里不再单独 existsSync
-      await sendFile(req, res, p);
-      return true;
+      let p = auth.isAuthorized(req, parsed) ? parsed.searchParams.get('path') : '';
+      if (!p && ticket) { p = auth.consumeTicket(ticket); if (!p) return sendJson(res, 403, { error: 'ticket expired or invalid' }), true; }
+      if (!p) return sendJson(res, 400, { error: 'missing path' }), true;
+      applyRawPolicy(res, p); res.setHeader('Cache-Control', 'no-cache'); await sendFile(req, res, p); return true;
     }
 
-    /* --- /api/asset --- */
     if (pathname === '/api/asset') {
-      const file = parsed.searchParams.get('file');
-      const rawRef = parsed.searchParams.get('ref');
-      if (!file || rawRef === null) {
-        sendJson(res, 400, { error: 'missing file or ref' });
-        return true;
-      }
-
-      // 1) 远程地址直接跳转
-      if (/^https?:\/\//i.test(rawRef)) {
-        try {
-          res.writeHead(302, { Location: rawRef });
-          res.end();
-        } catch (_) {
-          /* ignore */
-        }
-        return true;
-      }
-
-      // 2) 相对路径 -> 磁盘绝对路径
-      // searchParams.get 已经做过一次解码，这里不能再 decodeSafe，否则 %2520 之类会被解两次
-      const ref = rawRef;
-      if (!ref || ref.indexOf('\0') >= 0 || /^(?:[a-zA-Z]:[\\/]|[\\/]{2})/.test(ref)) {
-        sendJson(res, 403, { error: 'absolute ref is not allowed' });
-        return true;
-      }
-
-      let resolved = null;
-      try {
-        resolved = path.resolve(path.dirname(file), ref);
-      } catch (_) {
-        resolved = null;
-      }
-      if (!resolved) {
-        sendJson(res, 404, { error: 'asset not found' });
-        return true;
-      }
-
-      // 只允许文档能引用的资源类型；文本/脚本/任意文件不再从 asset 通道返回
+      const file = parsed.searchParams.get('file'), ref = parsed.searchParams.get('ref');
+      if (!file || ref === null) return sendJson(res, 400, { error: 'missing file or ref' }), true;
+      if (/^https?:\/\//i.test(ref)) { try { res.writeHead(302, { Location: ref }); res.end(); } catch (_) {} return true; }
+      if (!ref || ref.includes('\0') || /^(?:[a-zA-Z]:[\\/]|[\\/]{2})/.test(ref)) return sendJson(res, 403, { error: 'absolute ref is not allowed' }), true;
+      let resolved = null; try { resolved = path.resolve(path.dirname(file), ref); } catch (_) {}
+      if (!resolved) return sendJson(res, 404, { error: 'asset not found' }), true;
       const refExt = path.extname(resolved).slice(1).toLowerCase();
-      if (!ASSET_EXT.has(refExt)) {
-        sendJson(res, 403, { error: 'asset type not allowed', ext: refExt });
-        return true;
-      }
-
-      // realpath 会解开符号链接/短路径，避免通过链接跳到资源目录之外
-      let real = '';
-      try {
-        real = await fs.promises.realpath(resolved);
-      } catch (_) {
-        real = '';
-      }
-      if (real) {
-        try {
-          const st = await fs.promises.stat(real);
-          if (st.isFile()) {
-            await sendFile(req, res, real);
-            return true;
-          }
-        } catch (_) {
-          /* fallthrough */
-        }
-      }
-
-      // 3) 兜底：在图片目录按文件名递归查找
-      if (resolved) {
-        const base = path.basename(resolved);
-        let found = null;
-        for (const root of fallbackImageRoots) {
-          found = await findByNameRecursive(root, base, 6, 20000);
-          if (found) break;
-        }
-        if (found) {
-          await sendFile(req, res, found);
-          return true;
-        }
-      }
-
-      // 4) 找不到
-      sendJson(res, 404, {
-        error: 'asset not found',
-        file,
-        ref: rawRef,
-        resolved: resolved || null,
-      });
-      return true;
+      if (!ASSET_EXT.has(refExt)) return sendJson(res, 403, { error: 'asset type not allowed', ext: refExt }), true;
+      const real = await fs.promises.realpath(resolved).catch(() => '');
+      if (real && (await fs.promises.stat(real).catch(() => null))?.isFile()) { await sendFile(req, res, real); return true; }
+      const base = path.basename(resolved);
+      for (const root of fallbackImageRoots) { const found = await findByNameRecursive(root, base, 6, 20000); if (found) { await sendFile(req, res, found); return true; } }
+      return sendJson(res, 404, { error: 'asset not found', file, ref, resolved }), true;
     }
 
-    /* --- /api/file/stat（轻量磁盘变更指纹，不持有文件锁） --- */
     if (pathname === '/api/file/stat') {
-      if (req.method !== 'GET' && req.method !== 'HEAD') {
-        sendJson(res, 405, { error: 'method not allowed' });
-        return true;
-      }
-      const p = parsed.searchParams.get('path') || '';
-      if (!p || p.indexOf('\0') >= 0) {
-        sendJson(res, 400, { error: 'missing path' });
-        return true;
-      }
-      const info = await computeFileStatFingerprint(p);
-      sendJson(res, 200, Object.assign({ path: p }, info));
-      return true;
+      if (req.method !== 'GET' && req.method !== 'HEAD') return sendJson(res, 405, { error: 'method not allowed' }), true;
+      const p = requirePathParam(parsed, res); if (!p) return true;
+      return sendJson(res, 200, { path: p, ...(await computeFileStatFingerprint(p)) }), true;
     }
 
-    /* --- /api/subtitles（同目录匹配 .srt / .vtt 外挂字幕，零越权边界） --- */
     if (pathname === '/api/subtitles') {
-      if (req.method !== 'GET') {
-        sendJson(res, 405, { error: 'method not allowed' });
-        return true;
-      }
-      const p = parsed.searchParams.get('path') || '';
-      if (!p || p.indexOf('\0') >= 0) {
-        sendJson(res, 400, { error: 'missing path' });
-        return true;
-      }
-      const resolvedMedia = path.resolve(p);
-      let st;
-      try { st = fs.statSync(resolvedMedia); } catch (_) { st = null; }
-      if (!st || !st.isFile()) {
-        sendJson(res, 404, { error: 'media file not found', tracks: [] });
-        return true;
-      }
-      const dir = path.dirname(resolvedMedia);
-      const base = path.basename(resolvedMedia);
-      const ext = path.extname(base);
-      const stem = ext ? base.slice(0, -ext.length) : base;
-      const stemLower = stem.toLowerCase();
-      const tracks = [];
-      let entries = [];
-      try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch (_) { entries = []; }
-      for (const ent of entries) {
+      if (req.method !== 'GET') return sendJson(res, 405, { error: 'method not allowed' }), true;
+      const p = requirePathParam(parsed, res); if (!p) return true;
+      const resolvedMedia = path.resolve(p), st = await fs.promises.stat(resolvedMedia).catch(() => null);
+      if (!st?.isFile()) return sendJson(res, 404, { error: 'media file not found', tracks: [] }), true;
+      const dir = path.dirname(resolvedMedia), base = path.basename(resolvedMedia), ext = path.extname(base);
+      const stem = ext ? base.slice(0, -ext.length) : base, stemLow = stem.toLowerCase(), tracks = [];
+      for (const ent of await fs.promises.readdir(dir, { withFileTypes: true }).catch(() => [])) {
         if (!ent.isFile()) continue;
-        const name = ent.name;
-        const low = name.toLowerCase();
+        const name = ent.name, low = name.toLowerCase();
         if (!low.endsWith('.srt') && !low.endsWith('.vtt')) continue;
-        const subExt = low.endsWith('.vtt') ? 'vtt' : 'srt';
-        const subStem = name.slice(0, -4);
-        const subStemLow = subStem.toLowerCase();
-        if (subStemLow !== stemLower && !subStemLow.startsWith(stemLower + '.')) continue;
-        const fullSub = safeJoin(dir, name);
-        if (!fullSub) continue;
+        const subStem = name.slice(0, -4), subLow = subStem.toLowerCase();
+        if (subLow !== stemLow && !subLow.startsWith(stemLow + '.')) continue;
+        const fullSub = safeJoin(dir, name); if (!fullSub) continue;
         try {
-          const subStat = fs.statSync(fullSub);
-          if (!subStat.isFile() || subStat.size > 4 * 1024 * 1024) continue;
-          const { text } = readTextSmart(fullSub);
-          const lang = subStemLow === stemLower ? '' : subStem.slice(stem.length + 1);
-          tracks.push({ name, lang, ext: subExt, text });
-        } catch (_) { /* ignore unreadable subtitle */ }
+          const ss = await fs.promises.stat(fullSub);
+          if (ss.isFile() && ss.size <= 4 * 1024 * 1024) tracks.push({ name, lang: subLow === stemLow ? '' : subStem.slice(stem.length + 1), ext: low.endsWith('.vtt') ? 'vtt' : 'srt', text: (await readTextSmart(fullSub)).text });
+        } catch (_) {}
         if (tracks.length >= 12) break;
       }
-      tracks.sort((a, b) => a.name.localeCompare(b.name));
-      sendJson(res, 200, { path: p, tracks });
-      return true;
+      tracks.sort((a, b) => NAME_COLLATOR.compare(a.name, b.name));
+      return sendJson(res, 200, { path: p, tracks }), true;
     }
-
     return false;
   };
 }
 
-module.exports = {
-  DRIVES_PATH,
-  createFileRoutes,
-};
+module.exports = { DRIVES_PATH, createFileRoutes };

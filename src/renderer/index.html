@@ -4,14 +4,13 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>FolioPrism 棱阅</title>
+<link rel="icon" type="image/svg+xml" href="/assets/logo.svg">
 <link rel="stylesheet" href="/vendor/hljs-github.min.css" id="hljs-light">
 <link rel="stylesheet" href="/vendor/hljs-github-dark.min.css" id="hljs-dark" disabled>
 <link rel="stylesheet" href="/assets/style.css">
 <script defer src="/vendor/purify.min.js"></script>
 <script defer src="/vendor/marked.min.js"></script>
 <script defer src="/vendor/highlight.min.js"></script>
-<script defer src="/vendor/mammoth.browser.min.js"></script>
-<script defer src="/vendor/xlsx.full.min.js"></script>
 <script defer src="/shared/formats.js"></script>
 <script defer src="/shared/pdf_layout.js"></script>
 <script defer src="/shared/glossary.js"></script>
@@ -21,62 +20,98 @@
 
 <div id="progress" aria-hidden="true"><i></i></div>
 
-<header id="topbar">
+<header id="topbar" role="banner">
   <div class="tb-group tb-left">
-    <button id="btn-toc-expand" type="button" class="btn btn-icon toc-expand-btn" title="展开目录栏" aria-label="展开目录栏" aria-expanded="false">目录 »</button>
-    <div class="tb-nav-group" role="group" aria-label="跳转历史">
-      <button id="btn-nav-back" type="button" class="btn btn-mini tb-nav-btn" disabled aria-disabled="true" title="后退（Alt+←）" aria-label="后退">←</button>
-      <button id="btn-nav-forward" type="button" class="btn btn-mini tb-nav-btn" disabled aria-disabled="true" title="前进（Alt+→）" aria-label="前进">→</button>
-    </div>
-    <button id="btn-web-open-file" type="button" class="btn" hidden title="选择本地文件打开">📄 打开文件</button>
-    <div id="web-view-menu" class="web-nav-menu" hidden>
-      <button id="btn-web-view-menu" type="button" class="btn" aria-haspopup="menu" aria-expanded="false" title="阅读视图与翻译设置">
-        视图 <span class="web-menu-caret" aria-hidden="true">▾</span>
-      </button>
-      <div id="web-view-dropdown" class="web-nav-dropdown" role="menu" hidden>
-        <button id="btn-web-font-inc" type="button" class="web-menu-item" role="menuitem">增大字号（A+）</button>
-        <button id="btn-web-font-dec" type="button" class="web-menu-item" role="menuitem">减小字号（A-）</button>
-        <button id="btn-web-width" type="button" class="web-menu-item" role="menuitem">切换阅读宽度</button>
-        <button id="btn-web-translate-settings" type="button" class="web-menu-item" role="menuitem">翻译设置…</button>
+    <div id="app-menu-wrap" class="chrome-menu-wrap">
+      <button id="btn-app-menu" type="button" class="tb-btn tb-icon-only" title="菜单" aria-label="打开菜单" aria-haspopup="menu" aria-expanded="false"><svg class="tb-ico" viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M2.5 4.2h11M2.5 8h11M2.5 11.8h11"/></svg></button>
+      <div id="app-menu-dropdown" class="chrome-dropdown app-menu-dropdown" role="menu" hidden>
+        <button id="btn-menu-open-file" type="button" class="chrome-menu-item" role="menuitem"><span class="menu-item-label">打开文件…</span><span class="menu-item-meta">Ctrl+O</span></button>
+        <div class="chrome-menu-sep" role="separator"></div>
+        <button id="btn-web-font-inc" type="button" class="chrome-menu-item" role="menuitem"><span class="menu-item-label">增大字号</span><span class="menu-item-meta">A+</span></button>
+        <button id="btn-web-font-dec" type="button" class="chrome-menu-item" role="menuitem"><span class="menu-item-label">减小字号</span><span class="menu-item-meta">A-</span></button>
+        <button id="btn-web-width" type="button" class="chrome-menu-item" role="menuitem"><span class="menu-item-label">切换阅读宽度</span></button>
+        <button id="btn-web-translate-settings" type="button" class="chrome-menu-item" role="menuitem"><span class="menu-item-label">翻译设置…</span></button>
+        <div class="chrome-menu-sep" role="separator"></div>
+        <button id="btn-menu-onboarding" type="button" class="chrome-menu-item" role="menuitem"><span class="menu-item-label">打开交互式上手指南</span></button>
       </div>
+    </div>
+    <span class="topbar-brand" aria-label="FolioPrism 棱阅">
+      <svg class="logo-mark" viewBox="0 0 256 256" width="22" height="22" fill="none" aria-hidden="true"><defs><linearGradient id="fp-prism-grad" x1="36" y1="28" x2="220" y2="206" gradientUnits="userSpaceOnUse"><stop offset="0%" stop-color="#7C3AED"/><stop offset="52%" stop-color="#5B6CF9"/><stop offset="100%" stop-color="#2DD4BF"/></linearGradient><linearGradient id="fp-left-facet" x1="36" y1="22" x2="128" y2="178" gradientUnits="userSpaceOnUse"><stop offset="0%" stop-color="#7C3AED" stop-opacity="0.14"/><stop offset="100%" stop-color="#6366F1" stop-opacity="0.04"/></linearGradient><linearGradient id="fp-right-facet" x1="128" y1="22" x2="220" y2="178" gradientUnits="userSpaceOnUse"><stop offset="0%" stop-color="#6366F1" stop-opacity="0.06"/><stop offset="100%" stop-color="#2DD4BF" stop-opacity="0.16"/></linearGradient></defs><polygon points="128,22 36,178 128,138" fill="url(#fp-left-facet)"/><polygon points="128,22 220,178 128,138" fill="url(#fp-right-facet)"/><polygon points="128,138 36,178 128,220" fill="#6366F1" fill-opacity="0.09"/><polygon points="128,138 220,178 128,220" fill="#2DD4BF" fill-opacity="0.13"/><path d="M128 22 L36 178 L128 220 L220 178 Z" stroke="url(#fp-prism-grad)" stroke-width="15" stroke-linejoin="round" stroke-linecap="round"/><path d="M128 22 L128 220 M36 178 L128 138 L220 178" stroke="url(#fp-prism-grad)" stroke-width="14" stroke-linejoin="round" stroke-linecap="round"/></svg>
+      <span class="brand-text"><span class="brand-en">FolioPrism</span><span class="brand-cn">棱阅</span></span>
+    </span>
+    <span class="tb-sep" aria-hidden="true"></span>
+    <button id="btn-toc-expand" type="button" class="tb-btn tb-icon-only toc-expand-btn active" title="收起目录栏" aria-label="切换目录栏" aria-expanded="true"><svg class="tb-ico" viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="2.5" width="12" height="11" rx="2"/><path d="M5.8 2.5v11"/></svg><span class="tb-btn-label">目录</span></button>
+    <div class="tb-nav-group" role="group" aria-label="跳转历史">
+      <button id="btn-nav-back" type="button" class="tb-btn tb-icon-only tb-nav-btn" disabled aria-disabled="true" title="后退（Alt+←）" aria-label="后退"><svg class="tb-ico" viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.2 3.5 5.6 8l4.6 4.5"/></svg></button>
+      <button id="btn-nav-forward" type="button" class="tb-btn tb-icon-only tb-nav-btn" disabled aria-disabled="true" title="前进（Alt+→）" aria-label="前进"><svg class="tb-ico" viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5.8 3.5 10.4 8l-4.6 4.5"/></svg></button>
     </div>
     <input id="web-file-input" type="file" hidden aria-label="选择本地文件">
   </div>
-
   <div class="tb-group tb-mid">
-    <span id="crumb" class="crumb"></span>
+    <button id="btn-cmd-capsule" type="button" class="cmd-capsule" title="搜索文档、生词或输入指令 (Ctrl+K)" aria-label="搜索文档、生词或输入指令">
+      <svg class="cmd-capsule-ico" viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><circle cx="7" cy="7" r="4.5"/><path d="m10.6 10.6 3.1 3.1"/></svg>
+      <span class="cmd-capsule-placeholder">搜索文档、生词或输入指令…</span>
+      <kbd class="cmd-capsule-kbd">Ctrl+K</kbd>
+    </button>
   </div>
-
   <div class="tb-group tb-right">
-    <button id="btn-read" class="btn btn-icon" title="朗读全文（Edge 神经语音，可暂停和调语速）" aria-label="朗读全文">🔊 朗读</button>
-    <button id="btn-bilingual" class="btn btn-icon" title="逐句双语对照：原文 + 译文（点击切换 双语 / 仅译文 / 关闭）" aria-label="切换双语对照">双语</button>
-    <button id="btn-star-current" type="button" class="btn btn-icon" hidden title="加入收藏" aria-label="加入收藏" aria-pressed="false">☆</button>
-    <button id="btn-right-panel" type="button" class="btn btn-icon" hidden title="打开侧栏" aria-label="打开侧栏" aria-expanded="false">笔记</button>
-    <button id="btn-vocab-panel" type="button" class="btn btn-icon" title="打开生词本" aria-label="打开生词本" aria-expanded="false">生词本</button>
-    <button id="btn-theme" class="btn btn-icon" title="切换主题" aria-label="切换主题">主题</button>
+    <div class="tb-sec">
+      <button id="btn-read" type="button" class="tb-btn tb-icon-only" title="朗读全文（Edge 神经语音，可暂停和调语速）" aria-label="朗读全文" aria-pressed="false"><svg class="tb-ico" viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.4 6.2h2.4L8.4 3.2v9.6L4.8 9.8H2.4z"/><path d="M10.9 5.5a3.5 3.5 0 0 1 0 5M12.9 3.8a6 6 0 0 1 0 8.4"/></svg><span class="tb-btn-label">朗读</span></button>
+      <button id="btn-bilingual" type="button" class="tb-btn tb-icon-only" title="逐句双语对照：原文 + 译文（点击切换 双语 / 仅译文 / 关闭）" aria-label="切换双语对照"><svg class="tb-ico" viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.4 4.1h6.2M5.5 2.4v1.7m1.5 0c-.6 2.6-2 4.6-4.2 5.8M3.7 5.8c.7 1.3 1.8 2.4 3.3 3.2M9.2 13.5l2.3-6 2.3 6m-3.9-1.7h3.2"/></svg><span class="tb-btn-label">双语</span></button>
+      <button id="btn-star-current" type="button" class="tb-btn tb-icon-only tb-star-btn" hidden title="加入收藏" aria-label="加入收藏" aria-pressed="false"><svg class="tb-ico tb-star-ico" viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" aria-hidden="true"><path d="m8 2.2 1.8 3.6 4 .6-2.9 2.8.7 4-3.6-1.9-3.6 1.9.7-4-2.9-2.8 4-.6z"/></svg><span class="tb-btn-label">☆</span></button>
+    </div>
+    <span class="tb-sep" aria-hidden="true"></span>
+    <div class="tb-sec">
+      <button id="btn-right-panel" type="button" class="tb-btn tb-icon-only" hidden title="打开批注侧栏" aria-label="打开批注侧栏" aria-expanded="false"><svg class="tb-ico" viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 2.8h10a1 1 0 0 1 1 1v7.2a1 1 0 0 1-1 1H6.5L3.5 14v-2H3a1 1 0 0 1-1-1V3.8a1 1 0 0 1 1-1z"/><path d="M5.2 6.4h5.6M5.2 9h3.6"/></svg><span class="tb-btn-label">批注</span></button>
+      <button id="btn-vocab-panel" type="button" class="tb-btn tb-icon-only" title="打开生词本" aria-label="打开生词本" aria-expanded="false"><svg class="tb-ico" viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 3.3A2 2 0 0 1 4.5 2.5H8v11H4.5a2 2 0 0 0-2 .8zM13.5 3.3a2 2 0 0 0-2-.8H8v11h3.5a2 2 0 0 1 2 .8z"/></svg><span class="tb-btn-label">生词本</span></button>
+      <button id="btn-ai-assistant" type="button" class="tb-btn tb-icon-only tb-ai-btn" title="AI 助手（即将推出）" aria-label="AI 助手"><svg class="tb-ico" viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 2.1 9.4 6l3.9 1.4L9.4 8.8 8 12.7 6.6 8.8 2.7 7.4 6.6 6z"/><path d="M12.7 2.1v2.2M11.6 3.2h2.2"/></svg><span class="tb-btn-label">AI 助手</span></button>
+    </div>
+    <span class="tb-sep" aria-hidden="true"></span>
+    <div id="settings-menu" class="chrome-menu-wrap tb-sec">
+      <button id="btn-settings-menu" type="button" class="tb-btn tb-icon-only" aria-haspopup="menu" aria-expanded="false" title="外观与翻译设置" aria-label="设置"><svg class="tb-ico" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.01a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg><span class="tb-btn-label">设置</span></button>
+      <div id="settings-dropdown" class="chrome-dropdown settings-dropdown" role="menu" hidden>
+        <button id="btn-theme" type="button" class="chrome-menu-item" role="menuitem" title="切换主题" aria-label="切换主题"><span class="menu-item-label">外观主题</span><span id="theme-mode-val" class="menu-item-meta">浅色</span></button>
+        <div class="chrome-menu-row" role="none">
+          <span class="menu-item-label">正文字号</span>
+          <div class="menu-stepper">
+            <button id="btn-set-font-dec" type="button" class="btn btn-mini" title="减小字号" aria-label="减小字号">A-</button>
+            <span id="font-size-val" class="menu-stepper-val">18px</span>
+            <button id="btn-set-font-inc" type="button" class="btn btn-mini" title="增大字号" aria-label="增大字号">A+</button>
+          </div>
+        </div>
+        <button id="btn-set-width" type="button" class="chrome-menu-item" role="menuitem"><span class="menu-item-label">阅读宽度</span><span id="width-mode-val" class="menu-item-meta">舒适</span></button>
+        <div class="chrome-menu-sep" role="separator"></div>
+        <button id="btn-set-translate" type="button" class="chrome-menu-item" role="menuitem"><span class="menu-item-label">翻译设置…</span></button>
+        <button id="btn-set-onboarding" type="button" class="chrome-menu-item" role="menuitem"><span class="menu-item-label">交互式上手指南</span></button>
+      </div>
+    </div>
   </div>
 </header>
 
 <nav id="tabbar" hidden role="tablist" aria-label="已打开的文档标签">
   <div id="tabbar-list" class="tabbar-list"></div>
+  <div class="tabbar-actions">
+    <button id="btn-new-tab" type="button" class="tabbar-act-btn tabbar-plus-btn" title="打开文档 (Ctrl+O)" aria-label="打开文档">+</button>
+    <button id="btn-ai-draft" type="button" class="tabbar-act-btn tabbar-ai-btn" title="AI 起草（即将推出）" aria-label="AI 起草"><span class="ai-spark" aria-hidden="true">✨</span><span>AI 起草</span></button>
+  </div>
 </nav>
 
 <div id="onboarding-bar" hidden role="region" aria-label="快速上手引导">
-  <div class="ob-main">
+  <div class="ob-head">
     <span class="ob-title">30 秒上手</span>
     <span id="ob-progress" class="ob-progress" aria-live="polite">0/4</span>
-    <div class="ob-steps">
-      <span class="ob-step" data-ob-step="bilingual" aria-checked="false"><span class="ob-check">○</span> 双语对照</span>
-      <span class="ob-step" data-ob-step="highlight" aria-checked="false"><span class="ob-check">○</span> 划词高亮</span>
-      <span class="ob-step" data-ob-step="lookup" aria-checked="false"><span class="ob-check">○</span> 悬停查词</span>
-      <span class="ob-step" data-ob-step="audio" aria-checked="false"><span class="ob-check">○</span> 朗读/音频打点</span>
-    </div>
+    <button id="ob-dismiss" type="button" class="ob-close" title="完成并关闭引导" aria-label="关闭快速上手引导">×</button>
+  </div>
+  <div class="ob-steps">
+    <span class="ob-step" data-ob-step="bilingual" aria-checked="false"><span class="ob-check">○</span> 双语对照</span>
+    <span class="ob-step" data-ob-step="highlight" aria-checked="false"><span class="ob-check">○</span> 划词高亮</span>
+    <span class="ob-step" data-ob-step="lookup" aria-checked="false"><span class="ob-check">○</span> 悬停查词</span>
+    <span class="ob-step" data-ob-step="audio" aria-checked="false"><span class="ob-check">○</span> 朗读/打点</span>
   </div>
   <div class="ob-actions">
     <button id="ob-try-audio" type="button" class="btn btn-mini">体验音频打点</button>
     <button id="ob-back-guide" type="button" class="btn btn-mini" hidden>返回演示文档</button>
     <button id="ob-open-settings" type="button" class="btn btn-mini">翻译设置</button>
-    <button id="ob-dismiss" type="button" class="btn btn-mini" title="完成并关闭引导">跳过</button>
   </div>
 </div>
 
@@ -90,6 +125,8 @@
 
 <main id="layout">
   <aside id="sidebar">
+    <div id="sb-resizer" class="sb-resizer" aria-hidden="true" title="拖拽调整宽度，双击恢复默认"></div>
+    <div class="sb-scroll">
     <div class="sb-tabs" role="tablist" aria-label="侧栏视图">
       <button type="button" class="sb-tab active" role="tab" aria-selected="true" data-sb-tab="outline">大纲</button>
       <button type="button" class="sb-tab" role="tab" aria-selected="false" data-sb-tab="files">工作区</button>
@@ -102,12 +139,7 @@
       <div id="continue" class="continue"></div>
       <div id="favorites-list" class="favorites-list" hidden></div>
       <section class="toc-section" aria-label="文档目录">
-        <div class="side-head toc-head">
-          <button id="btn-toc" type="button" class="btn btn-mini toc-toggle-btn" title="收起目录栏" aria-label="收起目录栏" aria-expanded="true">
-            <span class="toc-btn-label">目录</span>
-            <span class="toc-btn-ico" aria-hidden="true">«</span>
-          </button>
-        </div>
+        <div class="side-head toc-head"><span class="side-title">目录</span></div>
         <nav id="toc"></nav>
       </section>
     </div>
@@ -131,13 +163,11 @@
       </div>
       <div id="ws-tree" class="ws-tree"></div>
     </div>
+    </div>
   </aside>
 
   <article id="content">
-    <div class="welcome">
-      <h1>FolioPrism <span class="brand-zh">棱阅</span></h1>
-      <p>正在载入默认文档…</p>
-    </div>
+    <div class="welcome"><h1>FolioPrism <span class="brand-zh">棱阅</span></h1><p>正在载入默认文档…</p></div>
   </article>
 
   <aside id="right-panel" hidden aria-label="伴读与批注侧栏">
@@ -152,11 +182,15 @@
   </aside>
 </main>
 
+<footer id="statusbar" aria-label="文档状态栏">
+  <span id="crumb" class="crumb" hidden></span>
+  <span id="statusbar-file" class="statusbar-file">就绪</span>
+  <span id="statusbar-meta" class="statusbar-meta"></span>
+</footer>
+
 <div id="lightbox" hidden>
   <div class="lb-backdrop"></div>
-  <div class="lb-stage">
-    <img id="lb-img" alt="">
-  </div>
+  <div class="lb-stage"><img id="lb-img" alt=""></div>
   <div class="lb-info"><span id="lb-caption"></span><span id="lb-count"></span></div>
   <button class="lb-btn lb-prev" title="上一张" aria-label="上一张">‹</button>
   <button class="lb-btn lb-next" title="下一张" aria-label="下一张">›</button>
@@ -167,8 +201,7 @@
 
 <div id="word-tip" hidden>
   <div class="wt-head">
-    <span id="wt-word"></span>
-    <span id="wt-phonetic"></span>
+    <span id="wt-word"></span><span id="wt-phonetic"></span>
     <button id="wt-save-vocab" type="button" class="btn btn-mini wt-vocab-btn" title="加入生词本" aria-pressed="false">+ 生词本</button>
     <button id="wt-speak" type="button" title="朗读单词">🔊</button>
     <button id="wt-close" type="button" title="关闭">×</button>
@@ -217,16 +250,9 @@
   <button id="tts-prev" type="button" class="tts-btn" title="上一句" aria-label="上一句">⏮</button>
   <button id="tts-play" type="button" class="tts-btn tts-play" title="暂停 / 继续" aria-label="暂停或继续朗读">⏸</button>
   <button id="tts-next" type="button" class="tts-btn" title="下一句" aria-label="下一句">⏭</button>
-  <div class="tts-info">
-    <span id="tts-caption"></span>
-    <span id="tts-count"></span>
-  </div>
+  <div class="tts-info"><span id="tts-caption"></span><span id="tts-count"></span></div>
   <select id="tts-rate" title="朗读速度">
-    <option value="0.7">0.7×</option>
-    <option value="0.85">0.85×</option>
-    <option value="1" selected>1×</option>
-    <option value="1.15">1.15×</option>
-    <option value="1.3">1.3×</option>
+    <option value="0.7">0.7×</option><option value="0.85">0.85×</option><option value="1" selected>1×</option><option value="1.15">1.15×</option><option value="1.3">1.3×</option>
   </select>
   <button id="tts-stop" type="button" class="tts-btn tts-stop" title="停止朗读" aria-label="停止朗读">×</button>
 </div>
@@ -234,10 +260,7 @@
 <div id="trans-modal" hidden>
   <div class="tm-backdrop"></div>
   <div class="tm-panel" role="dialog" aria-modal="true" aria-labelledby="tm-title">
-    <div class="tm-head">
-      <h3 id="tm-title">翻译设置</h3>
-      <button class="tm-close" title="关闭" aria-label="关闭翻译设置">×</button>
-    </div>
+    <div class="tm-head"><h3 id="tm-title">翻译设置</h3><button class="tm-close" title="关闭" aria-label="关闭翻译设置">×</button></div>
     <div class="tm-tabs" role="tablist" aria-label="设置分组">
       <button type="button" class="tm-tab active" role="tab" aria-selected="true" data-tm-tab="quick">快速翻译</button>
       <button type="button" class="tm-tab" role="tab" aria-selected="false" data-tm-tab="glossary-tts">术语与语音</button>
@@ -246,19 +269,11 @@
     <div class="tm-body">
       <div id="tm-pane-quick" class="tm-pane" role="tabpanel">
         <div class="tm-langs">
-          <label class="tm-field">
-            <span>原文语言</span>
-            <select id="tm-src-lang"></select>
-          </label>
-          <label class="tm-field">
-            <span>译文语言</span>
-            <select id="tm-tgt-lang"></select>
-          </label>
+          <label class="tm-field"><span>原文语言</span><select id="tm-src-lang"></select></label>
+          <label class="tm-field"><span>译文语言</span><select id="tm-tgt-lang"></select></label>
         </div>
         <p class="tm-hint">论文是哪种语言就选哪种；不确定就保持「自动检测」。译文语言同时决定 PDF 双语版的目标语言。</p>
-
-        <label class="tm-field">
-          <span>翻译服务</span>
+        <label class="tm-field"><span>翻译服务</span>
           <select id="tm-service">
             <optgroup label="稳定官方 / 本地模型通道（可控稳定，推荐长文与论文）">
               <option value="openai">OpenAI 兼容接口（DeepSeek / GPT / 本地 Ollama）</option>
@@ -270,7 +285,6 @@
           </select>
         </label>
         <p class="tm-hint" id="tm-channel-note">当前为社区免配免费通道：无需 Key 即可使用，若遇限流建议切换 OpenAI 兼容稳定接口。</p>
-
         <div id="tm-openai" class="tm-openai">
           <div class="tm-presets" role="group" aria-label="常用服务商预设">
             <span class="tm-presets-label">快速预设：</span>
@@ -278,32 +292,20 @@
             <button type="button" class="btn btn-mini" data-tm-preset="openai">OpenAI</button>
             <button type="button" class="btn btn-mini" data-tm-preset="ollama">本地 Ollama</button>
           </div>
-          <label class="tm-field">
-            <span>Base URL</span>
-            <input id="tm-base" type="text" spellcheck="false" placeholder="https://api.deepseek.com/v1">
-          </label>
-          <label class="tm-field">
-            <span>API Key</span>
-            <input id="tm-key" type="password" spellcheck="false" placeholder="sk-…（只保存在本机）">
-          </label>
+          <label class="tm-field"><span>Base URL</span><input id="tm-base" type="text" spellcheck="false" placeholder="https://api.deepseek.com/v1"></label>
+          <label class="tm-field"><span>API Key</span><input id="tm-key" type="password" spellcheck="false" placeholder="sk-…（只保存在本机）"></label>
           <div class="tm-row">
             <span class="tm-hint" id="tm-key-state">Key 不会通过接口返回，只在本机保存。</span>
             <button id="tm-key-clear" class="btn btn-mini" type="button" disabled>清除已保存的 Key</button>
           </div>
-          <label class="tm-field">
-            <span>模型</span>
-            <input id="tm-model" type="text" spellcheck="false" placeholder="deepseek-chat">
-          </label>
+          <label class="tm-field"><span>模型</span><input id="tm-model" type="text" spellcheck="false" placeholder="deepseek-chat"></label>
           <p class="tm-hint">DeepSeek：Base URL 填 <code>https://api.deepseek.com/v1</code>，模型填 <code>deepseek-chat</code>；本地 Ollama 无需填写 Key。</p>
         </div>
-
         <div class="tm-row tm-test-row">
           <button id="tm-test-conn" type="button" class="btn btn-mini">测试连接</button>
           <span id="tm-test-result" class="tm-test-result" aria-live="polite"></span>
         </div>
-
-        <label class="tm-field">
-          <span>译文风格预设</span>
+        <label class="tm-field"><span>译文风格预设</span>
           <select id="tm-style">
             <option value="academic">学术严谨（保留公式/变量/术语）</option>
             <option value="technical">技术精确（保留 API/代码标识）</option>
@@ -317,44 +319,30 @@
         <div class="tm-glossary-box">
           <div class="tm-glossary-head">
             <span class="tm-glossary-title">个人专业术语表</span>
-            <select id="tm-glossary-scope" class="tm-scope-select" aria-label="术语表作用域">
-              <option value="global">全局默认</option>
-              <option value="dir">当前目录</option>
-            </select>
+            <select id="tm-glossary-scope" class="tm-scope-select" aria-label="术语表作用域"><option value="global">全局默认</option><option value="dir">当前目录</option></select>
           </div>
           <div class="tm-hint path-mono" id="tm-glossary-dir-label" hidden></div>
           <textarea id="tm-glossary-text" class="tm-textarea" rows="5" spellcheck="false" placeholder="每行一条：&#10;transformer = 变换器&#10;attention = 注意力机制&#10;FolioPrism = [不翻译]"></textarea>
-          <div class="tm-row tm-glossary-foot">
-            <span class="tm-hint" id="tm-glossary-count">0 条术语 · 格式：<code>原词 = 译法</code> 或 <code>原词 = [不翻译]</code></span>
-          </div>
+          <div class="tm-row tm-glossary-foot"><span class="tm-hint" id="tm-glossary-count">0 条术语 · 格式：<code>原词 = 译法</code> 或 <code>原词 = [不翻译]</code></span></div>
         </div>
-
         <div class="tm-tts">
-          <label class="tm-field">
-            <span>语音朗读通道</span>
+          <label class="tm-field"><span>语音朗读通道</span>
             <select id="tm-tts-engine">
               <option value="auto">自动（优先 Edge 社区免费在线语音，断网自动切换本地离线语音）</option>
               <option value="edge">仅 Edge 在线语音（社区免配在线通道，需联网）</option>
               <option value="local">仅本地离线神经语音（完全断网可用，需安装 sherpa-onnx 离线引擎）</option>
             </select>
           </label>
-          <label class="tm-field">
-            <span>英文发音</span>
+          <label class="tm-field"><span>英文发音</span>
             <select id="tm-voice-en">
-              <option value="en-US-AriaNeural">Aria（女声，清晰）</option>
-              <option value="en-US-JennyNeural">Jenny（女声，亲切）</option>
-              <option value="en-US-GuyNeural">Guy（男声）</option>
-              <option value="en-US-AndrewNeural">Andrew（男声，自然）</option>
-              <option value="en-GB-SoniaNeural">Sonia（英式女声）</option>
-              <option value="en-GB-RyanNeural">Ryan（英式男声）</option>
+              <option value="en-US-AriaNeural">Aria（女声，清晰）</option><option value="en-US-JennyNeural">Jenny（女声，亲切）</option>
+              <option value="en-US-GuyNeural">Guy（男声）</option><option value="en-US-AndrewNeural">Andrew（男声，自然）</option>
+              <option value="en-GB-SoniaNeural">Sonia（英式女声）</option><option value="en-GB-RyanNeural">Ryan（英式男声）</option>
             </select>
           </label>
-          <label class="tm-field">
-            <span>中文发音</span>
+          <label class="tm-field"><span>中文发音</span>
             <select id="tm-voice-zh">
-              <option value="zh-CN-XiaoxiaoNeural">晓晓（女声）</option>
-              <option value="zh-CN-YunxiNeural">云希（男声）</option>
-              <option value="zh-CN-YunyangNeural">云扬（男声，新闻）</option>
+              <option value="zh-CN-XiaoxiaoNeural">晓晓（女声）</option><option value="zh-CN-YunxiNeural">云希（男声）</option><option value="zh-CN-YunyangNeural">云扬（男声，新闻）</option>
             </select>
           </label>
           <p class="tm-hint">Edge 语音属于社区免配在线通道，联网时支持多语母语音色；可选安装本地离线神经语音（sherpa-onnx · 中英混读），断网时无需退回机械音。播放栏可调 0.7×–1.3× 语速。</p>
@@ -363,26 +351,13 @@
 
       <div id="tm-pane-engines" class="tm-pane" role="tabpanel" hidden>
         <div id="tm-pdf-fallback-box" class="tm-check-row">
-          <label class="tm-check">
-            <input id="tm-pdf-fallback-google" type="checkbox" checked>
-            <span>Bing 失败时自动回退 Google（超时 15 秒自动中止；国内无法直连 Google 建议关闭）</span>
-          </label>
+          <label class="tm-check"><input id="tm-pdf-fallback-google" type="checkbox" checked><span>Bing 失败时自动回退 Google（超时 15 秒自动中止；国内无法直连 Google 建议关闭）</span></label>
         </div>
         <p class="tm-hint">阅读正文时，把鼠标停在单词上 2 秒（或选中文字停 2 秒），会自动弹出音标和中文释义。</p>
-
         <div class="tm-engine">
-          <div class="tm-row">
-            <strong>PDF 双语引擎</strong>
-            <span id="tm-engine-status" class="tm-status">检测中…</span>
-          </div>
-          <div class="tm-row">
-            <strong>语音朗读引擎（Edge 在线）</strong>
-            <span id="tm-tts-status" class="tm-status">检测中…</span>
-          </div>
-          <div class="tm-row">
-            <strong>离线神经语音引擎（sherpa-onnx）</strong>
-            <span id="tm-local-tts-status" class="tm-status">检测中…</span>
-          </div>
+          <div class="tm-row"><strong>PDF 双语引擎</strong><span id="tm-engine-status" class="tm-status">检测中…</span></div>
+          <div class="tm-row"><strong>语音朗读引擎（Edge 在线）</strong><span id="tm-tts-status" class="tm-status">检测中…</span></div>
+          <div class="tm-row"><strong>离线神经语音引擎（sherpa-onnx）</strong><span id="tm-local-tts-status" class="tm-status">检测中…</span></div>
           <p class="tm-hint">PDF 翻译基于开源项目 <b>PDFMathTranslate（pdf2zh）</b>：保留公式、图表、表格和分栏，生成「原文 + 译文」对照 PDF。PDF 翻译引擎与语音朗读引擎（edge-tts）可分别独立安装/修复，互不阻塞，约 1–3 分钟；离线语音引擎为按需可选项（约 150 MB），不占用安装包体积。</p>
           <div class="tm-row tm-engine-actions">
             <button id="tm-install" type="button" class="btn">安装 / 修复 PDF 引擎</button>
@@ -394,10 +369,7 @@
         </div>
       </div>
     </div>
-    <div class="tm-foot">
-      <span class="tm-hint">配置保存在 <code id="tm-datadir">…</code></span>
-      <button id="tm-save" class="btn btn-primary">保存设置</button>
-    </div>
+    <div class="tm-foot"><span class="tm-hint">配置保存在 <code id="tm-datadir">…</code></span><button id="tm-save" class="btn btn-primary">保存设置</button></div>
   </div>
 </div>
 

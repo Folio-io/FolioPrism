@@ -1,330 +1,178 @@
 /* ==========================================================================
-   FolioPrism（棱阅）—— 共享右侧工作区槽位（批注大纲 / 音视频伴读笔记 / 全局生词本共存）
+   FolioPrism（棱阅）—— 共享右侧工作区槽位（批注大纲 / 音视频笔记 / 生词本）
    ========================================================================== */
 
-import { $ } from '../core/dom.js';
+import { byId, onId, toggleCls, setButtonLabel, writeStore } from '../core/dom.js';
 import { LS } from '../core/state.js';
 
-const MIN_WIDTH = 260;
-const MAX_WIDTH = 560;
-const DEFAULT_WIDTH = 340;
-
+const MIN_W = 260, MAX_W = 560, DEFAULT_W = 340;
 let primarySlot = { mode: 'none', title: '', buttonLabel: '', actionsEl: null, bodyEl: null };
-let vocabSlot = null;
-let activeView = 'primary';
-let panelOpen = false;
-let initialized = false;
+let vocabSlot = null, activeView = 'primary', panelOpen = false, initialized = false, currentWidth = DEFAULT_W;
 
-const widthStorageKey = () => LS.rightPanelWidth || 'media-reader/rightPanelWidth';
+const widthKey = () => LS.rightPanelWidth || 'media-reader/rightPanelWidth';
+const clampW = (v) => { const n = Number(v); return Number.isFinite(n) ? Math.max(MIN_W, Math.min(MAX_W, Math.round(n))) : DEFAULT_W; };
+const canShow = () => (activeView === 'vocab' ? Boolean(vocabSlot) : primarySlot.mode !== 'none');
 
-function byId(id) {
-  if (typeof document === 'undefined') return null;
-  if (typeof document.getElementById === 'function') return document.getElementById(id);
-  const el = $('#' + id);
-  return el && el.id === id ? el : null;
+function applyWidth(w, persist) {
+  currentWidth = clampW(w);
+  document?.documentElement?.style?.setProperty?.('--right-panel-width', currentWidth + 'px');
+  if (persist) writeStore(widthKey(), String(currentWidth));
+  return currentWidth;
 }
 
-function clampWidth(val) {
-  const n = Number(val);
-  return Number.isFinite(n) ? Math.max(MIN_WIDTH, Math.min(MAX_WIDTH, Math.round(n))) : DEFAULT_WIDTH;
-}
-
-function applyPanelWidth(width, persist) {
-  const w = clampWidth(width);
-  const rootEl = typeof document !== 'undefined' ? document.documentElement : null;
-  if (rootEl && rootEl.style && typeof rootEl.style.setProperty === 'function') {
-    rootEl.style.setProperty('--right-panel-width', w + 'px');
-  }
-  if (persist) {
-    try {
-      if (typeof localStorage !== 'undefined') localStorage.setItem(widthStorageKey(), String(w));
-    } catch (_) { /* ignore */ }
-  }
-  return w;
-}
-
-function canShowActiveView() {
-  return activeView === 'vocab' ? Boolean(vocabSlot) : primarySlot.mode !== 'none';
-}
-
-function clearContainer(container) {
-  if (!container) return;
-  while (container.firstChild) {
-    if (typeof container.removeChild === 'function') container.removeChild(container.firstChild);
-    else if (typeof container.firstChild.remove === 'function') container.firstChild.remove();
-    else { container.innerHTML = ''; break; }
-  }
-  if (container.childNodes && container.childNodes.length) container.innerHTML = '';
-}
-
-function mountContent(container, nodeOrList) {
-  if (!container) return;
+function mountContent(box, nodeOrList) {
+  if (!box) return;
   const list = !nodeOrList ? [] : (Array.isArray(nodeOrList) ? nodeOrList.filter(Boolean) : [nodeOrList]);
-  if (list.length === 1 && container.childNodes && container.childNodes.length === 1 && container.childNodes[0] === list[0]) {
-    return;
+  if (list.length === 1 && box.childNodes?.length === 1 && box.childNodes[0] === list[0]) return;
+  while (box.firstChild) {
+    if (typeof box.removeChild === 'function') box.removeChild(box.firstChild);
+    else if (typeof box.firstChild.remove === 'function') box.firstChild.remove();
+    else { box.innerHTML = ''; break; }
   }
-  clearContainer(container);
-  for (const item of list) {
-    if (item && typeof container.appendChild === 'function') container.appendChild(item);
-  }
+  if (box.childNodes?.length) box.innerHTML = '';
+  for (const item of list) box.appendChild?.(item);
 }
 
 function mountActiveSlot() {
   const slot = activeView === 'vocab' ? vocabSlot : (primarySlot.mode !== 'none' ? primarySlot : null);
   const titleEl = byId('rp-title');
-  if (titleEl) titleEl.textContent = slot ? (slot.title || '') : '';
-  mountContent(byId('rp-actions'), slot ? slot.actionsEl : null);
-  mountContent(byId('rp-body'), slot ? slot.bodyEl : null);
+  if (titleEl) titleEl.textContent = slot?.title || '';
+  mountContent(byId('rp-actions'), slot?.actionsEl || null);
+  mountContent(byId('rp-body'), slot?.bodyEl || null);
 }
 
-function syncTabsDom() {
+function syncPanelDom() {
+  const show = panelOpen && canShow();
+  const panel = byId('right-panel');
+  if (panel) panel.hidden = !show;
+  toggleCls(document?.body, 'right-panel-open', show);
+
+  const syncBtn = (id, hidden, expanded) => {
+    const b = byId(id);
+    if (!b) return;
+    b.hidden = hidden;
+    b.setAttribute?.('aria-expanded', expanded ? 'true' : 'false');
+    toggleCls(b, 'active', expanded);
+  };
+  syncBtn('btn-right-panel', primarySlot.mode === 'none', show && activeView === 'primary');
+  syncBtn('btn-vocab-panel', !vocabSlot, show && activeView === 'vocab');
+
   const tabsEl = byId('rp-tabs');
   if (!tabsEl) return;
   const showTabs = primarySlot.mode !== 'none' && Boolean(vocabSlot);
   tabsEl.hidden = !showTabs;
-  clearContainer(tabsEl);
-  if (!showTabs || typeof document === 'undefined' || typeof document.createElement !== 'function') return;
-
-  const primaryLabel = primarySlot.buttonLabel || primarySlot.title || (primarySlot.mode === 'companion' ? '笔记' : '批注');
-  const vocabLabel = (vocabSlot && vocabSlot.title) || '生词本';
-  for (const d of [{ view: 'primary', label: primaryLabel }, { view: 'vocab', label: vocabLabel }]) {
+  mountContent(tabsEl, null);
+  if (!showTabs || typeof document?.createElement !== 'function') return;
+  const pLabel = primarySlot.buttonLabel || primarySlot.title || (primarySlot.mode === 'companion' ? '笔记' : '批注');
+  for (const [view, label] of [['primary', pLabel], ['vocab', vocabSlot?.title || '生词本']]) {
     const btn = document.createElement('button');
-    btn.type = 'button';
-    btn.className = 'rp-tab' + (activeView === d.view ? ' active' : '');
-    btn.textContent = d.label;
-    if (typeof btn.setAttribute === 'function') {
-      btn.setAttribute('data-rp-view', d.view);
-      btn.setAttribute('role', 'tab');
-      btn.setAttribute('aria-selected', activeView === d.view ? 'true' : 'false');
-    }
-    if (typeof btn.addEventListener === 'function') {
-      btn.addEventListener('click', () => switchRightPanelView(d.view));
-    }
-    if (typeof tabsEl.appendChild === 'function') tabsEl.appendChild(btn);
+    btn.type = 'button'; btn.className = 'rp-tab' + (activeView === view ? ' active' : ''); btn.textContent = label;
+    btn.setAttribute?.('data-rp-view', view); btn.setAttribute?.('role', 'tab'); btn.setAttribute?.('aria-selected', String(activeView === view));
+    btn.addEventListener?.('click', () => switchRightPanelView(view));
+    tabsEl.appendChild?.(btn);
   }
-}
-
-function syncToggleBtn(el, hidden, expanded) {
-  if (!el) return;
-  el.hidden = hidden;
-  if (typeof el.setAttribute === 'function') el.setAttribute('aria-expanded', expanded ? 'true' : 'false');
-  if (el.classList && typeof el.classList.toggle === 'function') el.classList.toggle('active', expanded);
-}
-
-function syncPanelDom() {
-  const show = panelOpen && canShowActiveView();
-  const panel = byId('right-panel');
-  if (panel) panel.hidden = !show;
-
-  const body = typeof document !== 'undefined' ? document.body : null;
-  if (body && body.classList && typeof body.classList.toggle === 'function') {
-    body.classList.toggle('right-panel-open', show);
-  }
-
-  syncToggleBtn(byId('btn-right-panel'), primarySlot.mode === 'none', show && activeView === 'primary');
-  syncToggleBtn(byId('btn-vocab-panel'), !vocabSlot, show && activeView === 'vocab');
-  syncTabsDom();
-}
-
-function bindClick(id, fn) {
-  const el = byId(id);
-  if (el && typeof el.addEventListener === 'function') el.addEventListener('click', fn);
 }
 
 function initResizer(resizer) {
-  let dragging = false;
-  let activePointerId = null;
-  const finishDrag = (e) => {
+  let dragging = false, pid = null, rafId = 0, pendingW = 0;
+  const finish = (e) => {
     if (!dragging) return;
     dragging = false;
-    const pid = e && e.pointerId !== undefined ? e.pointerId : activePointerId;
-    if (pid !== null && pid !== undefined && typeof resizer.releasePointerCapture === 'function') {
-      try { resizer.releasePointerCapture(pid); } catch (_) { /* ignore */ }
-    }
-    activePointerId = null;
-    const body = typeof document !== 'undefined' ? document.body : null;
-    if (body && body.classList && typeof body.classList.remove === 'function') body.classList.remove('rp-resizing');
+    if (rafId && typeof cancelAnimationFrame === 'function') { cancelAnimationFrame(rafId); rafId = 0; }
+    if (pendingW) { applyWidth(pendingW, true); pendingW = 0; } else applyWidth(currentWidth, true);
+    const id = e?.pointerId ?? pid;
+    if (id != null) try { resizer.releasePointerCapture?.(id); } catch (_) {}
+    pid = null;
+    toggleCls(document?.body, 'rp-resizing', false);
   };
-
   resizer.addEventListener('pointerdown', (e) => {
-    if (e && e.button !== undefined && e.button !== 0) return;
-    if (e && typeof e.preventDefault === 'function') e.preventDefault();
-    dragging = true;
-    activePointerId = e && e.pointerId !== undefined ? e.pointerId : null;
-    if (activePointerId !== null && typeof resizer.setPointerCapture === 'function') {
-      try { resizer.setPointerCapture(activePointerId); } catch (_) { /* ignore */ }
-    }
-    const body = typeof document !== 'undefined' ? document.body : null;
-    if (body && body.classList && typeof body.classList.add === 'function') body.classList.add('rp-resizing');
+    if (e?.button !== undefined && e.button !== 0) return;
+    e?.preventDefault?.();
+    dragging = true; pid = e?.pointerId ?? null;
+    if (pid != null) try { resizer.setPointerCapture?.(pid); } catch (_) {}
+    toggleCls(document?.body, 'rp-resizing', true);
   });
-
   resizer.addEventListener('pointermove', (e) => {
-    if (!dragging || !e || typeof e.clientX !== 'number') return;
-    const vw =
-      (typeof window !== 'undefined' && window.innerWidth) ||
-      (typeof document !== 'undefined' && document.documentElement && document.documentElement.clientWidth) ||
-      1200;
-    applyPanelWidth(vw - e.clientX, true);
+    if (!dragging || typeof e?.clientX !== 'number') return;
+    const vw = window?.innerWidth || document?.documentElement?.clientWidth || 1200;
+    pendingW = vw - e.clientX;
+    if (typeof requestAnimationFrame === 'function') {
+      if (!rafId) rafId = requestAnimationFrame(() => { rafId = 0; if (pendingW) applyWidth(pendingW, false); });
+    } else applyWidth(pendingW, false);
   });
-
-  resizer.addEventListener('pointerup', finishDrag);
-  resizer.addEventListener('pointercancel', finishDrag);
-  resizer.addEventListener('lostpointercapture', finishDrag);
+  for (const ev of ['pointerup', 'pointercancel', 'lostpointercapture']) resizer.addEventListener(ev, finish);
 }
 
 export function initRightPanel() {
   if (initialized) return;
   initialized = true;
-
-  try {
-    if (typeof localStorage !== 'undefined') {
-      const saved = localStorage.getItem(widthStorageKey());
-      if (saved) applyPanelWidth(saved, false);
-    }
-  } catch (_) { /* ignore */ }
-
-  bindClick('btn-right-panel', () => toggleRightPanel());
-  bindClick('btn-vocab-panel', () => toggleVocabPanel());
-  bindClick('rp-close', () => closeRightPanel());
-
+  try { const saved = localStorage?.getItem(widthKey()); if (saved) applyWidth(saved, false); } catch (_) {}
+  onId('btn-right-panel', 'click', toggleRightPanel);
+  onId('btn-vocab-panel', 'click', toggleVocabPanel);
+  onId('rp-close', 'click', closeRightPanel);
   const resizer = byId('rp-resizer');
-  if (resizer && typeof resizer.addEventListener === 'function') initResizer(resizer);
-
-  if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
-    document.addEventListener('keydown', (e) => {
-      if (!e || e.key !== 'Escape' || e.defaultPrevented || !isRightPanelOpen()) return;
-      const vw = (typeof window !== 'undefined' && window.innerWidth) || 1200;
-      if (vw > 960) return;
-      const lb = byId('lightbox');
-      const tm = byId('trans-modal');
-      if ((lb && !lb.hidden) || (tm && !tm.hidden)) return;
-      closeRightPanel();
-    });
-  }
-
+  if (resizer?.addEventListener) initResizer(resizer);
+  document?.addEventListener?.('keydown', (e) => {
+    if (!e || e.key !== 'Escape' || e.defaultPrevented || !isRightPanelOpen() || (window?.innerWidth || 1200) > 960) return;
+    if ((byId('lightbox') && !byId('lightbox').hidden) || (byId('trans-modal') && !byId('trans-modal').hidden)) return;
+    closeRightPanel();
+  });
   syncPanelDom();
 }
 
-export function setRightPanelMode(mode, opts) {
-  const o = opts || {};
-  const nextMode = mode === 'annotations' || mode === 'companion' ? mode : 'none';
-
-  if (nextMode === 'none') {
+export function setRightPanelMode(mode, opts = {}) {
+  const next = mode === 'annotations' || mode === 'companion' ? mode : 'none';
+  if (next === 'none') {
     primarySlot = { mode: 'none', title: '', buttonLabel: '', actionsEl: null, bodyEl: null };
     const btn = byId('btn-right-panel');
-    if (btn) btn.hidden = true;
-    if (activeView === 'primary') {
-      panelOpen = false;
-      mountActiveSlot();
-    }
-    syncPanelDom();
-    return;
+    if (btn) { btn.hidden = true; if (btn.dataset) btn.dataset.badge = ''; }
+    if (activeView === 'primary') { panelOpen = false; mountActiveSlot(); }
+    return syncPanelDom();
   }
-
-  primarySlot = {
-    mode: nextMode,
-    title: o.title || '',
-    buttonLabel: o.buttonLabel || '侧栏',
-    actionsEl: o.actionsEl || null,
-    bodyEl: o.bodyEl || null,
-  };
-
+  primarySlot = { mode: next, title: opts.title || '', buttonLabel: opts.buttonLabel || '侧栏', actionsEl: opts.actionsEl || null, bodyEl: opts.bodyEl || null };
   const btn = byId('btn-right-panel');
   if (btn) {
     btn.hidden = false;
-    btn.textContent = primarySlot.buttonLabel;
+    setButtonLabel(btn, primarySlot.buttonLabel);
+    const tip = primarySlot.title || primarySlot.buttonLabel;
+    btn.title = tip;
+    btn.setAttribute?.('aria-label', tip);
+    if (next === 'companion' && btn.dataset) btn.dataset.badge = '';
   }
-
-  if (o.open === true) {
-    activeView = 'primary';
-    panelOpen = true;
-    mountActiveSlot();
-  } else if (activeView === 'primary') {
-    if (o.open === false) panelOpen = false;
-    mountActiveSlot();
-  }
-
+  if (opts.open === true) { activeView = 'primary'; panelOpen = true; mountActiveSlot(); }
+  else if (activeView === 'primary') { if (opts.open === false) panelOpen = false; mountActiveSlot(); }
   syncPanelDom();
 }
 
 export function registerVocabPanel({ title, actionsEl, bodyEl } = {}) {
-  vocabSlot = {
-    title: title || '生词本',
-    actionsEl: actionsEl || null,
-    bodyEl: bodyEl || null,
-  };
+  vocabSlot = { title: title || '生词本', actionsEl: actionsEl || null, bodyEl: bodyEl || null };
   if (activeView === 'vocab') mountActiveSlot();
   syncPanelDom();
 }
 
 export function switchRightPanelView(view) {
   const target = view === 'vocab' ? 'vocab' : 'primary';
-  if (target === 'vocab' && !vocabSlot) return false;
-  if (target === 'primary' && primarySlot.mode === 'none') return false;
-  activeView = target;
-  mountActiveSlot();
-  syncPanelDom();
+  if (target === 'vocab' ? !vocabSlot : primarySlot.mode === 'none') return false;
+  activeView = target; mountActiveSlot(); syncPanelDom();
   return true;
 }
 
 export function openRightPanel() {
   if (primarySlot.mode === 'none') return false;
-  activeView = 'primary';
-  panelOpen = true;
-  mountActiveSlot();
-  syncPanelDom();
+  activeView = 'primary'; panelOpen = true; mountActiveSlot(); syncPanelDom();
   return true;
 }
 
 export function openVocabPanel() {
   if (!vocabSlot) return false;
-  activeView = 'vocab';
-  panelOpen = true;
-  mountActiveSlot();
-  syncPanelDom();
+  activeView = 'vocab'; panelOpen = true; mountActiveSlot(); syncPanelDom();
   return true;
 }
 
-export function closeRightPanel() {
-  panelOpen = false;
-  syncPanelDom();
-}
-
-export function toggleRightPanel() {
-  if (primarySlot.mode === 'none') return false;
-  if (panelOpen && activeView === 'primary') {
-    panelOpen = false;
-  } else {
-    activeView = 'primary';
-    panelOpen = true;
-    mountActiveSlot();
-  }
-  syncPanelDom();
-  return panelOpen && activeView === 'primary';
-}
-
-export function toggleVocabPanel() {
-  if (!vocabSlot) return false;
-  if (panelOpen && activeView === 'vocab') {
-    closeRightPanel();
-    return false;
-  }
-  return openVocabPanel();
-}
-
-export function isRightPanelOpen() {
-  return panelOpen && canShowActiveView();
-}
-
-export function getRightPanelMode() {
-  return primarySlot.mode;
-}
-
-export function getActiveRightPanelView() {
-  return activeView;
-}
-
-export function clearRightPanel(modeFilter) {
-  if (modeFilter && primarySlot.mode !== modeFilter) return;
-  setRightPanelMode('none', { open: false, title: '' });
-}
+export function closeRightPanel() { panelOpen = false; syncPanelDom(); }
+export function toggleRightPanel() { return primarySlot.mode === 'none' ? false : (panelOpen && activeView === 'primary' ? (closeRightPanel(), false) : openRightPanel()); }
+export function toggleVocabPanel() { return !vocabSlot ? false : (panelOpen && activeView === 'vocab' ? (closeRightPanel(), false) : openVocabPanel()); }
+export const isRightPanelOpen = () => panelOpen && canShow();
+export const getRightPanelMode = () => primarySlot.mode;
+export const getActiveRightPanelView = () => activeView;
+export function clearRightPanel(modeFilter) { if (!modeFilter || primarySlot.mode === modeFilter) setRightPanelMode('none', { open: false, title: '' }); }
