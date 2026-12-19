@@ -19,6 +19,15 @@ const TTS_ERR_MSG = '语音引擎不可用，请检查网络或在「翻译设�
 const PROSE_SEL = '#content h1, #content h2, #content h3, #content h4, #content p, #content li, #content figcaption';
 let ttsLoadToken = 0;
 
+function syncReadButton(active, paused) {
+  const btn = $('#btn-read');
+  if (!btn) return;
+  btn.classList.toggle('active', Boolean(active));
+  btn.setAttribute?.('aria-pressed', active ? 'true' : 'false');
+  if (btn.dataset) btn.dataset.ttsState = !active ? 'idle' : (paused ? 'paused' : 'playing');
+  btn.title = !active ? '朗读全文（Edge 神经语音，可暂停和调语速）' : (paused ? '继续朗读' : '暂停朗读');
+}
+
 function recordMetricStart(how) {
   if (!tts.lastMetric || tts.lastMetric.playingAt) return;
   const now = performance.now();
@@ -62,7 +71,7 @@ export async function speakOne(text, el, opts) {
   });
   setTtsCurrent(el || null);
   if ($('#tts-bar')) $('#tts-bar').hidden = true;
-  $('#btn-read')?.classList.remove('active');
+  syncReadButton(false, false);
 
   for (let k = 0; k < chunks.length; k++) {
     if (seq !== tts.seq) return;
@@ -138,7 +147,7 @@ export function updateTtsBar(seg) {
   $('#tts-caption').textContent = seg?.text ? seg.text.slice(0, 200) : '';
   $('#tts-count').textContent = tts.index >= 0 ? `第 ${tts.index + 1} / ${tts.segments.length} 句${seg?.page ? ` · 第 ${seg.page} 页` : ''}` : '';
   $('#tts-play').textContent = tts.paused ? '▶' : '⏸';
-  $('#btn-read').classList.add('active');
+  syncReadButton(true, tts.paused);
 }
 
 export function playSegment(i) {
@@ -186,7 +195,7 @@ export function stopTts() {
   Object.assign(tts, { mode: 'idle', segments: [], index: -1, playing: false, paused: false, loading: false, lastMetric: null });
   clearTtsCurrent();
   if ($('#tts-bar')) $('#tts-bar').hidden = true;
-  $('#btn-read')?.classList.remove('active');
+  syncReadButton(false, false);
 }
 
 export function finishArticle() { stopTts(); toast('朗读完成'); }
@@ -199,7 +208,7 @@ export async function startArticle() {
   Object.assign(tts, { loading: true, lastMetric: null, mode: 'article', segments: [], index: -1, playing: false, paused: false });
   clearTtsCurrent();
   if ($('#tts-bar')) $('#tts-bar').hidden = false;
-  $('#tts-caption').textContent = '正在准备语音…'; $('#tts-count').textContent = ''; $('#btn-read').classList.add('active');
+  $('#tts-caption').textContent = '正在准备语音…'; $('#tts-count').textContent = ''; syncReadButton(true, false);
   try {
     const segs = await buildArticleSegments();
     if (token !== tts.seq) return;

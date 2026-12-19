@@ -2,7 +2,7 @@
    FolioPrism（棱阅）—— 共享右侧工作区槽位（批注大纲 / 音视频笔记 / 生词本）
    ========================================================================== */
 
-import { byId, onId, toggleCls, writeStore } from '../core/dom.js';
+import { byId, onId, toggleCls, setButtonLabel, writeStore } from '../core/dom.js';
 import { LS } from '../core/state.js';
 
 const MIN_W = 260, MAX_W = 560, DEFAULT_W = 340;
@@ -124,13 +124,21 @@ export function setRightPanelMode(mode, opts = {}) {
   const next = mode === 'annotations' || mode === 'companion' ? mode : 'none';
   if (next === 'none') {
     primarySlot = { mode: 'none', title: '', buttonLabel: '', actionsEl: null, bodyEl: null };
-    const btn = byId('btn-right-panel'); if (btn) btn.hidden = true;
+    const btn = byId('btn-right-panel');
+    if (btn) { btn.hidden = true; if (btn.dataset) btn.dataset.badge = ''; }
     if (activeView === 'primary') { panelOpen = false; mountActiveSlot(); }
     return syncPanelDom();
   }
   primarySlot = { mode: next, title: opts.title || '', buttonLabel: opts.buttonLabel || '侧栏', actionsEl: opts.actionsEl || null, bodyEl: opts.bodyEl || null };
   const btn = byId('btn-right-panel');
-  if (btn) { btn.hidden = false; btn.textContent = primarySlot.buttonLabel; }
+  if (btn) {
+    btn.hidden = false;
+    setButtonLabel(btn, primarySlot.buttonLabel);
+    const tip = primarySlot.title || primarySlot.buttonLabel;
+    btn.title = tip;
+    btn.setAttribute?.('aria-label', tip);
+    if (next === 'companion' && btn.dataset) btn.dataset.badge = '';
+  }
   if (opts.open === true) { activeView = 'primary'; panelOpen = true; mountActiveSlot(); }
   else if (activeView === 'primary') { if (opts.open === false) panelOpen = false; mountActiveSlot(); }
   syncPanelDom();

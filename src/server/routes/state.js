@@ -10,7 +10,7 @@ const { openAppDb, attachServerClose } = require('../db');
 const MAX_STATE_BYTES = 4 * 1024 * 1024, MAX_AUTO_BACKUPS = 5;
 const ALLOWED_STATE_KEYS = new Set([
   'media-reader/theme', 'media-reader/font', 'media-reader/pdfZoom', 'media-reader/wide', 'media-reader/tocOff',
-  'media-reader/lastRoot', 'media-reader/lastFile', 'media-reader/scroll', 'media-reader/bilingualMode',
+  'media-reader/sidebarWidth', 'media-reader/lastRoot', 'media-reader/lastFile', 'media-reader/scroll', 'media-reader/bilingualMode',
   'media-reader/continueFiles', 'media-reader/videoProgress', 'media-reader/rightPanelWidth', 'media-reader/annotations',
   'media-reader/tabs', 'media-reader/onboarded', 'media-reader/vocab', 'media-reader/favorites', 'media-reader/workspaces',
   'media-reader/activeWorkspace', 'media-reader/sidebarTab', 'media-reader/outlineListTab',

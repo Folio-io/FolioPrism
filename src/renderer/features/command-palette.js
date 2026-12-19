@@ -187,6 +187,10 @@ export function initCommandPalette({ commands = [], openFile = null } = {}) {
   initialized = true;
   if (typeof document === 'undefined' || typeof document.addEventListener !== 'function') return;
 
+  if (typeof document.getElementById === 'function') {
+    document.getElementById('btn-cmd-capsule')?.addEventListener?.('click', () => openCommandPalette(''));
+  }
+
   document.addEventListener('keydown', (e) => {
     const key = String(e?.key || '').toLowerCase();
     if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && key === 'k') {

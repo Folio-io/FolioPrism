@@ -8,12 +8,13 @@ export const state = {
   config: null, root: null, currentFile: null, tocLinks: [], lightboxItems: [], lightboxIndex: 0,
   scale: 1, tx: 0, ty: 0, translatable: false, docLang: '', activeBlobUrl: '', activeBlobUrls: [],
   isWebLocalFile: false, systemTextScale: 1, pdfZoom: 100, onPdfZoomChanged: null, onPdfConfigChanged: null,
-  pdfFlow: null, selectionBarOpen: false,
+  pdfFlow: null, selectionBarOpen: false, statusInfo: null,
 };
 
 export const LS = {
   theme: 'media-reader/theme', font: 'media-reader/font', pdfZoom: 'media-reader/pdfZoom',
-  wide: 'media-reader/wide', tocOff: 'media-reader/tocOff', lastRoot: 'media-reader/lastRoot',
+  wide: 'media-reader/wide', tocOff: 'media-reader/tocOff', sidebarWidth: 'media-reader/sidebarWidth',
+  lastRoot: 'media-reader/lastRoot',
   lastFile: 'media-reader/lastFile', scroll: 'media-reader/scroll', bilingual: 'media-reader/bilingualMode',
   continueFiles: 'media-reader/continueFiles', video: 'media-reader/videoProgress',
   rightPanelWidth: 'media-reader/rightPanelWidth', annotations: 'media-reader/annotations',

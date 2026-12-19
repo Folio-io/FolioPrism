@@ -2,11 +2,11 @@
    FolioPrism（棱阅）—— 轻量原生 EPUB 阅读渲染器（完整接入双语 / 查词 / 批注 / TTS）
    ========================================================================== */
 
-import { $, escapeHtml, writeStore, toast } from '../core/dom.js';
+import { $, $$, escapeHtml, baseName, writeStore, toast } from '../core/dom.js';
 import { state, actions, getOpenSeq } from '../core/state.js';
 import { api } from '../core/api.js';
 import { sanitizeHtml } from '../core/sanitize.js';
-import { clearToc, settleImages, finalizeProseDocument } from './prose.js';
+import { clearToc, buildToc, fixLinks, enhanceCode, hasReadableProseBlocks, settleImages, bindZoom } from './prose.js';
 
 const EPUB_CHAPTER_PREFIX = 'media-reader/epubChapter:';
 
@@ -54,7 +54,24 @@ export async function renderEpub(filePath, opts = {}) {
     if (selectEl) selectEl.value = String(currentIdx);
     if (prevBtn) prevBtn.disabled = currentIdx <= 0;
     if (nextBtn) nextBtn.disabled = currentIdx >= meta.chapters.length - 1;
-    finalizeProseDocument({ filePath, rawText: bodyEl.textContent || '' });
+    state.lightboxItems = [];
+    $$('img', bodyEl).forEach((img) => {
+      const src = img.getAttribute?.('src') || img.src || '';
+      if (!src) return;
+      if (/^https?:/i.test(src)) img.referrerPolicy = 'no-referrer';
+      bindZoom(img, state.lightboxItems.push({ src, caption: img.getAttribute?.('alt') || '' }) - 1);
+    });
+    fixLinks('');
+    enhanceCode();
+    buildToc();
+    actions.enhanceTts?.();
+    state.translatable = hasReadableProseBlocks();
+    const rawText = bodyEl.textContent || '';
+    if (rawText) actions.detectDocLanguage?.(rawText, filePath);
+    actions.setStatusBar?.({
+      path: filePath, name: meta.title || baseName(filePath), format: 'EPUB',
+      extra: `第 ${currentIdx + 1}/${meta.chapters.length} 章`,
+    });
     window.scrollTo({ top: 0, left: 0, behavior: 'instant' });
     await settleImages();
     actions.onDocContentMutated?.();

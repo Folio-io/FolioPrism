@@ -65,9 +65,10 @@ export function initVideoProgress() {
   }, true);
 }
 
-export function renderImageFile(filePath, customUrl, displayMeta) {
-  const c = $('#content'), url = customUrl || rawUrl(filePath), name = baseName(filePath);
+export function renderImageFile(filePath, customUrl, displayMeta, sizeBytes) {
+  const c = $('#content'), url = customUrl || rawUrl(filePath), name = baseName(filePath), ext = extOf(filePath);
   c.innerHTML = `<div class="doc-meta">${escapeHtml(displayMeta || filePath)}</div>`;
+  actions.setStatusBar?.({ path: filePath, name, size: sizeBytes, format: ext ? `图片 (${ext.toUpperCase()})` : '图片', localPreview: Boolean(state.isWebLocalFile) });
   const fig = document.createElement('figure'); fig.className = 'md-figure';
   const img = document.createElement('img'); img.alt = name;
   state.lightboxItems = [];
@@ -85,22 +86,27 @@ export function renderImageFile(filePath, customUrl, displayMeta) {
   clearToc();
 }
 
-function mountMediaView(kind, filePath, displayMeta, fig) {
-  const c = $('#content');
+function mountMediaView(kind, filePath, displayMeta, fig, sizeBytes) {
+  const c = $('#content'), ext = extOf(filePath);
   c.innerHTML =
-    `<div class="doc-meta"><span class="doc-meta-path">${escapeHtml(displayMeta || filePath)}</span>` +
+    `<div class="doc-meta media-meta-bar"><span class="doc-meta-path">${escapeHtml(displayMeta || filePath)}</span>` +
     '<button type="button" class="btn btn-mini media-note-btn" id="media-note-toggle">📝 伴读笔记</button></div>';
   c.querySelector('#media-note-toggle')?.addEventListener?.('click', () => actions.toggleCompanionNote?.());
   c.appendChild(fig);
   clearToc();
+  actions.setStatusBar?.({
+    path: filePath, name: baseName(filePath), size: sizeBytes,
+    format: `${kind === 'video' ? '视频' : '音频'}${ext ? ' (' + ext.toUpperCase() + ')' : ''}`,
+    localPreview: Boolean(state.isWebLocalFile),
+  });
   actions.onMediaOpened?.({ filePath, kind, isLocal: Boolean(state.isWebLocalFile) });
 }
 
-export function renderVideoFile(filePath, customUrl, displayMeta) {
-  mountMediaView('video', filePath, displayMeta, createVideoFigure(customUrl || rawUrl(filePath)));
+export function renderVideoFile(filePath, customUrl, displayMeta, sizeBytes) {
+  mountMediaView('video', filePath, displayMeta, createVideoFigure(customUrl || rawUrl(filePath)), sizeBytes);
 }
 
-export function renderAudioFile(filePath, customUrl, displayMeta) {
+export function renderAudioFile(filePath, customUrl, displayMeta, sizeBytes) {
   const url = customUrl || rawUrl(filePath), name = baseName(filePath), ext = (extOf(filePath) || 'audio').toUpperCase();
   const fig = document.createElement('figure');
   fig.className = 'audio-embed';
@@ -108,7 +114,7 @@ export function renderAudioFile(filePath, customUrl, displayMeta) {
     `<div class="audio-card"><div class="audio-head"><span class="audio-ico" aria-hidden="true">🎵</span>` +
     `<div class="audio-meta"><div class="audio-title">${escapeHtml(name)}</div><div class="audio-sub">${escapeHtml(ext)} 音频文件</div></div></div>` +
     `<div class="audio-frame"><audio controls preload="metadata" src="${escapeAttr(url)}"></audio></div></div>`;
-  mountMediaView('audio', filePath, displayMeta, fig);
+  mountMediaView('audio', filePath, displayMeta, fig, sizeBytes);
 }
 
 export function renderUnsupported(filePath, title, desc, isLocalPreview) {

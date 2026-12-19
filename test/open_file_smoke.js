@@ -290,6 +290,8 @@ async function run() {
           isElectron: Boolean(native && native.isElectron),
           hasPathForFile: Boolean(native && typeof native.pathForFile === 'function'),
           hasSystemTextScale: Boolean(native && typeof native.systemTextScale === 'function'),
+          hasPopupAppMenu: Boolean(native && typeof native.popupAppMenu === 'function'),
+          hasSetTitleBarTheme: Boolean(native && typeof native.setTitleBarTheme === 'function'),
           hasNodeRequire: typeof window.require !== 'undefined',
           hasNodeProcess: typeof window.process !== 'undefined',
           appName: info && info.name,
@@ -299,6 +301,8 @@ async function run() {
     assert.equal(sandboxState.isElectron, true, 'P0-1: window.readerNative.isElectron must be true under sandbox');
     assert.equal(sandboxState.hasPathForFile, true, 'P0-1: pathForFile must be exposed under sandbox');
     assert.equal(sandboxState.hasSystemTextScale, true, 'P0-1: systemTextScale must be exposed under sandbox');
+    assert.equal(sandboxState.hasPopupAppMenu, true, 'P0-1: popupAppMenu must be exposed under sandbox');
+    assert.equal(sandboxState.hasSetTitleBarTheme, true, 'P0-1: setTitleBarTheme must be exposed under sandbox');
     assert.equal(sandboxState.hasNodeRequire, false, 'P0-1: renderer must not expose window.require');
     assert.equal(sandboxState.hasNodeProcess, false, 'P0-1: renderer must not expose window.process');
     assert.equal(sandboxState.appName, 'FolioPrism', 'P0-1: appInfo IPC must work under sandbox');
@@ -350,7 +354,7 @@ async function run() {
     assert.equal(clearedDisk.openai.apiKeyEncrypted, undefined);
     console.log('PASS [' + (PACKAGED ? 'packaged' : 'source') + '] P0-3 Electron safeStorage migration & encrypted persistence');
 
-    // 验证顶栏视图/文件/路径栏已按方案精简、全文件夹树与右侧栏已移除、目录已移入左侧边栏
+    // 验证顶部双层融合顶栏、居中 Ctrl+K 胶囊、固定目录开关、左侧调宽分割线与底部状态栏
     const layoutState = await cdp.eval(`
       (() => {
         const removedIds = [
@@ -369,48 +373,80 @@ async function run() {
           'btn-toggle-deps',
           'btn-refresh',
           'toc-rail',
+          'btn-toc',
+          'btn-web-open-file',
+          'web-view-menu',
+          'titlebar',
         ];
         const removedFound = removedIds.filter((id) => Boolean(document.getElementById(id)));
-        const webOpenBtn = document.getElementById('btn-web-open-file');
-        const webViewMenu = document.getElementById('web-view-menu');
         const sidebar = document.getElementById('sidebar');
-        const btnToc = document.getElementById('btn-toc');
         const btnTocExpand = document.getElementById('btn-toc-expand');
+        const cmdCapsule = document.getElementById('btn-cmd-capsule');
 
         const beforeOff = document.body.classList.contains('toc-off');
-        btnToc.click();
+        const beforeActive = Boolean(btnTocExpand && btnTocExpand.classList.contains('active'));
+        btnTocExpand.click();
         const afterCollapse = document.body.classList.contains('toc-off');
+        const afterCollapseActive = Boolean(btnTocExpand && btnTocExpand.classList.contains('active'));
         btnTocExpand.click();
         const afterExpand = document.body.classList.contains('toc-off');
+        const afterExpandActive = Boolean(btnTocExpand && btnTocExpand.classList.contains('active'));
+
+        cmdCapsule.click();
+        const paletteOpen = Boolean(document.getElementById('cmd-palette-overlay') && !document.getElementById('cmd-palette-overlay').hidden);
+        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+        const paletteClosed = Boolean(document.getElementById('cmd-palette-overlay') && document.getElementById('cmd-palette-overlay').hidden);
 
         return {
           removedFound,
+          isElectronClass: document.body.classList.contains('is-electron'),
+          hasTopbar: Boolean(document.getElementById('topbar')),
+          hasPrismLogo: Boolean(document.querySelector('#topbar svg.logo-mark')),
+          hasTabbarActions: Boolean(document.querySelector('#tabbar .tabbar-actions #btn-new-tab') && document.querySelector('#tabbar .tabbar-actions #btn-ai-draft')),
+          hasAppMenuBtn: Boolean(document.getElementById('btn-app-menu')),
+          hasCmdCapsule: Boolean(cmdCapsule),
           hasReadBtn: Boolean(document.getElementById('btn-read')),
           hasBilingualBtn: Boolean(document.getElementById('btn-bilingual')),
+          hasSettingsBtn: Boolean(document.getElementById('btn-settings-menu')),
           hasThemeBtn: Boolean(document.getElementById('btn-theme')),
-          webOpenHidden: Boolean(webOpenBtn && webOpenBtn.hidden),
-          webViewHidden: Boolean(webViewMenu && webViewMenu.hidden),
+          hasStatusbar: Boolean(document.getElementById('statusbar')),
           sidebarHasContinue: Boolean(sidebar && sidebar.querySelector('#continue')),
-          sidebarHasBtnToc: Boolean(sidebar && sidebar.querySelector('#btn-toc')),
+          sidebarHasResizer: Boolean(sidebar && sidebar.querySelector('#sb-resizer')),
           sidebarHasToc: Boolean(sidebar && sidebar.querySelector('#toc')),
           beforeOff,
+          beforeActive,
           afterCollapse,
+          afterCollapseActive,
           afterExpand,
+          afterExpandActive,
+          paletteOpen,
+          paletteClosed,
         };
       })()
     `);
     assert.deepStrictEqual(layoutState.removedFound, [], 'removed controls must not exist in DOM');
+    assert.equal(layoutState.isElectronClass, true, 'body must carry .is-electron in Electron');
+    assert.equal(layoutState.hasTopbar, true, '#topbar must exist');
+    assert.equal(layoutState.hasPrismLogo, true, 'inline prism SVG logo must exist in #topbar');
+    assert.equal(layoutState.hasTabbarActions, true, '#tabbar must contain .tabbar-actions');
+    assert.equal(layoutState.hasAppMenuBtn, true, '#btn-app-menu must exist');
+    assert.equal(layoutState.hasCmdCapsule, true, '#btn-cmd-capsule must exist');
     assert.equal(layoutState.hasReadBtn, true, '#btn-read must remain in topbar');
     assert.equal(layoutState.hasBilingualBtn, true, '#btn-bilingual must remain in topbar');
-    assert.equal(layoutState.hasThemeBtn, true, '#btn-theme must remain in topbar');
-    assert.equal(layoutState.webOpenHidden, true, 'Web-only #btn-web-open-file must remain hidden in Electron');
-    assert.equal(layoutState.webViewHidden, true, 'Web-only #web-view-menu must remain hidden in Electron');
+    assert.equal(layoutState.hasSettingsBtn, true, '#btn-settings-menu must exist in topbar');
+    assert.equal(layoutState.hasThemeBtn, true, '#btn-theme must remain in settings menu');
+    assert.equal(layoutState.hasStatusbar, true, '#statusbar must exist');
     assert.equal(layoutState.sidebarHasContinue, true, 'left #sidebar must retain #continue');
-    assert.equal(layoutState.sidebarHasBtnToc, true, 'left #sidebar must contain #btn-toc');
+    assert.equal(layoutState.sidebarHasResizer, true, 'left #sidebar must contain #sb-resizer');
     assert.equal(layoutState.sidebarHasToc, true, 'left #sidebar must contain #toc');
     assert.equal(layoutState.beforeOff, false, 'left TOC sidebar starts expanded');
-    assert.equal(layoutState.afterCollapse, true, 'clicking #btn-toc collapses sidebar');
-    assert.equal(layoutState.afterExpand, false, 'clicking #btn-toc-expand restores sidebar');
+    assert.equal(layoutState.beforeActive, true, '#btn-toc-expand starts active');
+    assert.equal(layoutState.afterCollapse, true, 'clicking #btn-toc-expand collapses sidebar');
+    assert.equal(layoutState.afterCollapseActive, false, '#btn-toc-expand clears active when collapsed');
+    assert.equal(layoutState.afterExpand, false, 'clicking #btn-toc-expand again restores sidebar');
+    assert.equal(layoutState.afterExpandActive, true, '#btn-toc-expand restores active when expanded');
+    assert.equal(layoutState.paletteOpen, true, 'clicking #btn-cmd-capsule opens command palette');
+    assert.equal(layoutState.paletteClosed, true, 'Escape closes command palette');
 
     const textCases = [
       { path: utf8Txt, expect: 'UTF-8 提交说明：Hello FolioPrism', expectEnc: 'utf-8', label: 'UTF-8 .txt' },
@@ -433,6 +469,7 @@ async function run() {
         (async () => {
           const ok = await window.__reader.openFile(${JSON.stringify(tc.path)});
           const c = document.querySelector('#content');
+          const docMetaEl = c.querySelector('.doc-meta');
           return {
             ok,
             ready: Boolean(window.__reader.ready),
@@ -440,7 +477,9 @@ async function run() {
             fileCodeBlocks: c.querySelectorAll('.code-block.file-code').length,
             copyButtons: c.querySelectorAll('button.code-copy').length,
             text: c.textContent || '',
-            meta: (c.querySelector('.doc-meta') || {}).textContent || '',
+            meta: (docMetaEl || {}).textContent || '',
+            metaDisplay: docMetaEl ? getComputedStyle(docMetaEl).display : '',
+            statusMeta: (document.getElementById('statusbar-meta') || {}).textContent || '',
           };
         })()
       `);
@@ -452,6 +491,8 @@ async function run() {
       assert.ok(res.text.includes(tc.expect), tc.label + ': missing expected text');
       assert.ok(!res.text.includes('\uFEFF'), tc.label + ': BOM char should be stripped');
       assert.ok(res.meta.includes(tc.expectEnc), tc.label + ': doc-meta should show encoding ' + tc.expectEnc);
+      assert.equal(res.metaDisplay, 'none', tc.label + ': pure-doc .doc-meta must be visually hidden');
+      assert.ok(res.statusMeta.includes(tc.expectEnc), tc.label + ': #statusbar-meta should show encoding ' + tc.expectEnc);
       console.log('PASS [' + (PACKAGED ? 'packaged' : 'source') + '] ' + tc.label);
     }
 
@@ -461,6 +502,12 @@ async function run() {
         const ok = await window.__reader.openFile(${JSON.stringify(sampleMd)});
         const c = document.querySelector('#content');
         const tags = Array.from(c.children).map((el) => el.tagName + (el.className ? '.' + el.className.split(' ').join('.') : ''));
+        const lRect = document.querySelector('#topbar .tb-left').getBoundingClientRect();
+        const mRect = document.querySelector('#topbar .tb-mid').getBoundingClientRect();
+        const rRect = document.querySelector('#topbar .tb-right').getBoundingClientRect();
+        const tbRect = document.getElementById('tabbar').getBoundingClientRect();
+        const rightSvgsOk = ['btn-read', 'btn-bilingual', 'btn-star-current', 'btn-right-panel', 'btn-vocab-panel', 'btn-ai-assistant', 'btn-settings-menu']
+          .every((id) => Boolean(document.getElementById(id)?.querySelector('svg')));
         return {
           ok,
           ready: Boolean(window.__reader.ready),
@@ -472,6 +519,9 @@ async function run() {
           leftTocItems: document.querySelectorAll('#sidebar #toc a').length,
           tags,
           text: c.textContent || '',
+          noOverlap: lRect.right <= mRect.left + 1 && mRect.right <= rRect.left + 1 && rRect.right <= window.innerWidth - 140,
+          tabbarBelowTopbar: Math.round(tbRect.top) >= 43 && Math.round(tbRect.height) >= 34,
+          rightSvgsOk,
         };
       })()
     `);
@@ -484,6 +534,9 @@ async function run() {
     assert.equal(mdRes.copyButtons, 1, 'Markdown must render 1 copy button');
     assert.ok(mdRes.leftTocItems >= 1, 'Markdown headings must populate #sidebar #toc');
     assert.ok(mdRes.text.includes('const prism = "ok";'));
+    assert.equal(mdRes.noOverlap, true, 'Plan B topbar groups must have zero overlap and stay clear of window controls');
+    assert.equal(mdRes.tabbarBelowTopbar, true, 'Plan B #tabbar must sit directly below #topbar');
+    assert.equal(mdRes.rightSvgsOk, true, 'all right icon buttons must keep inline SVG after opening doc');
     const codeIdx = mdRes.tags.findIndex((t) => t.includes('code-block'));
     assert.ok(codeIdx > 1 && mdRes.tags[codeIdx - 1] === 'P' && mdRes.tags[codeIdx + 1] === 'P',
       'Markdown fenced block must remain between paragraphs, got ' + JSON.stringify(mdRes.tags));
@@ -495,6 +548,7 @@ async function run() {
         const ok = await window.__reader.openFile(${JSON.stringify(sampleWav)});
         const c = document.querySelector('#content');
         const audio = c.querySelector('audio');
+        const noteBtn = c.querySelector('#media-note-toggle');
         return {
           ok,
           ready: Boolean(window.__reader.ready),
@@ -502,6 +556,7 @@ async function run() {
           audioEmbeds: c.querySelectorAll('.audio-embed').length,
           hasAudioSrc: Boolean(audio && audio.getAttribute('src')),
           title: (c.querySelector('.audio-title') || {}).textContent || '',
+          noteBtnVisible: Boolean(noteBtn && getComputedStyle(noteBtn).display !== 'none' && getComputedStyle(noteBtn.parentElement).display !== 'none'),
         };
       })()
     `);
@@ -511,6 +566,7 @@ async function run() {
     assert.equal(audioRes.audioEmbeds, 1, 'Audio must render 1 .audio-embed');
     assert.equal(audioRes.hasAudioSrc, true, 'Audio element must have src');
     assert.equal(audioRes.title, 'sample.wav');
+    assert.equal(audioRes.noteBtnVisible, true, '#media-note-toggle must stay visible for audio');
     console.log('PASS [' + (PACKAGED ? 'packaged' : 'source') + '] Audio .wav player card');
 
     // Web 模式 File API 本地单文件预览检查
@@ -526,6 +582,7 @@ async function run() {
           codeBlocks: c.querySelectorAll('.code-block.file-code').length,
           text: c.textContent || '',
           crumb: (document.querySelector('#crumb') || {}).textContent || '',
+          statusMeta: (document.getElementById('statusbar-meta') || {}).textContent || '',
         };
       })()
     `);
@@ -535,6 +592,7 @@ async function run() {
     assert.equal(webLocalRes.codeBlocks, 1, 'Web File API must render 1 .code-block.file-code');
     assert.ok(webLocalRes.text.includes('Web File API 本地预览内容'));
     assert.ok(webLocalRes.crumb.includes('web_local_preview.txt'));
+    assert.equal(webLocalRes.statusMeta.includes('浏览器本地预览'), false, 'Electron statusbar must omit 浏览器本地预览');
     console.log('PASS [' + (PACKAGED ? 'packaged' : 'source') + '] Web File API local preview');
 
     // P0-2: 真实 Chromium 渲染多 Sheet .xlsx（含合并单元格）与 .csv

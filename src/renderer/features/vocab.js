@@ -2,7 +2,7 @@
    FolioPrism（棱阅）—— 生词本（划词/悬停收录 · 增量查词计数 · CSV/Anki 导出）
    ========================================================================== */
 
-import { byId, escapeHtml, escapeAttr, baseName, toast, readJsonStore, writeStore, downloadTextFile } from '../core/dom.js';
+import { byId, setButtonLabel, escapeHtml, escapeAttr, baseName, toast, readJsonStore, writeStore, downloadTextFile } from '../core/dom.js';
 import { state, LS, actions } from '../core/state.js';
 import { api, apiPost, apiPatch } from '../core/api.js';
 import { registerVocabPanel } from './right-panel.js';
@@ -194,7 +194,13 @@ function ensureUi() {
 
 export function renderVocabList() {
   const total = vocab.items.length, topBtn = byId('btn-vocab-panel');
-  if (topBtn) topBtn.textContent = total > 0 ? `生词本 (${total})` : '生词本';
+  if (topBtn) {
+    const lbl = total > 0 ? `生词本 (${total})` : '生词本';
+    setButtonLabel(topBtn, lbl);
+    if (topBtn.dataset) topBtn.dataset.badge = total > 0 ? String(total > 99 ? '99+' : total) : '';
+    topBtn.title = lbl;
+    topBtn.setAttribute?.('aria-label', lbl);
+  }
   const ui = ensureUi();
   if (!ui) return;
   const filtered = getFilteredItems();

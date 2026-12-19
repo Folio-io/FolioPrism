@@ -21,6 +21,8 @@ contextBridge.exposeInMainWorld('readerNative', {
   appInfo: () => ipcRenderer.invoke('reader:app-info'),
   systemTextScale: () => ipcRenderer.invoke('reader:system-text-scale'),
   initialFile: () => ipcRenderer.invoke('reader:initial-file'),
+  popupAppMenu: () => ipcRenderer.invoke('reader:popup-app-menu'),
+  setTitleBarTheme: (theme) => ipcRenderer.invoke('reader:set-titlebar-theme', String(theme || 'light')),
   onViewAction: onChannel('reader:view-action'),
   onOpenFile: onChannel('reader:open-file'),
   onOpenFolder: onChannel('reader:open-folder'),

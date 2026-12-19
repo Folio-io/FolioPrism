@@ -2,7 +2,7 @@
    FolioPrism（棱阅）—— PDF 流式阅读视图控制器与并发分批翻译挂载
    ========================================================================== */
 
-import { $, $$, escapeHtml, dirOf, toast } from '../core/dom.js';
+import { $, $$, setButtonLabel, escapeHtml, dirOf, toast } from '../core/dom.js';
 import { state, actions } from '../core/state.js';
 import { runConcurrentTranslateBatches } from '../core/api.js';
 import { loadPdfPagesCached } from './pdf-extract.js';
@@ -29,9 +29,20 @@ export function attachPdfFlowController({ filePath, frames, flowRoot, flowToggle
 
   function syncTopBilingual() {
     const topBtn = $('#btn-bilingual'); if (!topBtn || !isAlive()) return;
-    if (!active) { topBtn.classList.remove('active'); topBtn.textContent = '双语'; return; }
+    if (!active) {
+      topBtn.classList.remove('active');
+      setButtonLabel(topBtn, '双语');
+      if (topBtn.dataset) { topBtn.dataset.biMode = 'off'; topBtn.dataset.badge = ''; }
+      topBtn.title = '逐句双语对照：原文 + 译文（点击切换 双语 / 仅译文 / 关闭）';
+      topBtn.setAttribute?.('aria-label', '双语');
+      return;
+    }
     topBtn.classList.toggle('active', view !== 'src');
-    topBtn.textContent = view === 'dual' ? '双语 ✓' : view === 'zh' ? '仅译文' : '双语';
+    const label = view === 'dual' ? '双语 ✓' : view === 'zh' ? '仅译文' : '双语';
+    setButtonLabel(topBtn, label);
+    if (topBtn.dataset) topBtn.dataset.biMode = view === 'src' ? 'off' : view;
+    topBtn.title = view === 'dual' ? '流式双语：已开启（点击切换为仅译文）' : view === 'zh' ? '流式双语：仅译文（点击切换为原文）' : '流式双语：原文（点击开启双语）';
+    topBtn.setAttribute?.('aria-label', label);
   }
   function syncViewClass() {
     if (!flowRoot) return;

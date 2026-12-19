@@ -15,6 +15,12 @@ export function byId(id) {
 export const onEl = (node, ev, fn, opts) => { if (node && typeof node.addEventListener === 'function') node.addEventListener(ev, fn, opts); };
 export const onId = (id, ev, fn, opts) => { const node = byId(id); onEl(node, ev, fn, opts); return node; };
 export const toggleCls = (node, cls, flag) => { if (node && node.classList && typeof node.classList.toggle === 'function') node.classList.toggle(cls, Boolean(flag)); };
+export function setButtonLabel(btn, text) {
+  if (!btn) return;
+  const lbl = btn.querySelector?.('.tb-btn-label');
+  if (lbl) lbl.textContent = text;
+  else btn.textContent = text;
+}
 export const stopEv = (e) => { if (e && typeof e.stopPropagation === 'function') e.stopPropagation(); };
 export const preventEv = (e) => { if (e && typeof e.preventDefault === 'function') e.preventDefault(); };
 
@@ -60,7 +66,38 @@ export const extOf = (p) => formats.extOf(p);
 export const baseName = (p) => formats.baseNameOf(p);
 export const dirOf = (p) => formats.dirOf(p);
 export const kindOf = (p) => formats.kindOf(p);
+export const formatStyleOf = (p, fb) => (typeof formats.formatStyleOf === 'function' ? formats.formatStyleOf(p, fb) : { key: 'default', color: '#64748b', darkColor: '#94a3b8', icon: 'file' });
 export const joinPath = (dir, name) => String(dir).replace(/[\\/]+$/, '') + '\\' + name;
+
+const FORMAT_ICON_SVGS = {
+  pdf: '<svg class="fmt-svg" viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 1.8h5.2L12.8 5.4v8.8a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V2.8a1 1 0 0 1 1-1z"/><path d="M9 1.8v3.6h3.8"/><path d="M5.4 11V7.6H7a1.1 1.1 0 0 1 0 2.2H5.4"/></svg>',
+  markdown: '<svg class="fmt-svg" viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 11.8V4.2l2.8 3.6 2.8-3.6v7.6"/><path d="M12.2 4.2v7.4m-2.1-2.2 2.1 2.2 2.1-2.2"/></svg>',
+  epub: '<svg class="fmt-svg" viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 3.6A2.2 2.2 0 0 1 4.2 2.5H8v11H4.2A2.2 2.2 0 0 0 2 14.3z"/><path d="M14 3.6A2.2 2.2 0 0 0 11.8 2.5H8v11h3.8a2.2 2.2 0 0 1 2.2.8z"/></svg>',
+  video: '<svg class="fmt-svg" viewBox="0 0 16 16" width="12" height="12" fill="currentColor" aria-hidden="true"><path d="M5.2 3.2c-.6-.35-1.35.08-1.35.78v8.04c0 .7.75 1.13 1.35.78l7.2-4.02a.9.9 0 0 0 0-1.56z"/></svg>',
+  code: '<svg class="fmt-svg" viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5.2 4.4 1.8 8l3.4 3.6M10.8 4.4 14.2 8l-3.4 3.6M9.1 3.2 6.9 12.8"/></svg>',
+  audio: '<svg class="fmt-svg" viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" aria-hidden="true"><path d="M2.5 6.5v3M5.2 4v8M8 2.5v11M10.8 4.8v6.4M13.5 6.5v3"/></svg>',
+  file: '<svg class="fmt-svg" viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 1.8h5.2L12.8 5.4v8.8a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V2.8a1 1 0 0 1 1-1z"/><path d="M9 1.8v3.6h3.8M5.4 8.6h5.2M5.4 11.4h3.6"/></svg>',
+};
+
+export function applyFormatStyle(node, fmt) {
+  if (!node || !fmt) return node;
+  if (node.dataset) { node.dataset.fmt = fmt.key; node.dataset.fmtIcon = fmt.icon; }
+  node.setAttribute?.('data-fmt', fmt.key);
+  node.setAttribute?.('data-fmt-icon', fmt.icon);
+  node.style?.setProperty?.('--fmt-color', fmt.color);
+  node.style?.setProperty?.('--fmt-color-dark', fmt.darkColor || fmt.color);
+  return node;
+}
+
+export function createFormatIcon(fmt, extraClass = '') {
+  const st = fmt || formatStyleOf('');
+  const span = document.createElement('span');
+  span.className = extraClass ? `fmt-ico ${extraClass}` : 'fmt-ico';
+  span.setAttribute?.('aria-hidden', 'true');
+  applyFormatStyle(span, st);
+  span.innerHTML = FORMAT_ICON_SVGS[st.icon] || FORMAT_ICON_SVGS.file;
+  return span;
+}
 
 export const IMAGE_EXT = formats.IMAGE_EXT;
 export const VIDEO_EXT = formats.VIDEO_EXT;

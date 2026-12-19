@@ -2,11 +2,12 @@
    FolioPrism（棱阅）—— 偏好设置、继续阅读、目录同步、拖拽与 Web 顶栏导航
    ========================================================================== */
 
-import { $, onEl, onId, baseName, dirOf, readJsonStore, writeStore, toast } from '../core/dom.js';
+import { $, byId, onEl, onId, toggleCls, baseName, dirOf, readJsonStore, writeStore, toast } from '../core/dom.js';
 import { state, LS, FONT_STEPS, PDF_ZOOM_STEPS, actions } from '../core/state.js';
 import { effectivePdfZoom } from '../renderers/pdf.js';
 
-const CONTINUE_MAX = 8;
+const CONTINUE_MAX = 8, SB_MIN_W = 180, SB_MAX_W = 420, SB_DEFAULT_W = 240;
+let currentSidebarWidth = SB_DEFAULT_W;
 
 export function syncRootState(dir) {
   if (!dir) return;
@@ -48,17 +49,23 @@ export function renderContinue() {
   }
 }
 
-export function applyTheme(theme) {
-  document.body.dataset.theme = theme;
+export function applyTheme(theme, persist = true) {
+  const val = String(theme || 'light');
+  const isDark = val === 'dark';
+  document.body.dataset.theme = val;
   const l = $('#hljs-light'), d = $('#hljs-dark');
-  if (l) l.disabled = theme === 'dark';
-  if (d) d.disabled = theme !== 'dark';
-  writeStore(LS.theme, theme);
+  if (l) l.disabled = isDark;
+  if (d) d.disabled = !isDark;
+  const meta = byId('theme-mode-val');
+  if (meta) meta.textContent = isDark ? '深色' : '浅色';
+  if (persist) writeStore(LS.theme, val);
+  try { window.readerNative?.setTitleBarTheme?.(isDark ? 'dark' : 'light'); } catch (_) {}
 }
 
 export function applyFont(size) {
   document.documentElement.style.setProperty('--font-size-base', size + 'px');
   const label = $('#font-label'); if (label) label.textContent = String(size);
+  const valEl = byId('font-size-val'); if (valEl) valEl.textContent = size + 'px';
   writeStore(LS.font, String(size));
 }
 
@@ -100,17 +107,73 @@ export function stepFont(delta) {
   return val;
 }
 
-export function applyWide(wide) { document.body.classList.toggle('wide', Boolean(wide)); writeStore(LS.wide, wide ? '1' : '0'); }
+export function applyWide(wide) {
+  const isWide = Boolean(wide);
+  document.body.classList.toggle('wide', isWide);
+  const meta = byId('width-mode-val');
+  if (meta) meta.textContent = isWide ? '全宽' : '舒适';
+  writeStore(LS.wide, isWide ? '1' : '0');
+}
 export function toggleWide() {
   applyWide(!document.body.classList.contains('wide'));
   toast(document.body.classList.contains('wide') ? '已切换为全宽' : '已切换为阅读宽度');
+}
+
+export function clampSidebarWidth(w) {
+  const vw = (typeof window !== 'undefined' && Number(window.innerWidth)) || 1280;
+  const maxAllowed = Math.max(SB_MIN_W, Math.min(SB_MAX_W, Math.floor(vw * 0.35)));
+  const n = Number(w);
+  return Number.isFinite(n) ? Math.max(SB_MIN_W, Math.min(maxAllowed, Math.round(n))) : SB_DEFAULT_W;
+}
+
+export function applySidebarWidth(w, persist) {
+  currentSidebarWidth = clampSidebarWidth(w);
+  document?.documentElement?.style?.setProperty?.('--sidebar-w', currentSidebarWidth + 'px');
+  if (persist) writeStore(LS.sidebarWidth, String(currentSidebarWidth));
+  return currentSidebarWidth;
+}
+
+function initSidebarResizer(resizer) {
+  let dragging = false, pid = null, rafId = 0, pendingW = 0;
+  const finish = (e) => {
+    if (!dragging) return;
+    dragging = false;
+    if (rafId && typeof cancelAnimationFrame === 'function') { cancelAnimationFrame(rafId); rafId = 0; }
+    if (pendingW) { applySidebarWidth(pendingW, true); pendingW = 0; } else applySidebarWidth(currentSidebarWidth, true);
+    const id = e?.pointerId ?? pid;
+    if (id != null) try { resizer.releasePointerCapture?.(id); } catch (_) {}
+    pid = null;
+    toggleCls(document?.body, 'sb-resizing', false);
+  };
+  resizer.addEventListener('pointerdown', (e) => {
+    if (e?.button !== undefined && e.button !== 0) return;
+    e?.preventDefault?.();
+    dragging = true; pid = e?.pointerId ?? null;
+    if (pid != null) try { resizer.setPointerCapture?.(pid); } catch (_) {}
+    toggleCls(document?.body, 'sb-resizing', true);
+  });
+  resizer.addEventListener('pointermove', (e) => {
+    if (!dragging || typeof e?.clientX !== 'number') return;
+    const left = byId('sidebar')?.getBoundingClientRect?.().left || 0;
+    pendingW = e.clientX - left;
+    if (typeof requestAnimationFrame === 'function') {
+      if (!rafId) rafId = requestAnimationFrame(() => { rafId = 0; if (pendingW) applySidebarWidth(pendingW, false); });
+    } else applySidebarWidth(pendingW, false);
+  });
+  for (const ev of ['pointerup', 'pointercancel', 'lostpointercapture']) resizer.addEventListener(ev, finish);
+  resizer.addEventListener('dblclick', (e) => { e?.preventDefault?.(); applySidebarWidth(SB_DEFAULT_W, true); });
 }
 
 export function applyTocOff(off) {
   const isOff = Boolean(off);
   document.body.classList.toggle('toc-off', isOff);
   writeStore(LS.tocOff, isOff ? '1' : '0');
-  for (const sel of ['#btn-toc', '#btn-toc-expand']) $(sel)?.setAttribute?.('aria-expanded', isOff ? 'false' : 'true');
+  const btn = byId('btn-toc-expand') || $('#btn-toc-expand');
+  if (btn) {
+    btn.setAttribute?.('aria-expanded', isOff ? 'false' : 'true');
+    toggleCls(btn, 'active', !isOff);
+    btn.title = isOff ? '展开目录栏' : '收起目录栏';
+  }
 }
 
 export function initPrefs() {
@@ -123,16 +186,41 @@ export function initPrefs() {
     Promise.resolve(window.readerNative.systemTextScale()).then(applySystemTextScale, () => {});
   }
   applyWide(localStorage.getItem(LS.wide) === '1');
+  try { const savedW = localStorage.getItem(LS.sidebarWidth); if (savedW) applySidebarWidth(savedW, false); } catch (_) {}
   applyTocOff(localStorage.getItem(LS.tocOff) === '1');
 
   const isNarrow = () => typeof window.innerWidth === 'number' && window.innerWidth <= 780;
   onId('btn-theme', 'click', () => applyTheme(document.body.dataset.theme === 'dark' ? 'light' : 'dark'));
-  onId('btn-toc', 'click', () => (isNarrow() ? document.body.classList.remove('sidebar-open') : applyTocOff(true)));
-  onId('btn-toc-expand', 'click', () => (isNarrow() ? document.body.classList.toggle('sidebar-open') : applyTocOff(false)));
+  onId('btn-toc-expand', 'click', () => {
+    if (isNarrow()) {
+      const open = document.body.classList.toggle('sidebar-open');
+      const btn = byId('btn-toc-expand') || $('#btn-toc-expand');
+      btn?.setAttribute?.('aria-expanded', open ? 'true' : 'false');
+      toggleCls(btn, 'active', open);
+    } else {
+      applyTocOff(!document.body.classList.contains('toc-off'));
+    }
+  });
+  const sbResizer = byId('sb-resizer');
+  if (sbResizer?.addEventListener) initSidebarResizer(sbResizer);
+  window?.addEventListener?.('resize', () => {
+    const clamped = clampSidebarWidth(currentSidebarWidth);
+    if (clamped !== currentSidebarWidth) applySidebarWidth(clamped, false);
+  });
+  window?.addEventListener?.('folioprism:state-external-sync', (ev) => {
+    const k = ev?.detail?.key;
+    if (k === LS.sidebarWidth && ev?.detail?.value) applySidebarWidth(ev.detail.value, false);
+    else if (k === LS.theme && ev?.detail?.value) applyTheme(ev.detail.value, false);
+  });
 }
 
 export function initNav() {
   const native = window.readerNative;
+  const isElectron = Boolean(native?.isElectron);
+  const isMac = isElectron && /mac/i.test(String(typeof navigator !== 'undefined' ? (navigator.platform || navigator.userAgent || '') : ''));
+  toggleCls(document.body, 'is-electron', isElectron);
+  toggleCls(document.body, 'is-mac', isMac);
+
   native?.onOpenFile?.((p) => { if (p) actions.openPath?.(p); });
   native?.onViewAction?.((act) => {
     const map = {
@@ -155,29 +243,67 @@ export function initNav() {
     toast('无法读取拖入文件的路径，请改用「文件 → 打开文件…」', 'err');
   });
 
-  const isElectron = Boolean(native?.isElectron);
-  const btnOpen = $('#btn-web-open-file'), menu = $('#web-view-menu'), btnMenu = $('#web-view-menu') ? $('#btn-web-view-menu') : null;
-  const dropdown = $('#web-view-dropdown'), fileInput = $('#web-file-input');
-  const closeMenu = () => { if (dropdown) dropdown.hidden = true; btnMenu?.setAttribute?.('aria-expanded', 'false'); };
-  if (btnOpen) btnOpen.hidden = isElectron;
-  if (menu) menu.hidden = isElectron;
+  const fileInput = byId('web-file-input');
+  const openLocalPicker = () => { if (fileInput) { fileInput.value = ''; fileInput.click(); } };
+  const openDocPicker = async () => {
+    if (isElectron && typeof native?.pickFile === 'function') {
+      const chosen = await native.pickFile(state.root || '');
+      if (chosen) actions.openPath?.(chosen);
+    } else openLocalPicker();
+  };
 
-  if (!isElectron) {
-    onEl(btnOpen, 'click', () => { closeMenu(); if (fileInput) { fileInput.value = ''; fileInput.click(); } });
-    if (menu && btnMenu && dropdown) {
-      onEl(btnMenu, 'click', (e) => {
-        e.stopPropagation();
-        const open = Boolean(dropdown.hidden);
-        dropdown.hidden = !open;
-        btnMenu.setAttribute?.('aria-expanded', String(open));
-      });
-      for (const [id, fn] of [
-        ['btn-web-font-inc', () => stepFont(1)], ['btn-web-font-dec', () => stepFont(-1)],
-        ['btn-web-width', toggleWide], ['btn-web-translate-settings', () => actions.openTranslateSettings?.(false)],
-      ]) onId(id, 'click', () => { closeMenu(); fn(); });
-      document.addEventListener('click', (e) => { if (!dropdown.hidden && !menu.contains?.(e.target)) closeMenu(); });
-      document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !dropdown.hidden) closeMenu(); });
+  const appWrap = byId('app-menu-wrap'), appBtn = byId('btn-app-menu'), appDrop = byId('app-menu-dropdown');
+  const setWrap = byId('settings-menu'), setBtn = byId('btn-settings-menu'), setDrop = byId('settings-dropdown');
+  const closeMenu = (drop, btn) => { if (drop) drop.hidden = true; btn?.setAttribute?.('aria-expanded', 'false'); };
+  const closeAllMenus = () => { closeMenu(appDrop, appBtn); closeMenu(setDrop, setBtn); };
+
+  onEl(appBtn, 'click', (e) => {
+    e?.stopPropagation?.();
+    closeMenu(setDrop, setBtn);
+    if (isElectron && typeof native?.popupAppMenu === 'function') { native.popupAppMenu(); return; }
+    if (!appDrop) return;
+    const open = Boolean(appDrop.hidden);
+    appDrop.hidden = !open;
+    appBtn.setAttribute?.('aria-expanded', String(open));
+  });
+
+  onEl(setBtn, 'click', (e) => {
+    e?.stopPropagation?.();
+    closeMenu(appDrop, appBtn);
+    if (!setDrop) return;
+    const open = Boolean(setDrop.hidden);
+    setDrop.hidden = !open;
+    setBtn.setAttribute?.('aria-expanded', String(open));
+  });
+
+  for (const [id, fn, keepOpen] of [
+    ['btn-menu-open-file', openLocalPicker, false],
+    ['btn-web-font-inc', () => stepFont(1), false],
+    ['btn-web-font-dec', () => stepFont(-1), false],
+    ['btn-web-width', toggleWide, false],
+    ['btn-web-translate-settings', () => actions.openTranslateSettings?.(false), false],
+    ['btn-menu-onboarding', () => actions.openOnboardingGuide?.({ force: true }), false],
+    ['btn-set-font-dec', () => stepFont(-1), true],
+    ['btn-set-font-inc', () => stepFont(1), true],
+    ['btn-set-width', toggleWide, true],
+    ['btn-set-translate', () => actions.openTranslateSettings?.(false), false],
+    ['btn-set-onboarding', () => actions.openOnboardingGuide?.({ force: true }), false],
+  ]) onId(id, 'click', (e) => { if (keepOpen) e?.stopPropagation?.(); else closeAllMenus(); fn(); });
+
+  onId('btn-new-tab', 'click', () => { Promise.resolve(openDocPicker()).catch(() => {}); });
+  onId('btn-ai-draft', 'click', () => toast('✨ AI 起草功能即将推出，敬请期待'));
+  onId('btn-ai-assistant', 'click', () => toast('✨ AI 助手功能即将推出，敬请期待'));
+
+  document.addEventListener('click', (e) => {
+    if (appDrop && !appDrop.hidden && !appWrap?.contains?.(e.target)) closeMenu(appDrop, appBtn);
+    if (setDrop && !setDrop.hidden && !setWrap?.contains?.(e.target)) closeMenu(setDrop, setBtn);
+  });
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && ((appDrop && !appDrop.hidden) || (setDrop && !setDrop.hidden))) closeAllMenus();
+    if (!isElectron && (e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && String(e.key || '').toLowerCase() === 'o') {
+      e.preventDefault?.();
+      openLocalPicker();
     }
-  }
+  });
   onEl(fileInput, 'change', () => { const f = fileInput.files?.[0]; if (f) actions.openWebLocalFile?.(f); });
 }

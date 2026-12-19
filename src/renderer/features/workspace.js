@@ -3,8 +3,8 @@
    ========================================================================== */
 
 import {
-  $, $$, byId, onEl, toggleCls, stopEv, preventEv, dataAttr, el,
-  formats, extOf, baseName, dirOf, kindOf, normPath,
+  $, $$, byId, onEl, toggleCls, setButtonLabel, stopEv, preventEv, dataAttr, el,
+  formats, extOf, baseName, dirOf, kindOf, formatStyleOf, applyFormatStyle, createFormatIcon, normPath,
   readJsonStore, writeStore, createLruMap, syncTabGroup, toast,
 } from '../core/dom.js';
 import { state, LS, actions } from '../core/state.js';
@@ -88,8 +88,10 @@ export function setOutlineListTab(tab) {
 
 export const isFavorited = (p) => { const k = normPath(p); return Boolean(k && favKeySet.has(k)); };
 function applyStarUi(btn, fav, titleOn, titleOff) {
-  toggleCls(btn, 'active', fav); btn.textContent = fav ? '★' : '☆';
-  btn.setAttribute?.('aria-pressed', String(Boolean(fav))); btn.setAttribute?.('title', fav ? titleOn : titleOff);
+  toggleCls(btn, 'active', fav); setButtonLabel(btn, fav ? '★' : '☆');
+  btn.setAttribute?.('aria-pressed', String(Boolean(fav)));
+  const tip = fav ? titleOn : titleOff;
+  btn.setAttribute?.('title', tip); btn.setAttribute?.('aria-label', tip);
 }
 const syncTreeStars = () => $$('#ws-tree .ws-star').forEach((b) => applyStarUi(b, isFavorited(dataAttr(b, 'starPath', 'data-star-path')), '取消收藏', '加入收藏'));
 
@@ -306,18 +308,21 @@ function renderEntries(container, entries, depth, ancestors, isDrivesRoot) {
     const entryKey = normPath(entry.path), expanded = isDir && expandedDirs.has(entryKey), active = !isDir && Boolean(curKey && curKey === entryKey);
     const errTitle = unreadable ? (entry.path + (entry.error ? ' — ' + entry.error : '（不可访问）')) : entry.path;
     const badge = !isDir && openable ? extBadgeOf(entry) : '';
+    const fmt = !isDir ? formatStyleOf(entry.path || entry.name) : null;
     const starBtn = !unreadable ? el('button', { type: 'button', class: 'ws-act ws-star', 'data-star-path': entry.path }) : null;
     if (starBtn) applyStarUi(starBtn, isFavorited(entry.path), '取消收藏', '加入收藏');
-    container.appendChild(el('div', {
+    const rowEl = el('div', {
       class: `ws-row ${isDir ? 'ws-dir' : 'ws-file'}${expanded ? ' expanded' : ''}${!isDir ? (openable ? ' ws-openable' : ' ws-non-openable') : ''}${unreadable ? ' unreadable' : ''}${active ? ' active' : ''}`,
       'data-ws-path': entry.path, 'data-ws-type': isDir ? 'dir' : 'file', 'data-ws-name': entry.name,
       title: unreadable ? errTitle : undefined, style: { paddingLeft: (depth * 14 + 6) + 'px' },
     },
       el('button', { type: 'button', class: 'ws-main', title: errTitle, disabled: unreadable },
         isDir ? el('span', { class: 'ws-caret', 'aria-hidden': 'true', text: expanded ? '▾' : '▸' }) : null,
-        el('span', { class: 'ws-ico', 'aria-hidden': 'true', text: isDir ? (isDrivesRoot ? '💿' : '📁') : '📄' }),
+        isDir ? el('span', { class: 'ws-ico', 'aria-hidden': 'true', text: isDrivesRoot ? '💿' : '📁' }) : createFormatIcon(fmt, 'ws-ico'),
         el('span', { class: 'ws-name', text: entry.name }), badge ? el('span', { class: 'ws-ext-badge', text: badge }) : null),
-      !unreadable ? el('span', { class: 'ws-row-actions' }, isDir ? el('button', { type: 'button', class: 'ws-act ws-pin-ws', title: '设为工作区', 'aria-label': '设为工作区', text: '设为工作区' }) : null, starBtn) : null));
+      !unreadable ? el('span', { class: 'ws-row-actions' }, isDir ? el('button', { type: 'button', class: 'ws-act ws-pin-ws', title: '设为工作区', 'aria-label': '设为工作区', text: '设为工作区' }) : null, starBtn) : null);
+    if (fmt) applyFormatStyle(rowEl, fmt);
+    container.appendChild(rowEl);
     if (isDir && expanded && !unreadable && depth < MAX_TREE_DEPTH && !ancestors.has(entryKey)) {
       const pad = ((depth + 1) * 14 + 10) + 'px', subBox = el('div', { class: 'ws-children' });
       if (loadingDirs.has(entryKey)) subBox.appendChild(el('div', { class: 'ws-status ws-sub-status', style: { paddingLeft: pad }, text: '载入中…' }));

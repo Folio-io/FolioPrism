@@ -2,7 +2,7 @@
    FolioPrism（棱阅）—— 双语对照翻译引擎、语言探测与逐句切分
    ========================================================================== */
 
-import { $, $$, extOf, dirOf, writeStore, toast } from '../core/dom.js';
+import { $, $$, setButtonLabel, extOf, dirOf, writeStore, toast } from '../core/dom.js';
 import { state, LS, runtimeCfg, actions } from '../core/state.js';
 import { apiPost, runConcurrentTranslateBatches } from '../core/api.js';
 import { DOM_NON_PROSE_SELECTOR, hasReadableProseBlocks } from '../renderers/prose.js';
@@ -87,7 +87,18 @@ export function updateBilingualButton(done, total) {
   const btn = $('#btn-bilingual');
   if (!btn) return;
   btn.classList.toggle('active', bi.mode !== 'off');
-  btn.textContent = bi.running && total ? `译 ${done}/${total}` : bi.mode === 'dual' ? '双语 ✓' : bi.mode === 'zh' ? '仅译文' : '双语';
+  const label = bi.running && total ? `译 ${done}/${total}` : bi.mode === 'dual' ? '双语 ✓' : bi.mode === 'zh' ? '仅译文' : '双语';
+  setButtonLabel(btn, label);
+  if (btn.dataset) {
+    btn.dataset.biMode = bi.mode;
+    btn.dataset.badge = bi.running && total ? String(done) : '';
+  }
+  btn.title = bi.running && total
+    ? `翻译中 ${done}/${total}（点击切换模式）`
+    : bi.mode === 'dual' ? '双语对照：已开启（点击切换为仅译文）'
+    : bi.mode === 'zh' ? '双语对照：仅译文（点击关闭）'
+    : '逐句双语对照：原文 + 译文（点击切换 双语 / 仅译文 / 关闭）';
+  btn.setAttribute?.('aria-label', label);
 }
 
 function resetBiState(clearCache) {

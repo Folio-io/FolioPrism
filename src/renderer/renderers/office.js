@@ -2,8 +2,8 @@
    FolioPrism（棱阅）—— Office 渲染器：Word（mammoth）与 Excel（SheetJS + 图片）
    ========================================================================== */
 
-import { $, $$, escapeHtml, extOf, toast } from '../core/dom.js';
-import { state, getOpenSeq, registerBlobUrl } from '../core/state.js';
+import { $, $$, escapeHtml, baseName, extOf, toast } from '../core/dom.js';
+import { state, actions, getOpenSeq, registerBlobUrl } from '../core/state.js';
 import { rawUrl } from '../core/api.js';
 import { lib, grabLib, ensureLib, warnOptionalLibsOnce } from '../core/libs.js';
 import { sanitizeHtml } from '../core/sanitize.js';
@@ -31,7 +31,9 @@ export async function renderDocxBuffer(buf, filePath, seq, isLocalPreview) {
   if (seq !== getOpenSeq()) return;
   if (typeof out?.value !== 'string') throw new Error('Word 文档解析结果为空或格式无效');
   const c = $('#content');
-  c.innerHTML = `<div class="doc-meta">${escapeHtml(filePath)}${isLocalPreview ? ' · 浏览器本地预览' : ''}</div>${sanitizeHtml(out.value)}`;
+  const showWebTag = Boolean(isLocalPreview && !window.readerNative?.isElectron);
+  c.innerHTML = `<div class="doc-meta">${escapeHtml(filePath)}${showWebTag ? ' · 浏览器本地预览' : ''}</div>${sanitizeHtml(out.value)}`;
+  actions.setStatusBar?.({ path: filePath, name: baseName(filePath), size: buf?.byteLength, format: 'DOCX', localPreview: Boolean(isLocalPreview) });
   if (!hasVisibleDocBody(c)) c.appendChild(makeDocFallbackNotice('此 Word 文档没有可显示的正文内容（可能为空文档或仅包含暂不支持的元素）'));
   finalizeProseDocument({ filePath: isLocalPreview ? '' : filePath, rawText: c.textContent || '' });
 }
@@ -157,7 +159,7 @@ export function extractXlsxImages(wb) {
   return { byId, bySheetCell, getUrl };
 }
 
-export function renderSheetBuffer(buf, filePath) {
+export function renderSheetBuffer(buf, filePath, isLocalPreview) {
   if (!lib.XLSX) throw new Error('xlsx 库未就绪');
   const wb = lib.XLSX.read(buf instanceof ArrayBuffer ? new Uint8Array(buf) : buf, { type: 'array', bookFiles: true });
   let sheetImages;
@@ -168,6 +170,7 @@ export function renderSheetBuffer(buf, filePath) {
   const allSheets = wb.SheetNames || [], filtered = allSheets.filter((n) => hiddenMap.get(n) !== 2 && n !== 'WpsReserved_CellImgList');
   const visibleSheets = filtered.length ? filtered : allSheets, c = $('#content');
   c.innerHTML = `<div class="doc-meta">${escapeHtml(filePath)}</div>`;
+  actions.setStatusBar?.({ path: filePath, name: baseName(filePath), size: buf?.byteLength, format: (extOf(filePath) || '电子表格').toUpperCase(), localPreview: Boolean(isLocalPreview) });
   const tabs = document.createElement('div'); tabs.className = 'sheet-tabs';
   const body = document.createElement('div'); body.className = 'sheet-body';
   let renderGen = 0;

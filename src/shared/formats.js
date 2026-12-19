@@ -32,13 +32,30 @@
     ],
   };
 
+  const FORMAT_STYLES = {
+    pdf: { key: 'pdf', color: '#dc2626', darkColor: '#f87171', icon: 'pdf' },
+    markdown: { key: 'markdown', color: '#2563eb', darkColor: '#60a5fa', icon: 'markdown' },
+    epub: { key: 'epub', color: '#16a34a', darkColor: '#4ade80', icon: 'epub' },
+    video: { key: 'video', color: '#7c3aed', darkColor: '#a78bfa', icon: 'video' },
+    code: { key: 'code', color: '#ea580c', darkColor: '#fb923c', icon: 'code' },
+    audio: { key: 'audio', color: '#0891b2', darkColor: '#22d3ee', icon: 'audio' },
+    default: { key: 'default', color: '#64748b', darkColor: '#94a3b8', icon: 'file' },
+  };
+
   const TEXT_GROUPS = new Set(['plainText', 'code', 'dotfile']);
   const EXT_TO_GROUP = new Map();
   const EXT_TO_KIND = new Map();
+  const FORMAT_META = {};
   for (const [grp, exts] of Object.entries(GROUPS)) {
     const kind = TEXT_GROUPS.has(grp) ? 'text' : grp;
+    const st = FORMAT_STYLES[grp] || FORMAT_STYLES.default;
+    FORMAT_META[grp] = { group: grp, kind, extensions: exts.slice(), color: st.color, darkColor: st.darkColor, icon: st.icon };
     for (const e of exts) { EXT_TO_GROUP.set(e, grp); EXT_TO_KIND.set(e, kind); }
   }
+  FORMAT_META.unsupported = {
+    group: 'unsupported', kind: 'unsupported', extensions: [],
+    color: FORMAT_STYLES.default.color, darkColor: FORMAT_STYLES.default.darkColor, icon: FORMAT_STYLES.default.icon,
+  };
 
   const EXTENSIONLESS_TEXT_MAP = {
     makefile: 'makefile', gnumakefile: 'makefile', dockerfile: 'dockerfile',
@@ -120,12 +137,29 @@
     return grp === 'markdown' ? 'markdown' : (grp === 'code' || grp === 'html' || grp === 'dotfile' ? 'code' : 'text');
   }
 
+  function formatStyleOf(filePathOrGroup, fallbackKind) {
+    const raw = String(filePathOrGroup || '').trim();
+    if (raw) {
+      if (!/[.\\/]/.test(raw)) {
+        const lower = raw.toLowerCase();
+        if (Object.prototype.hasOwnProperty.call(FORMAT_STYLES, lower)) return FORMAT_STYLES[lower];
+        if (Object.prototype.hasOwnProperty.call(FORMAT_META, lower)) return FORMAT_STYLES[lower] || FORMAT_STYLES.default;
+      }
+      const grp = EXT_TO_GROUP.get(extOf(raw));
+      if (grp) return FORMAT_STYLES[grp] || FORMAT_STYLES.default;
+    }
+    const fb = String(fallbackKind || '').trim().toLowerCase();
+    if (fb && Object.prototype.hasOwnProperty.call(FORMAT_STYLES, fb)) return FORMAT_STYLES[fb];
+    return FORMAT_STYLES.default;
+  }
+
   return {
     IMAGE_EXT: GROUPS.image, VIDEO_EXT: GROUPS.video, AUDIO_EXT: GROUPS.audio, DOCX_EXT: GROUPS.docx,
     SHEET_EXT: GROUPS.sheet, MARKDOWN_EXT: GROUPS.markdown, HTML_EXT: GROUPS.html, PDF_EXT: GROUPS.pdf,
     EPUB_EXT: GROUPS.epub, PPTX_EXT: GROUPS.pptx, PLAIN_TEXT_EXT: GROUPS.plainText, CODE_EXT: GROUPS.code,
     DOTFILE_EXT: GROUPS.dotfile, TEXT_EXT, EXTENSIONLESS_TEXT_NAMES, DOTFILE_TEXT_NAMES,
     INLINE_RAW_EXT, ASSET_EXT, OPENABLE_EXT, FILE_DIALOG_FILTERS, FILE_ASSOCIATION_EXTS,
-    baseNameOf, dirOf, extOf, kindOf, isTextFile, serverKindFor, hljsLangFor,
+    FORMAT_STYLES, FORMAT_META,
+    baseNameOf, dirOf, extOf, kindOf, isTextFile, serverKindFor, hljsLangFor, formatStyleOf,
   };
 });

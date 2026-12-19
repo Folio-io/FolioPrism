@@ -28,6 +28,15 @@ test('P0-1: Electron main BrowserWindow enables sandbox: true and preload uses n
 
   const reqMatches = Array.from(preloadSrc.matchAll(/require\(\s*['"]([^'"]+)['"]\s*\)/g), (m) => m[1]);
   assert.deepStrictEqual(reqMatches, ['electron'], 'preload must only require("electron") with no Node modules');
+
+  assert.match(mainSrc, /titleBarStyle\s*[:=]\s*['"]hidden['"]/, 'main must enable hidden titlebar on win/linux');
+  assert.match(mainSrc, /titleBarStyle\s*[:=]\s*['"]hiddenInset['"]/, 'main must enable hiddenInset titlebar on macOS');
+  assert.match(mainSrc, /titleBarOverlay/, 'main must configure titleBarOverlay');
+  assert.match(mainSrc, /autoHideMenuBar\s*[:=]\s*true/, 'main must hide native menu bar on win/linux');
+  assert.match(mainSrc, /reader:popup-app-menu/, 'main must register reader:popup-app-menu IPC');
+  assert.match(mainSrc, /reader:set-titlebar-theme/, 'main must register reader:set-titlebar-theme IPC');
+  assert.match(preloadSrc, /popupAppMenu:/, 'preload must expose popupAppMenu');
+  assert.match(preloadSrc, /setTitleBarTheme:/, 'preload must expose setTitleBarTheme');
 });
 
 test('P0-3: translator apiKey encrypts via safeStorage adapter, auto-migrates legacy plaintext, and handles Web fallback safely', () => {

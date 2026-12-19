@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" fill="none">
+  <defs>
+    <linearGradient id="fp-prism-grad" x1="36" y1="28" x2="220" y2="206" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#7C3AED"/>
+      <stop offset="52%" stop-color="#5B6CF9"/>
+      <stop offset="100%" stop-color="#2DD4BF"/>
+    </linearGradient>
+    <linearGradient id="fp-left-facet" x1="36" y1="22" x2="128" y2="178" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#7C3AED" stop-opacity="0.14"/>
+      <stop offset="100%" stop-color="#6366F1" stop-opacity="0.04"/>
+    </linearGradient>
+    <linearGradient id="fp-right-facet" x1="128" y1="22" x2="220" y2="178" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#6366F1" stop-opacity="0.06"/>
+      <stop offset="100%" stop-color="#2DD4BF" stop-opacity="0.16"/>
+    </linearGradient>
+  </defs>
+  <!-- Subtle glass facets -->
+  <polygon points="128,22 36,178 128,138" fill="url(#fp-left-facet)"/>
+  <polygon points="128,22 220,178 128,138" fill="url(#fp-right-facet)"/>
+  <polygon points="128,138 36,178 128,220" fill="#6366F1" fill-opacity="0.09"/>
+  <polygon points="128,138 220,178 128,220" fill="#2DD4BF" fill-opacity="0.13"/>
+  <!-- Outer prism contour -->
+  <path d="M128 22 L36 178 L128 220 L220 178 Z"
+        stroke="url(#fp-prism-grad)" stroke-width="15" stroke-linejoin="round" stroke-linecap="round"/>
+  <!-- Internal faceted edges -->
+  <path d="M128 22 L128 220 M36 178 L128 138 L220 178"
+        stroke="url(#fp-prism-grad)" stroke-width="14" stroke-linejoin="round" stroke-linecap="round"/>
+</svg>

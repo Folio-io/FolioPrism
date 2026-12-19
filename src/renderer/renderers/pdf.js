@@ -32,6 +32,7 @@ function mountPdfShell({ titleHtml, extraActionsHtml, extraHeaderHtml, initUrl, 
     `<button class="btn btn-mini" id="pdf-flow-toggle" title="切换为可逐页翻译、逐段翻译与逐段朗读的流式阅读视图">流式阅读</button>${extraActionsHtml}</div></div>${extraHeaderHtml || ''}` +
     `<div class="pdf-frames" id="pdf-frames"><iframe class="pdf-frame active" data-frame="src" data-zoom="${initZoom}" data-version="0" src="${escapeAttr(buildPdfFrameUrl(initUrl, initZoom))}"></iframe></div><div class="pdf-flow" id="pdf-flow" hidden></div>`;
   c.innerHTML = ''; c.appendChild(wrap); clearToc();
+  actions.setStatusBar?.({ path: filePath, name: baseName(filePath), size: localSource?.size, format: 'PDF', localPreview: Boolean(isLocal) });
   const frames = $('#pdf-frames'), flowRoot = $('#pdf-flow'), flowToggleBtn = $('#pdf-flow-toggle'), zoomValEl = $('#pdf-zoom-val');
   flowRoot?.style?.setProperty?.('--pdf-flow-scale', String(initZoom / 100));
   $('#pdf-read')?.addEventListener('click', () => actions.startArticle?.());
@@ -164,8 +165,9 @@ export function renderLocalPdfBlob(fileName, blobUrl, localSource, openSeq) {
     const nf = document.createElement('iframe'); nf.className = 'pdf-frame active'; nf.dataset.frame = 'src'; nf.dataset.zoom = String(z); nf.src = buildPdfFrameUrl(blobUrl, z);
     framesRef.innerHTML = ''; framesRef.appendChild(nf);
   };
+  const isWeb = !window.readerNative?.isElectron;
   const { frames, flowRoot, zoomValEl, clearFlowTranslations } = mountPdfShell({
-    titleHtml: `${escapeHtml(fileName)}（浏览器本地预览）`, extraActionsHtml: '<span class="muted">本地预览（整份原版双语 PDF 需桌面版）</span>',
+    titleHtml: `${escapeHtml(fileName)}${isWeb ? '（浏览器本地预览）' : ''}`, extraActionsHtml: `<span class="muted">${isWeb ? '本地预览（整份原版双语 PDF 需桌面版）' : '本地文件'}</span>`,
     initUrl: blobUrl, filePath: fileName, alive, localSource: localSource || null, isLocal: true, onExitFlow: () => syncBlobFrame(effectivePdfZoom()),
   });
   framesRef = frames;

@@ -3,7 +3,7 @@
    ========================================================================== */
 
 import {
-  $, $$, byId, baseName, kindOf, preventEv, stopEv,
+  $, $$, byId, baseName, kindOf, formatStyleOf, applyFormatStyle, createFormatIcon, preventEv, stopEv,
   isEditableTarget, isModalOpen, readJsonStore, writeStore, createLruMap,
 } from '../core/dom.js';
 import { state, LS, actions } from '../core/state.js';
@@ -110,6 +110,7 @@ export function captureCurrentDomView(filePath, opts = {}) {
   setCachedDomView(filePath, {
     frag, kind: prevKind, translatable: Boolean(state.translatable), docLang: state.docLang || '',
     lightboxItems: Array.isArray(state.lightboxItems) ? state.lightboxItems.slice() : [],
+    statusInfo: state.statusInfo ? { ...state.statusInfo } : null,
   });
   return true;
 }
@@ -223,11 +224,14 @@ export function renderTabBar() {
   const frag = typeof document.createDocumentFragment === 'function' ? document.createDocumentFragment() : list;
   for (const tab of tabs) {
     const isActive = tab.id === activeTabId, title = tab.title || baseName(tab.path) || tab.path;
+    const fmt = formatStyleOf(tab.path || title, tab.kind);
     const node = document.createElement('div');
     node.className = 'tab-item' + (isActive ? ' active' : '');
     node.draggable = true; node.title = tab.path || title;
     if (node.dataset) node.dataset.tabId = tab.id;
+    applyFormatStyle(node, fmt);
     for (const [k, v] of [['role', 'tab'], ['aria-selected', String(isActive)], ['tabindex', isActive ? '0' : '-1'], ['draggable', 'true'], ['data-tab-id', tab.id], ['title', tab.path || title]]) node.setAttribute(k, v);
+    const ico = createFormatIcon(fmt, 'tab-ico');
     const label = document.createElement('span'); label.className = 'tab-label'; label.textContent = title;
     const closeBtn = document.createElement('button');
     closeBtn.type = 'button'; closeBtn.className = 'tab-close'; closeBtn.textContent = '×'; closeBtn.title = '关闭标签 (Ctrl+W)';
@@ -247,7 +251,7 @@ export function renderTabBar() {
     });
     node.addEventListener('drop', (e) => { stopEv(e); const f = draggingTabId || e?.dataTransfer?.getData?.('text/plain') || ''; draggingTabId = ''; clearDragClasses(); if (f) { preventEv(e); if (f !== tab.id) reorderTab(f, tab.id); } });
     node.addEventListener('dragend', (e) => { stopEv(e); draggingTabId = ''; clearDragClasses(); });
-    node.appendChild(label); node.appendChild(closeBtn);
+    node.appendChild(ico); node.appendChild(label); node.appendChild(closeBtn);
     frag.appendChild(node);
   }
   if (frag !== list) list.appendChild(frag);

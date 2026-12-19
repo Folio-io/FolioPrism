@@ -10,6 +10,10 @@ const server = require('../server');
 const formats = require('../shared/formats');
 
 const APP_NAME = 'FolioPrism', APP_TITLE = 'FolioPrism 棱阅', LEGACY_APP_NAME = '媒体阅读器', START_PORT = 7788;
+const TITLEBAR_THEMES = {
+  light: { color: '#ffffff', symbolColor: '#1f2330', height: 43 },
+  dark: { color: '#1a1d28', symbolColor: '#e6e8f0', height: 43 },
+};
 const APP_ROOT = path.join(__dirname, '..', '..'), ICON_PATH = path.join(APP_ROOT, 'build', 'icon.ico');
 const GITHUB_REPO = 'Folio-io/FolioPrism', TEXT_SCALE_TTL = 60_000, RELEASE_MAX_BYTES = 256 * 1024;
 const RELEASES_API_URL = `https://api.github.com/repos/${GITHUB_REPO}/releases/latest`;
@@ -96,6 +100,19 @@ function registerIpc() {
   ipcMain.handle('reader:initial-file', () => { const f = pendingOpenFile; pendingOpenFile = ''; return f || ''; });
   ipcMain.handle('reader:open-external', (_e, url) => { if (/^https?:\/\//i.test(String(url || ''))) shell.openExternal(url); });
   ipcMain.handle('reader:app-info', () => ({ name: APP_NAME, version: app.getVersion(), electron: process.versions.electron, node: process.versions.node }));
+  ipcMain.handle('reader:popup-app-menu', () => {
+    if (!hasWin()) return false;
+    Menu.getApplicationMenu()?.popup({ window: mainWindow });
+    return true;
+  });
+  ipcMain.handle('reader:set-titlebar-theme', (_e, theme) => {
+    if (!hasWin()) return false;
+    const key = theme === 'dark' ? 'dark' : 'light';
+    if (process.platform !== 'darwin' && typeof mainWindow.setTitleBarOverlay === 'function') {
+      try { mainWindow.setTitleBarOverlay({ ...TITLEBAR_THEMES[key] }); } catch (_) {}
+    }
+    return true;
+  });
 }
 
 function parseSemver(raw) {
@@ -207,8 +224,16 @@ function createWindow() {
     width: 1440, height: 920, minWidth: 1040, minHeight: 640, title: APP_TITLE, backgroundColor: '#f6f7f9', show: false,
     webPreferences: { preload: path.join(__dirname, '..', 'preload', 'index.js'), contextIsolation: true, nodeIntegration: false, sandbox: true, spellcheck: false },
   };
-  if (process.platform !== 'darwin' && fs.existsSync(ICON_PATH)) winOpts.icon = ICON_PATH;
+  if (process.platform === 'darwin') {
+    winOpts.titleBarStyle = 'hiddenInset';
+  } else {
+    winOpts.titleBarStyle = 'hidden';
+    winOpts.titleBarOverlay = { ...TITLEBAR_THEMES.light };
+    winOpts.autoHideMenuBar = true;
+    if (fs.existsSync(ICON_PATH)) winOpts.icon = ICON_PATH;
+  }
   mainWindow = new BrowserWindow(winOpts);
+  if (process.platform !== 'darwin') mainWindow.setMenuBarVisibility?.(false);
   mainWindow.once('ready-to-show', () => mainWindow.show());
   mainWindow.webContents.on('did-start-loading', () => mainWindow?.setProgressBar(2, { mode: 'indeterminate' }));
   mainWindow.webContents.on('did-stop-loading', () => mainWindow?.setProgressBar(-1));

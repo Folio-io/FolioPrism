@@ -36,6 +36,41 @@ import { initAnnotations, loadAnnotationsForDoc, clearAnnotationsView, onDocCont
 const ANNOTATABLE_DISK = new Set(['markdown', 'html', 'docx', 'pdf', 'epub']);
 const ANNOTATABLE_LOCAL = new Set(['markdown', 'html', 'docx', 'pdf']);
 const MAX_LOCAL_TEXT_BYTES = 32 * 1024 * 1024;
+const FORMAT_LABELS = {
+  markdown: 'Markdown', html: 'HTML', docx: 'DOCX', sheet: '电子表格',
+  pdf: 'PDF', epub: 'EPUB', image: '图片', video: '视频', audio: '音频', text: '纯文本',
+};
+
+function formatStatusKind(filePath, explicitFormat) {
+  if (explicitFormat) return explicitFormat;
+  const k = kindOf(filePath || ''), ext = (extOf(filePath || '') || '').toUpperCase();
+  if (k === 'text') return ext || '纯文本';
+  if (k === 'sheet' && ext) return ext;
+  if ((k === 'image' || k === 'video' || k === 'audio') && ext) return `${FORMAT_LABELS[k]} (${ext})`;
+  return FORMAT_LABELS[k] || ext || '';
+}
+
+function setStatusBar(info = {}) {
+  state.statusInfo = info ? { ...info } : null;
+  const fileEl = $('#statusbar-file'), metaEl = $('#statusbar-meta');
+  if (!fileEl && !metaEl) return;
+  const rawPath = String(info.path || info.name || '').trim();
+  const name = String(info.name || (rawPath ? baseName(rawPath) : '') || '').trim();
+  if (fileEl) {
+    fileEl.textContent = name || '就绪';
+    fileEl.title = rawPath || name || '';
+  }
+  if (metaEl) {
+    const parts = [];
+    if (typeof info.size === 'number' && Number.isFinite(info.size)) parts.push(`${info.size} 字节`);
+    if (info.encoding) parts.push(String(info.encoding));
+    const fmt = info.format !== undefined ? String(info.format || '') : (rawPath ? formatStatusKind(rawPath) : '');
+    if (fmt) parts.push(fmt);
+    if (info.extra) parts.push(String(info.extra));
+    if (info.localPreview && !window.readerNative?.isElectron) parts.push('浏览器本地预览');
+    metaEl.textContent = parts.join(' · ');
+  }
+}
 
 async function readLocalFileTextSmart(fileObj) {
   if ((typeof fileObj?.size === 'number' ? fileObj.size : 0) > MAX_LOCAL_TEXT_BYTES) {
@@ -73,28 +108,35 @@ function teardownView(opts = {}) {
 }
 
 async function renderLocalSource(file, fileName, kind, ext, seq) {
-  const meta = `${fileName} · ${file.size || 0} 字节 · 浏览器本地预览`;
+  const isWeb = !window.readerNative?.isElectron;
+  const size = typeof file?.size === 'number' ? file.size : undefined;
+  const meta = `${fileName} · ${size || 0} 字节${isWeb ? ' · 浏览器本地预览' : ''}`;
   if (kind === 'markdown' || kind === 'html' || kind === 'text') {
     const info = await readLocalFileTextSmart(file);
     if (seq !== getOpenSeq()) return;
     const data = { path: fileName, size: info.size, encoding: info.encoding, text: info.text };
     if (kind === 'markdown') renderMarkdownFromData(data, '', true);
     else if (kind === 'html') renderHtmlFromData(data, '', true);
-    else renderTextFromData(data, fileName);
+    else renderTextFromData(data, fileName, true);
   } else if (kind === 'docx' || kind === 'sheet') {
     await ensureLib([kind === 'docx' ? 'mammoth' : 'XLSX']);
     const buf = await file.arrayBuffer();
     if (seq !== getOpenSeq()) return;
     if (kind === 'docx') await renderDocxBuffer(buf, fileName, seq, true);
-    else renderSheetBuffer(buf, fileName);
+    else renderSheetBuffer(buf, fileName, true);
   } else if (kind === 'image' || kind === 'video' || kind === 'audio' || kind === 'pdf') {
     const blobUrl = (state.activeBlobUrl = URL.createObjectURL(file));
-    if (kind === 'image') renderImageFile(fileName, blobUrl, meta);
-    else if (kind === 'video') renderVideoFile(fileName, blobUrl, meta);
-    else if (kind === 'audio') renderAudioFile(fileName, blobUrl, meta);
+    if (kind === 'image') renderImageFile(fileName, blobUrl, meta, size);
+    else if (kind === 'video') renderVideoFile(fileName, blobUrl, meta, size);
+    else if (kind === 'audio') renderAudioFile(fileName, blobUrl, meta, size);
     else renderLocalPdfBlob(fileName, blobUrl, file, seq);
-  } else if (kind === 'pptx') renderUnsupported(fileName, 'PPT 暂不支持内联预览', 'PPTX 是二进制压缩包格式，浏览器端没有可靠且轻量的渲染方案，因此这里不做内联预览。', true);
-  else renderUnsupported(fileName, '暂不支持预览此格式', `无法识别的文件类型：${ext ? '.' + ext : (fileName || '(无扩展名)')}。`, true);
+  } else if (kind === 'pptx') {
+    setStatusBar({ path: fileName, name: fileName, size, format: 'PPTX', localPreview: true });
+    renderUnsupported(fileName, 'PPT 暂不支持内联预览', 'PPTX 是二进制压缩包格式，浏览器端没有可靠且轻量的渲染方案，因此这里不做内联预览。', true);
+  } else {
+    setStatusBar({ path: fileName, name: fileName, size, format: ext ? ext.toUpperCase() : '', localPreview: true });
+    renderUnsupported(fileName, '暂不支持预览此格式', `无法识别的文件类型：${ext ? '.' + ext : (fileName || '(无扩展名)')}。`, true);
+  }
 }
 
 async function openDocument(source, opts = {}) {
@@ -110,7 +152,7 @@ async function openDocument(source, opts = {}) {
   teardownView({ prevFile, prevIsWebLocal, nextFile: filePath, skipDomCache: Boolean(opts.fromCloseTab) });
   if (isLocal ? !prevIsWebLocal : dirOf(prevFile || '') !== dirOf(filePath)) bi.cache.clear();
   state.isWebLocalFile = isLocal; state.currentFile = filePath;
-  if (isLocal) setCrumb(filePath, '浏览器本地文件预览', filePath);
+  if (isLocal) setCrumb(filePath, window.readerNative?.isElectron ? '本地文件' : '浏览器本地文件预览', filePath);
   else { setCrumb(baseName(filePath), dirOf(filePath), filePath); syncRootState(dirOf(filePath)); touchContinue(filePath); }
   document.body.classList.remove('sidebar-open');
   window.__reader.ready = false; window.__reader.stats = null;
@@ -138,6 +180,7 @@ async function openDocument(source, opts = {}) {
       c.innerHTML = ''; c.appendChild(cachedDom.frag);
       state.translatable = Boolean(cachedDom.translatable); state.docLang = cachedDom.docLang || '';
       state.lightboxItems = Array.isArray(cachedDom.lightboxItems) ? cachedDom.lightboxItems.slice() : [];
+      setStatusBar(cachedDom.statusInfo || { path: filePath, name: baseName(filePath) });
       kind === 'text' ? clearToc() : buildToc();
     } else if (kind === 'markdown') await renderMarkdown(filePath, seq, { useCache });
     else if (kind === 'html') await renderHtml(filePath, seq, { useCache });
@@ -208,7 +251,8 @@ async function resetViewForVirtual(vPath, crumbTitle) {
 async function renderOnboardingGuide(md, info = {}) {
   const vPath = info.virtualPath || '__onboarding__/welcome-guide.md', seq = await resetViewForVirtual(vPath, 'FolioPrism 交互式上手指南');
   clearCompanionNoteView();
-  renderMarkdownFromData({ path: 'FolioPrism 上手指南.md', size: String(md || '').length, encoding: 'utf-8', text: md || '' }, '', true);
+  renderMarkdownFromData({ path: 'FolioPrism 上手指南.md', size: String(md || '').length, encoding: 'utf-8', text: md || '' }, '', false);
+  setStatusBar({ path: 'FolioPrism 上手指南.md', name: 'FolioPrism 上手指南.md', size: String(md || '').length, encoding: 'utf-8', format: 'Markdown' });
   if (info.resolvedDiagramUrl) $$('#content img').forEach((img) => { if (/guide-diagram\.svg/i.test(img.getAttribute('src') || '')) img.src = info.resolvedDiagramUrl; });
   window.scrollTo({ top: 0, left: 0, behavior: 'instant' });
   await settleImages();
@@ -223,6 +267,7 @@ async function renderOnboardingAudio(info = {}) {
   await resetViewForVirtual(vPath, info.title || '演示音频');
   clearAnnotationsView();
   renderAudioFile(vPath, info.url || '/assets/assets/onboarding/demo-clip.wav', info.title || 'FolioPrism 演示音频 · 支持 Alt+T 打点笔记');
+  setStatusBar({ path: vPath, name: info.title || 'demo-clip.wav', format: '音频 (WAV)' });
   window.scrollTo({ top: 0, left: 0, behavior: 'instant' });
   updateStats(); updateProgress(); window.__reader.ready = true;
   return true;
@@ -249,7 +294,7 @@ function showWelcome() {
   nextOpenSeq();
   teardownView({ prevFile: state.currentFile, prevIsWebLocal: state.isWebLocalFile, nextFile: '', skipDomCache: true });
   clearCompanionNoteView(); clearAnnotationsView(); clearRightPanel(); syncCurrentFileStar(); onVocabDocChanged();
-  state.isWebLocalFile = false; state.currentFile = ''; setCrumb('', '', ''); clearToc('打开文档后显示目录');
+  state.isWebLocalFile = false; state.currentFile = ''; setCrumb('', '', ''); setStatusBar({ name: '就绪', path: '', format: '' }); clearToc('打开文档后显示目录');
   $('#content').innerHTML = '<div class="welcome"><h1>FolioPrism <span class="brand-zh">棱阅</span></h1><p class="muted">请通过顶部菜单「文件 → 打开文件…」（Ctrl+O）、拖拽文件到窗口，或从左侧「继续阅读」打开文档。</p><div class="welcome-actions"><button id="btn-welcome-onboarding" type="button" class="btn btn-primary">打开交互式上手指南</button></div></div>';
   $('#btn-welcome-onboarding')?.addEventListener?.('click', () => openOnboardingGuide({ force: true }));
   window.__reader.ready = true; updateStats();
@@ -343,7 +388,7 @@ registerActions({
   setBilingualMode, resetBilingualAfterConfigChange, onMediaOpened: onMediaOpenedForCompanion, toggleCompanionNote,
   lookupSelection: lookupTextAtRect, speakOne, onDocContentMutated, showWelcome, pushJumpPoint, getCachedText, setCachedText,
   openOnboardingGuide, renderOnboardingGuide, renderOnboardingAudio, notifyOnboardingStep, hasVocabWord, toggleVocabWord,
-  touchVocabLookup, syncWordTipVocabButton, appendGlossaryTerm,
+  touchVocabLookup, syncWordTipVocabButton, appendGlossaryTerm, setStatusBar,
 });
 
 if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot);

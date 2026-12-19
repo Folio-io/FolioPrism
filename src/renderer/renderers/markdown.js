@@ -2,7 +2,7 @@
    FolioPrism（棱阅）—— Markdown / HTML 阅读模式 / 纯文本与代码文件渲染器
    ========================================================================== */
 
-import { $, $$, escapeHtml, formats, extOf, toast } from '../core/dom.js';
+import { $, $$, escapeHtml, formats, baseName, extOf, toast } from '../core/dom.js';
 import { actions, getOpenSeq } from '../core/state.js';
 import { api } from '../core/api.js';
 import { lib, grabLib, warnOptionalLibsOnce, warnMissingHljsOnce } from '../core/libs.js';
@@ -13,8 +13,9 @@ import {
 
 const CODE_HLJS_MAX_CHARS = 300000;
 
+const isWebLocalTag = (flag) => Boolean(flag && !window.readerNative?.isElectron);
 const formatDocMeta = (data, isLocalPreview) =>
-  `${escapeHtml(data.path)} · ${data.size} 字节${data.encoding ? ' · ' + escapeHtml(data.encoding) : ''}${isLocalPreview ? ' · 浏览器本地预览' : ''}`;
+  `${escapeHtml(data.path)} · ${data.size} 字节${data.encoding ? ' · ' + escapeHtml(data.encoding) : ''}${isWebLocalTag(isLocalPreview) ? ' · 浏览器本地预览' : ''}`;
 
 async function loadCachedText(filePath, seq, opts) {
   if (seq !== getOpenSeq()) return null;
@@ -111,6 +112,7 @@ export function renderMarkdownFromData(data, filePath, isLocalPreview) {
 
   const c = $('#content');
   c.innerHTML = `<div class="doc-meta">${formatDocMeta(data, isLocalPreview)}</div>${html ?? ''}`;
+  actions.setStatusBar?.({ path: filePath || data.path, name: baseName(filePath || data.path), size: data.size, encoding: data.encoding, format: 'Markdown', localPreview: Boolean(isLocalPreview) });
   if (html == null) {
     c.appendChild(makeDocFallbackNotice(fallbackReason));
     c.appendChild(renderMarkdownFallback(rawText));
@@ -154,6 +156,7 @@ export function renderHtmlFromData(data, filePath, isLocalPreview) {
   c.innerHTML = `<div class="doc-meta">${formatDocMeta(data, isLocalPreview)}</div>` +
     (title && !body.querySelector('h1') ? `<h1 class="html-title">${escapeHtml(title)}</h1>` : '') +
     sanitizeHtml(body.innerHTML);
+  actions.setStatusBar?.({ path: filePath || data.path, name: baseName(filePath || data.path), size: data.size, encoding: data.encoding, format: 'HTML', localPreview: Boolean(isLocalPreview) });
   if (!hasVisibleDocBody(c)) {
     c.appendChild(makeDocFallbackNotice('该 HTML 文档没有可显示的正文内容（原始内容可能为空或仅包含被过滤的脚本/样式）'));
   }
@@ -165,10 +168,11 @@ export async function renderHtml(filePath, seq, opts) {
   if (data) renderHtmlFromData(data, filePath, false);
 }
 
-export function renderTextFromData(data, filePath) {
+export function renderTextFromData(data, filePath, isLocalPreview) {
   const lang = extOf(filePath) || 'text', hljsLang = formats.hljsLangFor(filePath);
   const c = $('#content');
-  c.innerHTML = `<div class="doc-meta">${formatDocMeta(data, false)}</div>`;
+  c.innerHTML = `<div class="doc-meta">${formatDocMeta(data, Boolean(isLocalPreview))}</div>`;
+  actions.setStatusBar?.({ path: filePath || data.path, name: baseName(filePath || data.path), size: data.size, encoding: data.encoding, format: extOf(filePath) ? extOf(filePath).toUpperCase() : '纯文本', localPreview: Boolean(isLocalPreview) });
   const pre = document.createElement('pre'), code = document.createElement('code');
   code.textContent = data.text;
   pre.appendChild(code);

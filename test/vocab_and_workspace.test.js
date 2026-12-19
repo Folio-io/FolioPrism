@@ -64,6 +64,8 @@ function createVocabWorkspaceHarness(opts = {}) {
           entries: [
             { name: 'notes', path: 'D:\\Docs\\notes', isDir: true, ext: '' },
             { name: 'paper.md', path: 'D:\\Docs\\paper.md', isDir: false, ext: 'md' },
+            { name: 'slides.pdf', path: 'D:\\Docs\\slides.pdf', isDir: false, ext: 'pdf' },
+            { name: 'demo.py', path: 'D:\\Docs\\demo.py', isDir: false, ext: 'py' },
             { name: 'raw.bin', path: 'D:\\Docs\\raw.bin', isDir: false, ext: 'bin' },
           ],
         });
@@ -267,6 +269,20 @@ test('Workspace & favorites: normPath, favorites CRUD, workspaces CRUD, and /api
   assert.ok(/notes/.test(tree.textContent), 'directory row from /api/browse must render');
   assert.ok(/paper\.md/.test(tree.textContent), 'openable file row from /api/browse must render');
   assert.ok(!/raw\.bin/.test(tree.textContent), 'non-openable file must be hidden by default');
+
+  const dirRow = tree.querySelector('.ws-dir');
+  assert.ok(dirRow && !dirRow.querySelector('.ws-ico.fmt-ico'), 'directory row keeps folder icon');
+  const fileRows = tree.querySelectorAll('.ws-file');
+  assert.equal(fileRows.length, 3);
+  const byName = new Map(fileRows.map((r) => [r.getAttribute('data-ws-name'), r]));
+  assert.equal(byName.get('paper.md').getAttribute('data-fmt'), 'markdown');
+  assert.equal(byName.get('paper.md').style._vars['--fmt-color'], '#2563eb');
+  assert.equal(byName.get('paper.md').style._vars['--fmt-color-dark'], '#60a5fa');
+  assert.ok(byName.get('paper.md').querySelector('.ws-ico.fmt-ico svg'), 'markdown file row renders colored format SVG');
+  assert.equal(byName.get('slides.pdf').getAttribute('data-fmt'), 'pdf');
+  assert.equal(byName.get('slides.pdf').style._vars['--fmt-color'], '#dc2626');
+  assert.equal(byName.get('demo.py').getAttribute('data-fmt'), 'code');
+  assert.equal(byName.get('demo.py').style._vars['--fmt-color'], '#ea580c');
 
   assert.equal(workspace.removeWorkspace(ws.id), true);
   assert.equal(workspace.getWorkspaces().length, 0);

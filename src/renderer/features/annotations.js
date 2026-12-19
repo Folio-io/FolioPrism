@@ -3,7 +3,7 @@
    ========================================================================== */
 
 import {
-  byId, onEl, onId, toggleCls, dataAttr, stopEv, preventEv,
+  byId, onEl, onId, toggleCls, setButtonLabel, dataAttr, stopEv, preventEv,
   baseName, copyText, downloadTextFile, escapeHtml, toast,
 } from '../core/dom.js';
 import { api, apiPost } from '../core/api.js';
@@ -289,7 +289,14 @@ function renderOutline() {
   const waitingFlow = anno.docKind === 'pdf' && !state.pdfFlow?.active;
   const ordered = sortAnnotationsInReadingOrder(anno.items, anno.rangeMap);
   if (ui.countEl) ui.countEl.textContent = ordered.length + ' 条';
-  if (getRightPanelMode() === 'annotations' && byId('btn-right-panel')) byId('btn-right-panel').textContent = ordered.length > 0 ? `批注 (${ordered.length})` : '批注';
+  const rpBtn = getRightPanelMode() === 'annotations' ? byId('btn-right-panel') : null;
+  if (rpBtn) {
+    const lbl = ordered.length > 0 ? `批注 (${ordered.length})` : '批注';
+    setButtonLabel(rpBtn, lbl);
+    if (rpBtn.dataset) rpBtn.dataset.badge = ordered.length > 0 ? String(ordered.length > 99 ? '99+' : ordered.length) : '';
+    rpBtn.title = ordered.length > 0 ? `批注大纲 (${ordered.length})` : '批注大纲';
+    rpBtn.setAttribute?.('aria-label', rpBtn.title);
+  }
   if (!ui.listEl) return;
   const parts = waitingFlow ? ['<div class="ao-pdf-hint"><span>当前为原版 PDF 视图，切到「流式阅读」可划词高亮与批注；点击下方条目将自动切换并定位。</span><button type="button" class="btn btn-mini ao-switch-flow">切到流式阅读</button></div>'] : [];
   if (!ordered.length) parts.push(`<div class="ao-empty">${waitingFlow ? '暂无批注，点击上方按钮切到流式阅读即可开始高亮' : '划词选中文本即可添加高亮与批注'}</div>`);
