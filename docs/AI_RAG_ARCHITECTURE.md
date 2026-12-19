@@ -69,7 +69,7 @@
 采用 **Adapter 接口 + 默认零依赖兜底**，确保用户不装任何插件也能立即用上跨文档检索：
 
 ### 4.1 检索与索引分级策略
-1. **L0（内置零依赖基线，推荐 Phase 1 首发）**：纯 Node.js 实现的 **BM25 + 中英文分词（基于 Unicode 词边界与双字 N-gram）**，索引以 JSON/NDJSON 存于 `APP_DIR/rag/lexical/`，零原生编译依赖，打包体积几乎为 0。
+1. **L0（内置零依赖基线，已在 1.16.0 落地）**：基于 Node.js 内置 `node:sqlite` FTS5 的 **BM25 + 中英文双通道分词**，索引与元数据落在共享的 `APP_DIR/folioprism.sqlite`（`rag_fts` 虚表 + `rag_vocab` 词表，标题独立通道），零原生编译依赖，打包体积增量为 0；旧版 `APP_DIR/rag/lexical/index.json` 不再读取，索引在共享库中按需重建。
 2. **L1（轻量混合向量索引，Phase 2）**：
    - `EmbeddingProvider` 适配器支持：本地 Ollama（`/api/embeddings`）、OpenAI 兼容接口（复用现有 `translator/config.js` 的 `openai` 配置与加密 Key）。
    - 向量存储采用分片 `Float32Array` 二进制文件 + 元数据 JSON（余弦相似度暴力扫描在 5 万个 768 维切片内耗时 < 40ms，完全满足个人知识库规模，无需引入重型 C++ 原生依赖）。
@@ -93,6 +93,6 @@
 ## 7. 渐进式分阶段实施路线
 
 - **Phase 0（当前 1.13.0）**：仅沉淀本架构设计文档，完成底层状态同步、热重载与备份安全加固，零新增依赖。
-- **Phase 1（1.14.x，全离线关键词工作台）**：实现 `DocumentExtractor` + 纯 JS BM25 跨工作区全文检索（含批注与伴读笔记），点击结果精准回跳定位。
+- **Phase 1（1.14.x–1.16.0，全离线关键词工作台）**：已实现 `DocumentExtractor` 等价抽取与 FTS5 BM25 跨工作区全文检索（含批注与伴读笔记），支持 `fs.watch` 增量更新，点击结果精准回跳定位。
 - **Phase 2（1.15.x，可选混合语义检索）**：接入 `EmbeddingProvider`（Ollama / OpenAI 兼容）与本地 `Float32Array` 混合检索（BM25 + Vector RRF 融合），提供单文档/工作区级引用问答侧栏。
 - **Phase 3（远期）**：引入只读知识图谱/跨文档引用关联与可插拔外部向量库适配器。

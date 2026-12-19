@@ -6,22 +6,22 @@
 
 仓库：https://github.com/Folio-io/FolioPrism
 默认分支：main
-最新版本：1.15.1
+最新版本：1.16.0
 许可证：MIT（Copyright (c) 2026 YJH）
 
 ## 项目定位
 
 - 面向「本地文件夹里躺着的一堆 Markdown 笔记、学术 PDF、Office 文档和源码」的阅读器，不做书库管理、不做云同步。
 - 全部处理在本机完成；只有在用户主动翻译或朗读时，才把待处理的文本片段发给所选服务。
-- 差异化：PDF 保留排版的双语对照（pdf2zh）、PDF 流式阅读（本地 PDF.js 逐页/逐段翻译，无需 pdf2zh）、流式双语及文档原位高亮批注与 Markdown 导出、本地音视频同屏时间戳伴读笔记与截帧、个人专业术语表与译文风格预设、多标签页与跨文档跳转历史、离线交互式上手引导、悬停/划词查词浮层锁定与生词收录、流式神经语音朗读与译文朗读、21 个本地状态键跨端口镜像与外部修改热重载、便携数据目录与按日自动备份。
+- 差异化：PDF 保留排版的双语对照（pdf2zh）、PDF 流式阅读（本地 PDF.js 逐页/逐段翻译，无需 pdf2zh）、流式双语及文档原位高亮批注与 Markdown 导出、本地音视频同屏时间戳伴读笔记与截帧、个人专业术语表与译文风格预设、多标签页与跨文档跳转历史、离线交互式上手引导、悬停/划词查词浮层锁定与生词收录、原生 Node Edge TTS 流式神经语音朗读与译文朗读、22 个本地状态键跨端口持久化与外部修改热重载、内置 SQLite（node:sqlite）数据内核与 FTS5 全局检索、融合顶栏 / 独立标签栏 / 状态栏与格式配色图标、便携数据目录与按日自动备份。
 
 ## 技术栈
 
-- Electron 44 主进程（`src/main/index.js`）：窗口、菜单、原生对话框、文件关联、单实例。
-- `src/server/index.js`：零第三方依赖的 Node.js `http` 服务，默认 `127.0.0.1:7788`，带令牌鉴权、路径边界、Range 流媒体。
-- `src/renderer/`：没有构建步骤的纯前端（原生 ES 模块 + `<script>`），库由 `npm run setup` 从 node_modules 拷到 `src/renderer/vendor/`。
-- `src/translator/index.js`：文本/PDF 翻译、悬停查词、pdf2zh 调用、edge-tts 流式合成、缓存清理、uv 一键安装。
-- 可选外部工具（在应用内通过 uv 一键安装）：`pdf2zh`、`edge-tts`。
+- Electron 44 主进程（`src/main/index.js`）：隐藏标题栏（`titleBarOverlay` / `hiddenInset`）、原生菜单弹出、原生对话框、文件关联、单实例。
+- `src/server/index.js`：零第三方依赖的 Node.js `http` 服务，默认 `127.0.0.1:7788`，带 Map O(1) 路由、令牌鉴权、路径边界、Range 流媒体；`src/server/db.js` 基于 Node.js 内置 `node:sqlite`（WAL）统一承载界面状态、批注、生词本与 FTS5 检索索引；`src/server/rag_bm25.js` 实现汉英双通道 BM25 + FTS5。
+- `src/renderer/`：没有构建步骤的纯前端（原生 ES 模块 + `<script>`），库由 `npm run setup` 从 node_modules 拷到 `src/renderer/vendor/`；界面为 44px 融合顶栏 + 独立标签栏 + 可调宽左侧栏 + 26px 状态栏。
+- `src/translator/index.js`：文本/PDF 翻译、内置离线学术词典与词形还原、原生 Node Edge TTS WebSocket 连接池（可选 edge-tts CLI 回退）、pdf2zh 调用、缓存清理、uv 一键安装；要求 Node.js 22.5+。
+- 可选外部工具（在应用内通过 uv 一键安装）：`pdf2zh`、`edge-tts`（可选 CLI 回退）。
 
 ## 核心文件
 
@@ -29,13 +29,15 @@
 - [package.json](https://raw.githubusercontent.com/Folio-io/FolioPrism/main/package.json)：依赖与全部 npm 脚本
 - [src/main/index.js](https://raw.githubusercontent.com/Folio-io/FolioPrism/main/src/main/index.js)：Electron 主进程
 - [src/preload/index.js](https://raw.githubusercontent.com/Folio-io/FolioPrism/main/src/preload/index.js)：最小 IPC 面
-- [src/server/index.js](https://raw.githubusercontent.com/Folio-io/FolioPrism/main/src/server/index.js)：本地 HTTP 服务（目录浏览、编码识别、Range、鉴权）
-- [src/translator/index.js](https://raw.githubusercontent.com/Folio-io/FolioPrism/main/src/translator/index.js)：翻译 / 查词 / TTS / 引擎安装
-- [src/renderer/index.html](https://raw.githubusercontent.com/Folio-io/FolioPrism/main/src/renderer/index.html)：前端骨架
-- [src/shared/formats.js](https://raw.githubusercontent.com/Folio-io/FolioPrism/main/src/shared/formats.js)：前后端共享的统一格式注册表（UMD）
+- [src/server/index.js](https://raw.githubusercontent.com/Folio-io/FolioPrism/main/src/server/index.js)：本地 HTTP 服务（O(1) 路由、目录浏览、编码识别、Range、鉴权）
+- [src/server/db.js](https://raw.githubusercontent.com/Folio-io/FolioPrism/main/src/server/db.js)：统一内置 SQLite 数据内核（node:sqlite，WAL + 旧 JSON 幂等导入）
+- [src/server/rag_bm25.js](https://raw.githubusercontent.com/Folio-io/FolioPrism/main/src/server/rag_bm25.js)：汉英双通道 BM25 引擎（SQLite FTS5，共享 folioprism.sqlite）
+- [src/translator/index.js](https://raw.githubusercontent.com/Folio-io/FolioPrism/main/src/translator/index.js)：翻译 / 查词 / 原生 Edge TTS / 引擎安装
+- [src/renderer/index.html](https://raw.githubusercontent.com/Folio-io/FolioPrism/main/src/renderer/index.html)：前端骨架（融合顶栏、独立标签栏、状态栏）
+- [src/shared/formats.js](https://raw.githubusercontent.com/Folio-io/FolioPrism/main/src/shared/formats.js)：前后端共享的统一格式注册表与格式配色 / 图标元数据（UMD）
 - [src/shared/glossary.js](https://raw.githubusercontent.com/Folio-io/FolioPrism/main/src/shared/glossary.js)：个人专业术语表与译文风格预设（UMD）
 - [src/renderer/app.js](https://raw.githubusercontent.com/Folio-io/FolioPrism/main/src/renderer/app.js)：多格式渲染、双语引擎、朗读、查找、灯箱
-- [src/renderer/core/state-sync.js](https://raw.githubusercontent.com/Folio-io/FolioPrism/main/src/renderer/core/state-sync.js)：localStorage 与服务端 state.json 的双向状态同步桥
+- [src/renderer/core/state-sync.js](https://raw.githubusercontent.com/Folio-io/FolioPrism/main/src/renderer/core/state-sync.js)：localStorage 与服务端 /api/state（SQLite + state.json 兼容镜像）的双向状态同步桥
 - [src/renderer/features/auto-reload.js](https://raw.githubusercontent.com/Folio-io/FolioPrism/main/src/renderer/features/auto-reload.js)：外部文件修改探测与无感热重载
 - [src/server/routes/state.js](https://raw.githubusercontent.com/Folio-io/FolioPrism/main/src/server/routes/state.js)：/api/state 持久化、状态备份与自动轮转
 - [src/server/fingerprint.js](https://raw.githubusercontent.com/Folio-io/FolioPrism/main/src/server/fingerprint.js)：路径哈希、文件采样哈希与 mtime:size 变更指纹
@@ -50,17 +52,21 @@
 src/
   main/index.js     Electron 主进程：窗口、菜单、原生对话框、文件关联
   preload/index.js  contextBridge 暴露的最小 IPC 接口
-  server/index.js   零依赖本地 HTTP 服务：目录浏览、编码识别、Range、鉴权
-  translator/index.js  翻译 / 查词 / pdf2zh / edge-tts / 缓存清理 / uv 安装
-  shared/formats.js 前后端共享的统一格式注册表（UMD）
-  shared/pdf_layout.js PDF 版面重构：多栏 XY-Cut、首字下沉与断词拼接（UMD）
+  server/index.js   零依赖本地 HTTP 服务：O(1) 路由分发、目录浏览、编码识别、Range、鉴权
+  server/db.js      统一内置 SQLite 数据内核（node:sqlite，WAL + 旧 JSON 导入）
+  server/rag_bm25.js 汉英双通道 BM25（SQLite FTS5，共享 folioprism.sqlite）
+  translator/index.js  翻译 / 查词 / 原生 Edge TTS WebSocket / pdf2zh / 缓存清理 / uv 安装
+  shared/formats.js 前后端共享的统一格式注册表与格式配色（UMD）
+  shared/pdf_layout.js PDF 版面重构单一来源：多栏 XY-Cut、首字下沉与断词拼接（UMD）
   shared/glossary.js 个人专业术语表与译文风格预设（UMD）
   renderer/
-    index.html      前端骨架与翻译、朗读、查找面板
+    index.html      前端骨架：融合顶栏、独立标签栏、状态栏与翻译、朗读、查找面板
+    logo.svg        棱镜 Logo 与 favicon
     app.js          多格式渲染、双语引擎、TTS、灯箱、阅读辅助
-    features/       多标签 / 跳转历史 / 上手引导 / 引擎安装等交互模块
+    core/           底座层（状态、API、DOM、消毒、库加载、状态同步桥）
+    features/       多标签 / 跳转历史 / 查词 / 批注 / 生词本 / 工作区 / 热重载等交互模块
     assets/onboarding/ 离线演示文档、示意图与演示音频
-    style.css       明暗主题与排版
+    style.css       明暗主题、融合外壳与格式配色
     vendor/         由 npm run setup 生成，不入库
 scripts/
   pack.js           打包脚本（win32-x64 绿色版）
@@ -92,12 +98,13 @@ ELECTRON_ZIP_DIR="D:/path/to/electron-cache" npm run dist
 
 ## 数据与隐私
 
-- 配置与缓存写入 `%LOCALAPPDATA%\folioprism\`（config.json、text-cache.json、cache/pdf、cache/tts）。
+- 配置与缓存写入 `%LOCALAPPDATA%\folioprism\`（config.json、folioprism.sqlite、text-cache.json、backups、cache/pdf、cache/tts）；`folioprism.sqlite` 统一保存 22 个状态键、批注、生词本与 FTS5 检索索引，并保留 state.json 兼容镜像。
 - 阅读进度与最近文件保存在 `%APPDATA%\FolioPrism`；卸载安装包不会删除这些数据。
 - 本地文件不会上传；仅在使用云端翻译、查词或 Edge TTS 时发送待处理的文本片段。
 
 ## 版本历史
 
+- 1.16.0：瘦身重构 + 交互提速 + 界面焕新。内置 `node:sqlite` 统一数据内核（WAL，kv_state / annotations / vocab + 旧 state.json / vocab.json / annotations/*.json 幂等导入）与 FTS5 检索（rag_fts / rag_vocab、标题通道、fs.watch 增量、AND 优先 CTE 查询），服务端路由改为 Map O(1) 分发；原生 Node Edge TTS WebSocket 连接池（RFC 6455、预热备用连接、350ms 双探针对冲、IP 冷却，删除 Python tts_worker.py）；Node 内置 fetch、195 条离线学术词典与词形还原、PDF 版面重构单一来源；前端微内核与渲染器统一（pdf-flow 防请求风暴、O(1) 批注锚点、LRU / rAF 批处理）；融合顶栏 + 独立标签栏 + 可调宽侧栏 + 26px 状态栏、隐藏标题栏与主题同步 IPC、格式配色 SVG 图标、Prism Logo 与全新应用图标；`src/` 自有代码 30,449 → 15,647 行（-48.6%）。单元测试 25 套 216 项、`verify` 9 PASS、CDP 冒烟 22/22、发布门禁 9/9。
 - 1.15.1：本地服务访问控制加固 + 检索双通道倒排重构。鉴权层：同机跨端口 same-site 请求与缺失 Origin 时的 Referer 一并按「回环主机 + 精确监听端口」校验，Host 端口限定 1–65535 且拒绝前导零，`?token=` 无论是否已种 Cookie 都 302 清除，令牌支持 TTL / 时钟注入 / 轮换，日志脱敏覆盖 `ticket=`。检索层：中文通道 Intl.Segmenter 主词 + 2-gram 兜底 + 单字收敛，英文通道驼峰/连字符拆分 + 确定性词干 + 前缀匹配（DisMax 取最高分），内存 postings 倒排 + 二分前缀词表（上限 32），磁盘索引升级 `version: 2` 并自动重建旧版；`/api/search/query` 支持 `lang=all|zh|en` 与内联 `lang:zh` / `lang:en`。单元测试 25 套 212 项全部通过。
 - 1.15.0：P0 三项能力。音视频字幕联动：解析 SRT/VTT（双语行、ASS/HTML 消毒），按时间轴二分定位当前字幕，媒体键与耳机按键可控制字幕跳转，字幕一键引用入伴读笔记，新增 `GET /api/subtitles` 同目录轨道发现。原生 EPUB：零依赖 `src/server/zip.js` 读取 ZIP 并拦截 Zip Slip / Zip Bomb，`routes/epub.js` 解析 OPF/NCX、按 `mtime:size` 缓存并重写资源与链接，`renderers/epub.js` 复用 `.prose` 继承双语 / 查词 / 批注 / TTS。全局检索：零依赖中英 BM25 倒排索引与原子落盘，严格 Opt-In 的 `POST /api/search/index` 与 `GET /api/search/query` 覆盖 MD/TXT/HTML/SRT/VTT/EPUB 与批注生词本，`Ctrl+K` 命令面板支持 `>` 命令模式。另把 6 个接近 800 行的模块拆薄。单元测试 24 套 203 项。
 - 1.14.1：状态同步并发冲突闭环。客户端跟踪服务端 revision 并随写入发送 baseRevision，HTTP 409 后自动重读服务端状态：异键直接重提自动合并，同键按结构化并集合并（标签页 / 收藏 / 工作区 / 滚动位置 / 生词本 / 继续阅读）或显式策略解决，并保留双方快照至冲突记录（上限 50 条）；跨层内存状态（标签栏、收藏夹、工作区）通过 `folioprism:state-external-sync` 事件实时同步；测试辅助脚本去重为公共 `test/helpers/mock_dom.js`。单元测试 21 套 194 项。

@@ -2,6 +2,53 @@
 
 FolioPrism（棱阅）的版本改动记录。每个版本对应一个 GitHub Release。
 
+## 1.16.0（2026-12-19）
+
+「瘦身重构 + 交互提速 + 界面焕新」大版本：内置 Node.js 原生 SQLite（`node:sqlite`）统一数据内核与 FTS5 检索，原生 Node Edge TTS WebSocket 引擎，前端微内核与渲染器统一，`src/` 自有 `.js` / `.css` / `.html` / `.py` 源码从 81 文件 30,449 行降至 76 文件 15,647 行（**-48.6%**，-14,802 行）；同时重做顶栏 / 标签栏 / 侧栏 / 状态栏与图标配色体系。服务端继续保持零第三方依赖、严格单向分层，单文件不超过 800 行（Node.js 版本要求提升至 22.5+ 以使用内置 `node:sqlite`）。
+
+### 统一 SQLite 数据内核与 O(1) 路由（后端）
+
+- 新增 `src/server/db.js`：基于 `node:sqlite` 的 `DatabaseSync`，启用 `WAL`、`synchronous=NORMAL`、64 MB `mmap` 与 `busy_timeout=5000`；统一承载 `kv_state`、`annotations`、`vocab`、`meta` 表（schema 预留 `text_cache` / `dict`），按数据目录缓存句柄并在服务关闭时释放；首次打开在单个事务内幂等导入旧版 `state.json`、`vocab/vocab.json`、`annotations/*.json`。
+- `src/server/routes/state.js`、`routes/annotations.js`、`routes/vocab.js`：状态、批注、生词本读写迁入 SQLite 事务（`/api/state` 按键级乐观并发 409、备份导出 / 只读预览 / 回滚事务，`state.json` 与 `annotations/*.json` 兼容镜像保持写入）；状态白名单新增 `media-reader/sidebarWidth`，共 **22** 个状态键。
+- `src/server/rag_bm25.js` + `routes/search.js`：索引并入共享 `folioprism.sqlite` 的 FTS5 虚表 `rag_fts`（`zh_w / zh_b / zh_c / en / title_zh / title_en`）与 `rag_vocab` 词表，标题独立通道；主查询改为「多词 AND 优先 → 单词 OR → 2-gram 兜底」的 CTE 路径并预先编译正则；`fs.watch` 递归监听已索引目录（350 ms 防抖）增量更新，索引范围扩展至 `js/ts/py/go/rs/java/c/cpp/h/css/json/yaml/yml/toml/sh/sql`，批注 / 生词本变更通过 `notifySearch` 实时同步；独立 `indexDir` 模式仍支持 `index.sqlite` 原子落盘与旧版 `index.json`（version 1）忽略重建。
+- `src/server/index.js`：`Map` 精确路由 + 前缀表 O(1) 分发，收敛静态 / 文件 / 翻译 / 伴读 / 批注 / 生词 / 状态 / EPUB / 检索 9 组路由；`src/main/index.js`（768→292 行）与 `src/preload/index.js`（75→33 行）瘦身，保持全部 IPC 与安全约束。
+
+### 原生 Node Edge TTS、离线词典与原生 fetch（翻译 / 语音层）
+
+- `src/translator/tts_worker.js`：原生 Node WebSocket 客户端（RFC 6455 帧编解码、掩码、分片、Ping/Pong、握手校验）直连 Edge 朗读服务，维护 2 条预热备用连接、IP 延迟评分与 30 秒惩罚冷却，350 ms 双探针对冲（Hedging）首包竞速与时钟偏移重试，失败自动回退 `edge-tts` CLI；删除 `src/translator/python/tts_worker.py`，流式朗读不再依赖 Python 常驻进程。
+- `src/translator/http.js`：改用 Node 内置 `fetch` + `AbortSignal.timeout/any`，手动跟随重定向并累计 Cookie（Bing 跨域跳转），保留重试与并发限流。
+- `src/translator/engines_helpers.js` + `engines.js`：新增内置离线学术词典（195 条高频学术词，带音标与词性释义）与确定性英语词形还原（不规则词表 + 规则变化）；英译中查词优先命中离线词典，有道 / 翻译兜底对冲由 450 ms 缩短为 250 ms，词典与翻译缓存继续沿用本地 LRU 与 `text-cache.json`。
+- `src/shared/pdf_layout.js` + `translator/pdf.js`：PDF 版面重构收敛为单一 UMD 来源（506→198 行），`pdf_pages_extract.py` 只回传原始文本项，Node 侧与浏览器 PDF.js 共用同一份多栏排序 / 首字下沉 / 断词逻辑。
+- `src/translator/config.js`、`runtime.js`、`installer.js`、`tts.js`：配置、工具探测、安装器与语音路由收敛精简；引擎状态新增原生语音 `native` 标记，保留 20 MB RAM LRU 缓存与 60 秒离线熔断。
+
+### 前端微内核与热点链路提速（前端）
+
+- `core/dom.js` / `core/api.js` / `core/state.js` / `core/state-sync.js`：集中 LRU、元素工厂与按钮标签工具（按钮更新不再覆盖内联 SVG）；状态同步桥（735→376 行）保留退避重试、409 冲突结构化合并、BroadcastChannel 跨窗口同步与 `folioprism:state-external-sync` 事件。
+- `features/lookup.js`（合并原 `lookup-core.js`）：LRU 500 条词典缓存与 800 ms 合并落盘、配置 / 术语表指纹缓存键、`Intl.Segmenter` 实例缓存、600 ms 预取与 rAF 定位；锁定模式、300 ms 宽限、浮层内拖选与 80 字截断转翻译行为不变。
+- `features/tts-audio.js` / `tts-webaudio.js`：L1 解码缓存 LRU(24)、最多 3 路预取并可取消、共享 AudioContext、单槽播放器防速率切换叠音。
+- `features/annotations.js` / `annotation-anchor.js`：吸收 Markdown 导出与大纲渲染；大纲渲染 rAF 节流；文档锚点索引预建（`Map` 分桶 + `WeakMap` 片段缓存）；`blockIndex` 精确命中新增 O(1) 邻域快路径（±2 块）。
+- `features/bilingual.js`、`find.js`、`settings.js`（吸收 `engine-installer.js`）、`workspace.js`、`companion-note.js`、`tabs.js`、`jump-history.js`、`onboarding.js`、`auto-reload.js` 等模块精简合并，`features/` 删除 `annotation-export.js`、`engine-installer.js`、`lookup-core.js`、`web-local.js`。
+
+### 渲染器统一与 PDF 流式防风暴（前端）
+
+- `renderers/prose.js` 统一收尾管线 `finalizeProseDocument()`（图片 / 链接 / 视频 / 代码增强 / 目录 / TTS 挂载 / 语言检测），`markdown.js`、`office.js` 复用；`epub.js` 改用按需后处理并接入灯箱 `bindZoom`、目录、TTS，不重写 `/api/epub/` 图片地址；删除独立 `pdf-flow-translate.js`，翻译挂载并入 `pdf-flow.js`。
+- PDF 流式防请求风暴：首 3 页立即水合、其余页 `IntersectionObserver` 懒加载；切换粒度 / 清空 / 重载 / 退出时递增 `gen` 并 `abort()` 在途请求；逐页翻译单页互斥（`activePageJobs`）与首 16 段优先、首批 8 条的小批并发；`pdf-extract.js` 以 `mtime:size` 签名 + TTL 校验本地 / 远程缓存并限制 30 篇。
+- `style.css` 1,634→498 行：CSS 嵌套与变量体系收敛；`.prose img` 自适应宽度、单图居中圆角阴影、表格图片不溢出。
+
+### 界面焕新：融合顶栏、独立标签栏、状态栏与格式配色（前端 + 主进程）
+
+- Electron 主进程：无边框隐藏标题栏（Windows/Linux `titleBarStyle: 'hidden'` + `titleBarOverlay`，macOS `hiddenInset`），`autoHideMenuBar` 隐藏原生菜单栏；新增 `reader:popup-app-menu` 与 `reader:set-titlebar-theme` IPC（preload 暴露 `popupAppMenu` / `setTitleBarTheme`），顶栏 ☰ 弹出原生应用菜单，切换深浅主题时同步窗口控制区配色。
+- 融合顶栏 + 独立标签栏：44 px 顶栏整合 ☰ 应用菜单、内联棱镜 SVG Logo、目录开关、后退 / 前进、居中 `Ctrl+K` 搜索胶囊（可点击打开命令面板）、朗读 / 双语 / 收藏、批注 / 生词本 / AI 助手占位与设置下拉（主题、字号步进、阅读宽度、翻译设置、上手指南）；标签栏带 `+` 新标签与「AI 起草」入口；Web 模式在同一顶栏提供下拉菜单与文件选择。
+- 左侧边栏与状态栏：移除侧栏内重复的目录按钮，新增 6 px 拖拽调宽分割线（180–420 px，受窗口宽度 35% 限制，双击恢复 240 px，宽度持久化到 `media-reader/sidebarWidth` 并跨窗口同步）；新增固定 26 px 状态栏显示文件名、字节数、编码、格式与附加信息（如 EPUB 当前章节），`doc-meta` 仅媒体卡片保留，主内容 / 侧栏 / PDF 视图 / 提示条 / TTS 条 / 引导浮片布局随状态栏调整。
+- 格式识别与图标体系：`shared/formats.js` 新增 `FORMAT_STYLES` / `FORMAT_META` / `formatStyleOf()`（PDF 红、Markdown 蓝、EPUB 绿、视频紫、代码橙、音频青，明暗两套色）；`core/dom.js` 提供 `applyFormatStyle` / `createFormatIcon` / `setButtonLabel`；标签页与工作区文件行渲染内联 SVG 格式图标、格式色下划线与深色模式高亮。
+- 品牌与引导：新增 Prism 棱镜 Logo（`src/renderer/logo.svg`、顶栏内联 SVG 与 favicon）及新应用图标（`build/icon.ico` 370 KB→54 KB，新增 `build/icon.png`）；上手引导条改为右下角可关闭浮片。
+
+### 测试与验证
+
+- `npm test` 25 套 216 项全部通过（0 失败 / 0 跳过）；`test/formats_unit.test.js` 新增格式配色 / 图标元数据断言，`test/tabs_and_jump_history.test.js` 新增标签格式配色用例，`test/vocab_and_workspace.test.js` 新增工作区格式图标断言，`test/onboarding_and_settings_tabs.test.js` 新增顶栏 / 标签栏 / 状态栏 / 侧栏拖宽 / 主题同步 / Ctrl+K 胶囊综合用例，`test/epub_and_zip_reader.test.js` 新增 EPUB 灯箱与图片 URL 保留用例，`test/security_and_architecture.test.js` 补充隐藏标题栏与 IPC 断言，`test/open_file_smoke.js` 补充真实 Chromium 布局防重叠、状态栏与媒体笔记按钮检查。
+- `npm run verify` 9 PASS / 0 FAIL（无样本时样本项 SKIP）；Electron 源码版 CDP 冒烟 22/22 PASS；`scripts/verify-release.js --require-release` 9/9 PASS。
+- 版本号同步至 `1.16.0`：`package.json`、`package-lock.json`、`installer/FolioPrism.iss`、`llms.txt`、`README.md`、`docs/ARCHITECTURE.md`、`docs/CHANGELOG.md`、`docs/AI_RAG_ARCHITECTURE.md`。
+
 ## 1.15.1（2026-12-13）
 
 本地 HTTP 服务访问控制加固，以及跨文档检索的汉英分离双通道分词与内存倒排重构。服务端继续保持零第三方依赖、严格单向分层，单文件不超过 800 行。

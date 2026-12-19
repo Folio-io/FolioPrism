@@ -6,9 +6,9 @@
 **本地优先的多媒体文档阅读与双语伴读工作台。**
 
 ![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11-0078D4?style=flat-square)
-![Version](https://img.shields.io/badge/Version-1.15.1-blue?style=flat-square)
+![Version](https://img.shields.io/badge/Version-1.16.0-blue?style=flat-square)
 ![Electron](https://img.shields.io/badge/Electron-44%2B-47848F?style=flat-square)
-![Node.js](https://img.shields.io/badge/Node.js-20%2B%20(22%20LTS)-339933?style=flat-square)
+![Node.js](https://img.shields.io/badge/Node.js-22.5%2B%20(22%20LTS)-339933?style=flat-square)
 ![Architecture](https://img.shields.io/badge/Server-Zero--Dependency%20HTTP-orange?style=flat-square)
 ![Local First](https://img.shields.io/badge/Privacy-Local--First-brightgreen?style=flat-square)
 ![License](https://img.shields.io/badge/License-MIT-yellow?style=flat-square)
@@ -27,7 +27,7 @@
 
 ## English
 
-**FolioPrism** (棱阅 · repository: `FolioPrism`) is a local-first desktop and web multimedia document reader built with **Electron** and a **zero-dependency Node.js `http` server**. Designed with no database and no cloud lock-in, it excels at reading the files you already keep locally—Markdown notes, academic PDFs, Office files, source code, and media—especially for bilingual reading of English research papers and technical documentation.
+**FolioPrism** (棱阅 · repository: `FolioPrism`) is a local-first desktop and web multimedia document reader built with **Electron** and a **zero-dependency Node.js `http` server**. Built on Node's built-in SQLite (`node:sqlite`) for its local data core—with no third-party database and no cloud lock-in—it excels at reading the files you already keep locally—Markdown notes, academic PDFs, Office files, source code, and media—especially for bilingual reading of English research papers and technical documentation.
 
 ### Key Features
 
@@ -38,7 +38,7 @@
   - **Office & Data**: `.docx` rendering (`mammoth`); multi-sheet `.xlsx` / `.xls` / `.csv` tables (`SheetJS`), including WPS embedded cell images (`=DISPIMG(...)`) and standard Excel floating images anchored to their cells; and sanitized `.html` / `.htm`. (`.pptx` is recognized for download/external launch rather than inline preview.)
   - **Code, Configs & Special Files**: 45+ programming and config formats, plus dotfiles (`.gitignore`, `.env`, `.env.*`, `.editorconfig`, `.npmrc`, etc.) and extensionless project files (`Makefile`, `Dockerfile`, `LICENSE`, `README`, `CHANGELOG`), with automatic encoding detection (`UTF-8`, `UTF-8 BOM`, `UTF-16 LE/BE`, `GBK`, `Latin1`, up to 32 MB) and a unified format registry (`src/shared/formats.js`) shared between the native file dialog, HTTP server, and renderer.
   - **EPUB**: native e-book reading with a zero-dependency ZIP reader (`src/server/zip.js`, hardened against Zip Slip and Zip Bomb). OPF/NCX parsing gives you the book's table of contents and chapter order; chapters render through the same `.prose` pipeline as Markdown, so bilingual translation, hover lookup, annotations and TTS all work inside an EPUB. Parsed books are cached by `mtime:size`, and internal images, styles and links are rewritten per chapter with scripts stripped.
-  - **Global Search (`Ctrl+K`)**: a zero-dependency BM25 index over Markdown, text, HTML, SRT/VTT, EPUB bodies, annotations and your vocabulary list, with separate Chinese and English channels. Chinese is segmented with `Intl.Segmenter` (plus weighted 2-gram fallback and single-character suppression); English gets camelCase/hyphen splitting, deterministic stemming and prefix matching, with DisMax scoring across exact/stem/prefix variants. A query can be scoped with `lang=zh|en` or the inline `lang:zh` / `lang:en` directive. Indexing is strictly opt-in — nothing is scanned until you pick a directory and run an index build — and results are served incrementally, skipping unchanged files and pruning deleted ones. Type `>` in the palette to switch to command mode.
+  - **Global Search (`Ctrl+K`)**: a zero-dependency BM25 engine over Markdown, text, code, HTML, SRT/VTT and EPUB bodies plus annotations and your vocabulary list, with separate Chinese and English channels stored in SQLite FTS5 (`rag_fts` / `rag_vocab`, with dedicated title columns inside the shared `folioprism.sqlite`). Chinese is segmented with `Intl.Segmenter` (plus weighted 2-gram fallback and single-character suppression); English gets camelCase/hyphen splitting, deterministic stemming and prefix matching, with DisMax scoring across exact/stem/prefix variants. A query can be scoped with `lang=zh|en` or the inline `lang:zh` / `lang:en` directive. Indexing is strictly opt-in — nothing is scanned until you pick a directory and run an index build — and indexed folders are watched with a 350 ms debounce for incremental updates; unchanged files are skipped, deleted ones pruned, and annotation / vocabulary edits sync automatically. Type `>` in the palette to switch to command mode.
 
 <p align="center"><img src="assets/multi-format.png" alt="Markdown, DOCX, CSV and code rendered in FolioPrism" width="920"></p>
 <p align="center"><img src="assets/pdf-bilingual.png" alt="Bilingual PDF comparison: original and translated page" width="920"></p>
@@ -51,25 +51,25 @@
 - **Bilingual Reading & Smart Dictionary**
   - Sentence-level inline translation with a 3-state toggle (**Bilingual / Translation Only / Off**) persisted across files across **19 languages**.
   - **Translation Backends**: Out-of-the-box Bing Web Translate (default) and Google Translate (multi-endpoint failover), plus customizable **OpenAI-compatible APIs** (DeepSeek, GPT, local Ollama, etc.) tuned for academic papers.
-  - **Concurrent & Viewport-Priority Translation**: full-article bilingual translation reorders pending text by viewport distance, sends a small first slab for fast first paint, then runs 3 concurrent pipelines; dictionary lookups are cached locally (invalidated by config/glossary changes) and Youdao is hedged by the translation backend after 450 ms.
-  - **2-Second Hover / Selection Lookup**: Uses `Intl.Segmenter` for accurate word boundaries (including CJK), querying Youdao Dictionary (with a phonetic transcription for EN→ZH) or falling back to your translation engine, with instant pronunciation. After a selection lookup the tip stays **locked**: hover over it to pause the 12-second auto-hide, a 300 ms grace period lets you move between words without flicker, text inside the tip can be selected and copied, and every entry has one-click pronunciation plus a **Save to Vocabulary** button.
+  - **Concurrent & Viewport-Priority Translation**: full-article bilingual translation reorders pending text by viewport distance, sends a small first slab for fast first paint, then runs 3 concurrent pipelines; dictionary lookups use a local LRU cache (invalidated by config/glossary changes) and Youdao is hedged by the translation backend after 250 ms.
+  - **2-Second Hover / Selection Lookup**: Uses `Intl.Segmenter` for accurate word boundaries (including CJK). EN→ZH lookups hit a built-in offline academic dictionary (~200 headwords with phonetics) first, then Youdao Dictionary (phonetic transcription included) or fall back to your translation engine, with instant pronunciation. After a selection lookup the tip stays **locked**: hover over it to pause the 12-second auto-hide, a 300 ms grace period lets you move between words without flicker, text inside the tip can be selected and copied, and every entry has one-click pronunciation plus a **Save to Vocabulary** button.
 
 <p align="center"><img src="assets/original-vs-bilingual.png" alt="Original vs bilingual" width="920"></p>
 <p align="center"><img src="assets/hover-lookup.png" alt="Hover lookup" width="920"></p>
 
 - **Neural Text-to-Speech (TTS)**
-  - Paragraph-level and full-article/page-by-page PDF narration via `edge-tts` (with `0.7×–1.3×` speed control and language-aware neural voice selection), automatically falling back to the browser's `Web Speech API` when offline or unconfigured.
+  - Paragraph-level and full-article/page-by-page PDF narration via a built-in native Node Edge TTS WebSocket engine (zero dependency, with an optional `edge-tts` CLI fallback; `0.7×–1.3×` speed control and language-aware neural voice selection), automatically falling back to the browser's `Web Speech API` when offline or unconfigured.
   - **Translated-text narration**: every translated paragraph and sentence gets its own read-aloud button, and the full-article reader reads the translation when you are in Translation-only mode. Voices are chosen from the target language, not the source document.
-  - **Streaming playback**: a persistent Python worker keeps pre-warmed WebSocket connections to the Edge endpoint, and the server streams MP3 frames over HTTP as they arrive. The browser decodes and schedules them with the Web Audio API, so speech starts before the whole clip is synthesized. Long paragraphs are split into a short first chunk (fast start) plus ≤800-character follow-ups, so text over 1,200 characters no longer hits the request limit.
+  - **Streaming playback**: a native Node WebSocket pool keeps pre-warmed connections to the Edge endpoint (with 350 ms dual-probe hedging and bad-IP cooldown), and the server streams MP3 frames over HTTP as they arrive. The browser decodes and schedules them with the Web Audio API, so speech starts before the whole clip is synthesized. Long paragraphs are split into a short first chunk (fast start) plus ≤800-character follow-ups, so text over 1,200 characters no longer hits the request limit.
 
 <p align="center"><img src="assets/tts.png" alt="Neural TTS with sentence highlighting" width="920"></p>
 
 - **Thoughtful Reading Experience**
   - **Non-Destructive Find (`Ctrl+F` / `F3`)**: Powered by the CSS Custom Highlight API (`CSS.highlights`), skipping translation blocks so layout, TTS highlights, and scroll state stay untouched.
   - **Continuity**: Proportional scroll position memory (up to 200 files), *Continue Reading* list, Light/Dark themes, adjustable font sizes, and reading-width toggle.
-  - **Unified Local State & Hot Reload**: Theme, font, tabs, scroll positions, bilingual mode, vocabulary, favorites and workspaces — 21 state keys — are transparently mirrored to `state.json` in the data directory, so the Electron window, Web mode and different ports no longer lose your setup. On window focus or tab switch a lightweight `mtime:size` fingerprint detects external edits and hot-reloads the open document without losing scroll position, bilingual mode or annotation anchors. State writes retry with capped exponential backoff and recover after a failed startup hydration; a forced reload catches in-place edits whose `mtime:size` fingerprint is unchanged.
+  - **Unified Local State & Hot Reload**: Theme, font, sidebar width, tabs, scroll positions, bilingual mode, vocabulary, favorites and workspaces — 22 state keys — are persisted in the SQLite data core (`folioprism.sqlite`, with a `state.json` compatibility mirror) in the data directory, so the Electron window, Web mode and different ports no longer lose your setup. On window focus or tab switch a lightweight `mtime:size` fingerprint detects external edits and hot-reloads the open document without losing scroll position, bilingual mode or annotation anchors. State writes retry with capped exponential backoff and recover after a failed startup hydration; a forced reload catches in-place edits whose `mtime:size` fingerprint is unchanged.
   - **Portable Mode & Local Backups**: Set `FOLIOPRISM_PORTABLE_DIR` (or place a `portable.flag` at the repository root) to keep config, state, vocabulary, annotations and caches inside one folder. Daily auto-backups keep the latest five snapshots, with API-key ciphertext and machine-specific tool paths stripped. Exported snapshots carry a SHA-256 integrity digest; restore runs a read-only preview first and rolls back atomically on failure.
-  - **Clean Menu & Left-Sidebar Outline**: Desktop mode puts **Open File** (`Ctrl+O`) under the top **File** menu and reading font size / width / translation settings under the **View** menu (standalone Web mode provides compact top-bar **Open File** and **View** dropdown controls). The left sidebar focuses on *Continue Reading* and a collapsible document **Table of Contents**, removing full-disk folder tree navigation.
+  - **Merged Topbar, Standalone Tabs, Status Bar & Format Colors**: Desktop uses a frameless hidden titlebar (Windows/Linux `titleBarOverlay`, macOS `hiddenInset`) whose overlay controls follow the light/dark theme. The 44 px topbar combines the ☰ app menu (native menu popup in Electron, dropdown in Web), prism logo, outline toggle, back/forward history, a centered `Ctrl+K` search capsule, Read / Bilingual / Star actions and a settings dropdown (theme, font stepper, reading width, translation settings, onboarding) plus Annotations / Vocabulary / AI Assistant slots. A separate tab bar adds `+` and `AI draft` actions; tabs and workspace rows carry inline-SVG, format-colored icons (PDF red, Markdown blue, EPUB green, video purple, code orange, audio cyan). The left sidebar has a draggable resizer (180–420 px, persisted) and the fixed 26 px status bar shows file name, byte size, encoding, format and extra info such as the current EPUB chapter.
   - **Desktop Integration**: Single-instance window, drag-and-drop file opening, Windows *"Open with"* & Default Apps registration (without hijacking existing defaults), and CLI file arguments.
 
 <p align="center"><img src="assets/dark.png" alt="Dark theme" width="920"></p>
@@ -77,10 +77,10 @@
 ### Requirements
 
 - **OS**: Windows 10 / 11
-- **Runtime**: Node.js 20+ (22 LTS recommended) & npm (only required for running from source or building)
+- **Runtime**: Node.js 22.5+ (22 LTS recommended; uses the built-in `node:sqlite` module) & npm (only required for running from source or building)
 - **Optional Tools** (one-click installation inside **Translation Settings** via [`uv`](https://docs.astral.sh/uv/)):
   - `pdf2zh`: Layout-preserving PDF translation & PyMuPDF text extraction
-  - `edge-tts`: Neural voice synthesis
+  - `edge-tts`: Optional CLI fallback for neural voice synthesis (the built-in native Edge WebSocket engine works without it)
 
 ### Quick Start
 
@@ -159,20 +159,22 @@ Optional environment variables:
 src/
   main/index.js     Electron main process: window lifecycle, menu, native dialogs, file associations
   preload/index.js  Minimal contextBridge IPC surface (window.readerNative)
-  server/index.js   Zero-dependency HTTP server: file browsing, smart encoding, range streaming, auth
+  server/index.js   Zero-dependency HTTP server: O(1) route dispatch, file browsing, smart encoding, range streaming, auth
+  server/db.js      Unified built-in SQLite data core (node:sqlite, WAL + mmap, legacy JSON import)
   server/fingerprint.js  Path hashing, file sample hashes and mtime:size change fingerprints
   server/backup.js  Backup integrity digests, JSON safety limits, restore preview and rollback
   server/zip.js     Zero-dependency ZIP reader with Zip Slip / Zip Bomb guards (EPUB, archives)
-  server/rag_bm25.js  Zero-dependency dual-channel (zh/en) BM25 inverted index with atomic persistence
-  translator/index.js  Text/PDF translation, hover dictionary, Edge TTS, cache pruning, uv installer
-  shared/formats.js Shared UMD format registry (extensions, dotfiles, extensionless names, dialog filters)
-  shared/pdf_layout.js  UMD PDF page-layout reconstruction for the flow reader (PDF.js text items → ordered blocks)
+  server/rag_bm25.js  Zero-dependency dual-channel (zh/en) BM25 engine on SQLite FTS5 (shared folioprism.sqlite)
+  translator/index.js  Text/PDF translation, built-in offline dictionary, native Edge TTS WebSocket pool, cache pruning, uv installer
+  shared/formats.js Shared UMD format registry (extensions, dotfiles, extensionless names, dialog filters, format colors/icons)
+  shared/pdf_layout.js  UMD single-source PDF page-layout reconstruction (PDF.js and Python-extracted items → ordered blocks)
   renderer/
-    index.html      App shell & translation/TTS/find UI
+    index.html      App shell: merged topbar, standalone tabbar, status bar, onboarding card & panels
+    logo.svg        Prism logo and favicon
     app.js          Renderers (Markdown/HTML/DOCX/XLSX/PDF/EPUB/Media), bilingual engine, TTS, Lightbox
     core/           Base layer (state, API helpers, DOM, sanitize, libs, state-sync bridge)
     features/       Interaction layer (tabs, jump history, lookup, annotations, vocab, workspace, auto-reload, settings, subtitles, Ctrl+K palette…)
-    style.css       Light/dark themes & responsive reader styling
+    style.css       Light/dark themes, merged chrome, format colors & responsive reader styling
     vendor/         Local browser libraries generated by `npm run setup`
 scripts/
   prepare-vendor.js Copies vendor bundles from node_modules
@@ -184,7 +186,7 @@ test/               Unit, real-browser E2E and packaged-app smoke tests
 docs/               Changelogs, architecture notes and the AI/RAG design
 start.bat           One-click Windows Web mode launcher
 assets/             README screenshots and demo GIF (not packaged)
-build/              Application icon (icon.ico)
+build/              Application icons (icon.ico / icon.png)
 ```
 
 See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for the layering and dependency rules, and [`docs/CHANGELOG.md`](docs/CHANGELOG.md) for per-release changes.
@@ -193,7 +195,7 @@ See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for the layering and dependen
 
 All runtime data is stored in the user's local AppData directory (keeping the app directory read-only safe):
 - `%LOCALAPPDATA%\folioprism\config.json` — Translation backend, languages, OpenAI settings, TTS voices/rate
-- `%LOCALAPPDATA%\folioprism\state.json` — UI state mirrored from `localStorage` (theme, tabs, scroll positions, bilingual mode, vocab, favorites, workspaces…)
+- `%LOCALAPPDATA%\folioprism\folioprism.sqlite` — Built-in SQLite (WAL) data core: UI state (22 keys), annotations, vocabulary and the FTS5 search index. Legacy `state.json` / `vocab/vocab.json` / `annotations/*.json` are imported once on first open, and `state.json` is kept as a compatibility mirror
 - `%LOCALAPPDATA%\folioprism\backups\` — Rotating daily backups of state, vocab, annotations and non-secret config (last 5 kept)
 - `%LOCALAPPDATA%\folioprism\text-cache.json` — Text & dictionary lookup cache (capped at 4,000 entries)
 - `%LOCALAPPDATA%\folioprism\cache\pdf\` — Translated PDF outputs (auto-pruned after 90 days / 2 GB)
@@ -230,7 +232,7 @@ Released under the [MIT License](LICENSE). You are free to use, modify, distribu
 
 ## 简体中文
 
-**FolioPrism（棱阅）** 是一个跑在本机的**多媒体文档与双语伴读工作台**，采用 **Electron 桌面窗口 + 零第三方依赖的 Node.js `http` 本地服务**构建，无需数据库，也不依赖云端托管。
+**FolioPrism（棱阅）** 是一个跑在本机的**多媒体文档与双语伴读工作台**，采用 **Electron 桌面窗口 + 零第三方依赖的 Node.js `http` 本地服务**构建，内置 Node.js 原生 SQLite（`node:sqlite`）本地数据内核，零第三方数据库依赖，也不依赖云端托管。
 
 主要面向「**把散落在本地的 Markdown 笔记、PDF 论文、Office 文档、源码和音视频放进同一个阅读窗口连续阅读**」的场景，尤其针对英文论文与技术文档的双语精读做了深度打磨。
 
@@ -243,7 +245,7 @@ Released under the [MIT License](LICENSE). You are free to use, modify, distribu
   - **Office 与网页**：支持 `.docx` 解析（`mammoth`）、多工作表 `.xlsx` / `.xls` / `.csv` 表格预览（`SheetJS`，含 WPS 嵌入式单元格图片 `=DISPIMG(...)` 与标准 Excel 浮动锚点图片）以及消毒后的 `.html` / `.htm`。（`.pptx` 识别后提供下载与路径复制卡片，不做内联渲染。）
   - **代码、配置与特殊文件**：通过前后端共享的统一格式注册表（`src/shared/formats.js`）支持 45+ 种编程语言与配置文件、常见点文件（`.gitignore`、`.env`、`.env.*`、`.editorconfig`、`.npmrc` 等）以及无扩展名工程文件（`Makefile`、`Dockerfile`、`LICENSE`、`README`、`CHANGELOG`），单文件上限 32 MB，自动识别 `UTF-8`、`UTF-8 BOM`、`UTF-16 LE/BE`、`GBK`、`Latin1` 编码，彻底对齐原生文件选择框筛选器与渲染器。
   - **EPUB**：原生电子书阅读，零依赖 ZIP 读取器（`src/server/zip.js`，拦截 Zip Slip 与 Zip Bomb）；解析 OPF / NCX 得到目录与章节顺序，章节走与 Markdown 相同的 `.prose` 渲染管线，因此双语翻译、悬停查词、批注与朗读在 EPUB 里同样可用。解析结果按 `mtime:size` 缓存，章内图片、样式与链接逐章重写并剥离脚本。
-  - **全局检索（`Ctrl+K`）**：零依赖汉英分离双通道 BM25 索引，覆盖 Markdown、纯文本、HTML、SRT/VTT、EPUB 正文、批注与生词本。中文通道用 `Intl.Segmenter` 分词，辅以加权 2-gram 兜底并收敛单字噪声；英文通道支持驼峰 / 连字符拆分、确定性词干与前缀匹配，精确 / 词干 / 前缀按 DisMax 取最高分。查询可用 `lang=zh|en` 或内联 `lang:zh` / `lang:en` 限定通道。索引严格 Opt-In——未主动选择目录并建立索引前不会扫描任何文件；查询按文件增量跳过未变化内容并清理已删除文件。在面板中输入 `>` 可切换到命令模式。
+  - **全局检索（`Ctrl+K`）**：基于 SQLite FTS5（共享 `folioprism.sqlite` 内的 `rag_fts` / `rag_vocab` 虚表，标题独立建通道）的零依赖汉英分离双通道 BM25 引擎，覆盖 Markdown、纯文本、代码、HTML、SRT/VTT、EPUB 正文、批注与生词本。中文通道用 `Intl.Segmenter` 分词，辅以加权 2-gram 兜底并收敛单字噪声；英文通道支持驼峰 / 连字符拆分、确定性词干与前缀匹配，精确 / 词干 / 前缀按 DisMax 取最高分。查询可用 `lang=zh|en` 或内联 `lang:zh` / `lang:en` 限定通道。索引严格 Opt-In——未主动选择目录并建立索引前不会扫描任何文件；已索引目录通过 350 ms 防抖的 `fs.watch` 增量更新，未变化文件跳过、已删除文件清理，批注与生词本变更自动同步。在面板中输入 `>` 可切换到命令模式。
 
 <p align="center"><img src="assets/multi-format.png" alt="FolioPrism 中阅读 Markdown、DOCX、CSV 与代码" width="920"></p>
 <p align="center"><img src="assets/pdf-bilingual.png" alt="双语 PDF 对照：原文页与译文页" width="920"></p>
@@ -256,25 +258,25 @@ Released under the [MIT License](LICENSE). You are free to use, modify, distribu
 - **双语精读与悬停查词**
   - **逐句双语对照**：支持 **19 种语言**，提供「双语 / 仅译文 / 关闭」三态一键切换，偏好跨文件自动记忆。
   - **多翻译引擎**：默认开箱即用 Bing 免费翻译（兼容国内网络）与 Google 翻译（多域名自动容灾互备）；支持配置 **OpenAI 兼容接口**（DeepSeek、GPT、本地 Ollama 等），内置面向学术论文的提示词优化。
-  - **并发翻译与可视优先**：整篇双语翻译按视口中心距离重排，前段小批快速出字，其余 3 路并发推进；查词结果本地缓存（随配置与术语表变化自动失效），有道 450 ms 未返回时并发翻译兜底。
-  - **悬停 / 划词 2 秒自动查词**：基于 `Intl.Segmenter` 实现中/日/英/泰等多语种分词，英译中优先调用有道词典（带音标与词性释义），并支持一键单词发音。划词查词后浮层进入**锁定模式**：悬停其上可暂停 12 秒自动隐藏，词与词之间留 300 ms 宽限避免闪烁，浮层内文本可拖选复制，每条释义都带一键发音与「加入生词本」按钮。
+  - **并发翻译与可视优先**：整篇双语翻译按视口中心距离重排，前段小批快速出字，其余 3 路并发推进；查词结果走本地 LRU 缓存（随配置与术语表变化自动失效），有道 250 ms 未返回时并发翻译兜底。
+  - **悬停 / 划词 2 秒自动查词**：基于 `Intl.Segmenter` 实现中/日/英/泰等多语种分词；英译中先查内置离线学术词典（约 200 词，带音标与释义），未命中再调用有道词典（带音标与词性释义）或退回翻译引擎，并支持一键单词发音。划词查词后浮层进入**锁定模式**：悬停其上可暂停 12 秒自动隐藏，词与词之间留 300 ms 宽限避免闪烁，浮层内文本可拖选复制，每条释义都带一键发音与「加入生词本」按钮。
 
 <p align="center"><img src="assets/original-vs-bilingual.png" alt="原文与双语对照" width="920"></p>
 <p align="center"><img src="assets/hover-lookup.png" alt="悬停查词" width="920"></p>
 
 - **神经语音朗读（TTS）**
-  - 集成 `edge-tts` 神经语音合成，支持按段落点读、整篇连续朗读及 PDF 按页抽取朗读，支持 `0.7×–1.3×` 语速调节与按语种自动匹配母语音色；未安装语音引擎或离线时自动退回浏览器自带 `Web Speech API` 朗读。
+  - 内置原生 Node Edge TTS WebSocket 引擎（零第三方依赖，可选 `edge-tts` CLI 回退），支持按段落点读、整篇连续朗读及 PDF 按页抽取朗读，支持 `0.7×–1.3×` 语速调节与按语种自动匹配母语音色；离线或未配置语音引擎时自动退回浏览器自带 `Web Speech API` 朗读。
   - **译文朗读**：每个译文段落与译文句子都带独立朗读按钮；整篇朗读在「仅译文」模式下直接读译文。音色按**目标语言**选择，而不是跟随原文。
-  - **流式朗读**：常驻 Python 工作进程维护预热的 Edge WebSocket 连接，服务端收到 MP3 数据即通过 HTTP 边收边传，浏览器用 Web Audio 逐块解码调度，整段合成完之前就能出声。长段落会拆成「首块较短 + 后续 ≤800 字」多块，超过 1200 字也不会再因长度限制报错。
+  - **流式朗读**：内置原生 Edge WebSocket 连接池维护预热的连接（350 ms 双探针对冲与异常 IP 冷却），服务端收到 MP3 数据即通过 HTTP 边收边传，浏览器用 Web Audio 逐块解码调度，整段合成完之前就能出声。长段落会拆成「首块较短 + 后续 ≤800 字」多块，超过 1200 字也不会再因长度限制报错。
 
 <p align="center"><img src="assets/tts.png" alt="神经语音朗读与句子高亮" width="920"></p>
 
 - **沉浸式阅读辅助**
   - **无损文档内查找（`Ctrl+F` / `F3`）**：基于 `CSS Custom Highlight API`（`CSS.highlights`）实现，不修改 DOM 结构，不破坏双语排版与朗读高亮，自动跳过译文块。
   - **阅读连续性**：按滚动比例记忆每篇文档的阅读位置（最多 200 篇，并在首屏图片加载沉降后精准恢复）、*继续阅读* 列表、明暗主题切换、字号与阅读宽度调节。
-  - **统一本地状态与热重载**：主题、字号、标签页、滚动位置、双语模式、生词本、收藏夹与工作区等 21 个状态键透明镜像到数据目录的 `state.json`，Electron 窗口、Web 模式与不同端口之间切换不再丢失状态。窗口重新聚焦或切换标签时，按 `mtime:size` 指纹探测磁盘外部修改并自动无感重载，保留滚动位置、双语模式与批注锚点。状态写入失败按带上限的指数退避自动重试并在启动水合失败后可恢复；客户端跟踪服务端 `revision` 并随写入发送 `baseRevision`，收到 HTTP 409 后自动重读并合并（异键重提、同键结构化并集），冲突快照可通过 `window.__reader.stateSync.conflicts()` 查看；强制刷新可绕过字节数与 `mtime` 均未变化的原地改写。
+  - **统一本地状态与热重载**：主题、字号、侧栏宽度、标签页、滚动位置、双语模式、生词本、收藏夹与工作区等 22 个状态键持久化到 SQLite 数据内核（`folioprism.sqlite`，同时保留 `state.json` 兼容镜像），Electron 窗口、Web 模式与不同端口之间切换不再丢失状态。窗口重新聚焦或切换标签时，按 `mtime:size` 指纹探测磁盘外部修改并自动无感重载，保留滚动位置、双语模式与批注锚点。状态写入失败按带上限的指数退避自动重试并在启动水合失败后可恢复；客户端跟踪服务端 `revision` 并随写入发送 `baseRevision`，收到 HTTP 409 后自动重读并合并（异键重提、同键结构化并集），冲突快照可通过 `window.__reader.stateSync.conflicts()` 查看；强制刷新可绕过字节数与 `mtime` 均未变化的原地改写。
   - **便携模式与本地备份**：设置 `FOLIOPRISM_PORTABLE_DIR`（或在仓库根放置 `portable.flag`）即可把配置、状态、生词本、批注与缓存收进同一目录；每日自动备份保留最近 5 份，导出时自动剥离 API Key 密文与本机工具路径；导出快照附带 SHA-256 完整性摘要，恢复前提供只读预览，失败时按回滚快照整体还原。
-  - **简洁菜单与左侧目录栏**：桌面端将**打开文件**（`Ctrl+O`）整合进顶部菜单栏「文件」，将**字号调节（A+ / A-）、阅读宽度、翻译设置**整合进「视图」菜单（纯浏览器 Web 模式在顶栏提供「打开文件」与「视图 ▾」下拉菜单，并支持 `File API` 本地预览）。左侧边栏保留**继续阅读**与可收起/展开的**文档目录**，不再展示全盘文件夹树。
+  - **融合顶栏、独立标签栏、状态栏与格式配色**：桌面端使用无边框隐藏标题栏（Windows / Linux `titleBarOverlay`，macOS `hiddenInset`），窗口控制区配色随明暗主题同步。44px 融合顶栏整合 ☰ 应用菜单（Electron 弹出原生菜单、Web 模式为下拉菜单）、棱镜 Logo、目录开关、后退 / 前进、居中 `Ctrl+K` 搜索胶囊（可点击打开命令面板）、朗读 / 双语 / 收藏、批注 / 生词本 / AI 助手入口与设置下拉（主题、字号步进、阅读宽度、翻译设置、上手指南）。独立标签栏带 `+` 新标签与「AI 起草」入口；标签页与工作区文件行显示内联 SVG 格式图标与格式配色（PDF 红、Markdown 蓝、EPUB 绿、视频紫、代码橙、音频青）。左侧边栏可拖拽调宽（180–420px，宽度持久化），底部固定 26px 状态栏显示文件名、字节数、编码、格式与当前 EPUB 章节等附加信息。
   - **桌面与 Web 双栖**：支持单实例运行、拖放文件打开、Windows「打开方式 / 默认应用列表 / 命令行传参」直接打开（安装包可选注册 `HKCU` 文件关联而不强行篡改现有默认程序）。
 
 <p align="center"><img src="assets/dark.png" alt="暗色主题" width="920"></p>
@@ -282,10 +284,10 @@ Released under the [MIT License](LICENSE). You are free to use, modify, distribu
 ### 环境要求
 
 - **操作系统**：Windows 10 / 11
-- **运行环境**：Node.js 20 或更高版本（推荐 22 LTS）与 npm（仅源码运行或打包时需要）
+- **运行环境**：Node.js 22.5 或更高版本（推荐 22 LTS；使用内置 `node:sqlite` 模块）与 npm（仅源码运行或打包时需要）
 - **可选增强工具**（可在阅读器「翻译设置」中通过 [`uv`](https://docs.astral.sh/uv/) 一键安装）：
   - `pdf2zh`：PDF 保留排版翻译与 PyMuPDF 文本抽取
-  - `edge-tts`：Edge 高清神经语音朗读
+  - `edge-tts`：可选 CLI 回退（内置原生 Edge WebSocket 引擎已开箱可用，无需安装即可朗读）
 
 ### 快速开始
 
@@ -364,20 +366,22 @@ node scripts/verify.js "D:\path\to\sample.md"
 src/
   main/index.js     Electron 主进程：窗口管理、菜单、原生文件/文件夹对话框、文件关联
   preload/index.js  contextBridge 暴露的最小 IPC 接口（window.readerNative）
-  server/index.js   零依赖本地 HTTP 服务：目录浏览、编码识别、Range 流媒体、鉴权与安全边界
+  server/index.js   零依赖本地 HTTP 服务：O(1) 路由分发、目录浏览、编码识别、Range 流媒体、鉴权与安全边界
+  server/db.js      统一内置 SQLite 数据内核（node:sqlite，WAL + mmap，首次打开幂等导入旧 JSON）
   server/fingerprint.js  路径哈希、文件头尾采样哈希与 mtime:size 变更指纹
   server/backup.js  备份完整性摘要、结构安全边界、恢复预览与事务回滚
   server/zip.js     零依赖 ZIP 读取器，含 Zip Slip / Zip Bomb 防护（EPUB 与压缩包）
-  server/rag_bm25.js  零依赖汉英分离双通道 BM25 倒排索引（内存 postings + 原子落盘）
-  translator/index.js  文本/PDF 翻译、悬停查词、Edge TTS 合成、缓存清理、uv 一键安装
-  shared/formats.js 前后端共享的统一格式注册表（UMD）
-  shared/pdf_layout.js  流式阅读的 PDF 版面重建（PDF.js 文本项 → 按阅读顺序的段落块）
+  server/rag_bm25.js  零依赖汉英分离双通道 BM25 引擎（SQLite FTS5，共享 folioprism.sqlite）
+  translator/index.js  文本/PDF 翻译、内置离线词典、原生 Edge TTS WebSocket 连接池、缓存清理、uv 一键安装
+  shared/formats.js 前后端共享的统一格式注册表（UMD，含格式配色与图标元数据）
+  shared/pdf_layout.js  PDF 版面重建单一来源（UMD：PDF.js 与 Python 抽取文本项 → 按阅读顺序的段落块）
   renderer/
-    index.html      前端骨架与翻译/朗读/查找面板
+    index.html      前端骨架：融合顶栏、独立标签栏、状态栏、引导浮片与翻译/朗读/查找面板
+    logo.svg        棱镜 Logo 与 favicon
     app.js          多格式渲染（Markdown/HTML/DOCX/XLSX/PDF/EPUB/媒体）、双语引擎、TTS 控制、灯箱与阅读辅助逻辑
     core/           底座层（状态、API、DOM、消毒、库加载、状态同步桥）
     features/       交互层（标签页、跳转历史、查词、批注、生词本、工作区、热重载、设置、字幕联动、Ctrl+K 命令面板…）
-    style.css       明暗主题与排版样式
+    style.css       明暗主题、融合外壳、格式配色与排版样式
     vendor/         由 `npm run setup` 生成的本地浏览器依赖
 scripts/
   prepare-vendor.js 从 node_modules 复制前端库
@@ -389,7 +393,7 @@ test/               单元测试、真实浏览器 E2E、打包产物冒烟测�
 docs/               版本改动总结、架构说明与 AI/RAG 架构设计
 start.bat           Windows 一键启动 Web 模式脚本
 assets/             README 截图与演示 GIF（不参与打包）
-build/              应用图标（icon.ico）
+build/              应用图标（icon.ico / icon.png）
 ```
 
 分层与依赖规则见 [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)，逐版本改动见 [`docs/CHANGELOG.md`](docs/CHANGELOG.md)。
@@ -398,7 +402,7 @@ build/              应用图标（icon.ico）
 
 配置与缓存均写入用户本地目录，不污染程序安装目录：
 - `%LOCALAPPDATA%\folioprism\config.json`：翻译服务、语言、OpenAI 接口、TTS 音色与语速设置
-- `%LOCALAPPDATA%\folioprism\state.json`：由 `localStorage` 镜像的界面状态（主题、标签页、滚动位置、双语模式、生词本、收藏夹、工作区等）
+- `%LOCALAPPDATA%\folioprism\folioprism.sqlite`：内置 SQLite（WAL）数据内核，统一保存界面状态（22 键）、批注、生词本与 FTS5 检索索引；首次打开自动幂等导入旧版 `state.json` / `vocab/vocab.json` / `annotations/*.json`，并保留 `state.json` 作为兼容镜像
 - `%LOCALAPPDATA%\folioprism\backups\`：按日轮转的本地状态、生词本、批注与非敏感配置备份（保留最近 5 份）
 - `%LOCALAPPDATA%\folioprism\text-cache.json`：文本翻译与查词缓存（上限 4,000 条）
 - `%LOCALAPPDATA%\folioprism\cache\pdf\`：PDF 翻译输出缓存（90 天 / 2 GB 自动淘汰）
