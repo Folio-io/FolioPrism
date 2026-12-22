@@ -55,6 +55,18 @@ const SCHEMA_SQL = `
     phonetic TEXT NOT NULL DEFAULT '',
     meanings_json TEXT NOT NULL
   );
+  CREATE TABLE IF NOT EXISTS pdf_translations (
+    doc_sig TEXT NOT NULL,
+    target_lang TEXT NOT NULL,
+    block_id TEXT NOT NULL,
+    page INTEGER NOT NULL DEFAULT 1,
+    src_hash TEXT NOT NULL DEFAULT '',
+    translated_text TEXT NOT NULL,
+    is_manual INTEGER NOT NULL DEFAULT 0,
+    updated_at INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (doc_sig, target_lang, block_id)
+  );
+  CREATE INDEX IF NOT EXISTS idx_pdf_tr_doc ON pdf_translations(doc_sig, target_lang, page);
 `;
 
 function tryReadJsonSync(filePath) {
@@ -92,6 +104,10 @@ function openAppDb(appDir) {
     getVocab: db.prepare('SELECT word_key, word, data_json, updated_at FROM vocab WHERE word_key = ?'),
     putVocab: db.prepare('INSERT INTO vocab(word_key, word, data_json, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT(word_key) DO UPDATE SET word = excluded.word, data_json = excluded.data_json, updated_at = excluded.updated_at'),
     clearVocab: db.prepare('DELETE FROM vocab'),
+    getPdfTrDoc: db.prepare('SELECT block_id, page, src_hash, translated_text, is_manual, updated_at FROM pdf_translations WHERE doc_sig = ? AND target_lang = ? ORDER BY page ASC, block_id ASC'),
+    putPdfTr: db.prepare('INSERT INTO pdf_translations(doc_sig, target_lang, block_id, page, src_hash, translated_text, is_manual, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(doc_sig, target_lang, block_id) DO UPDATE SET page = excluded.page, src_hash = excluded.src_hash, translated_text = excluded.translated_text, is_manual = excluded.is_manual, updated_at = excluded.updated_at'),
+    delPdfTrDoc: db.prepare('DELETE FROM pdf_translations WHERE doc_sig = ? AND target_lang = ?'),
+    delPdfTrAuto: db.prepare('DELETE FROM pdf_translations WHERE doc_sig = ? AND target_lang = ? AND is_manual = 0'),
   };
 
   function tx(fn) {

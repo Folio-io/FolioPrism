@@ -12,6 +12,7 @@ const {
   ROOT_DIR,
   createPdfDomHarness,
   createPdfFlowHarness,
+  withIsolatedPdfTranslator,
 } = require('./helpers/pdf_harness');
 
 test('body.pdf-view toggles on PDF open and clears on non-PDF open; stepFont & systemTextScale drive PDF zoom', async () => {
@@ -43,36 +44,74 @@ test('body.pdf-view toggles on PDF open and clears on non-PDF open; stepFont & s
   assert.equal(body.classList.contains('pdf-view'), false, 'opening non-PDF must remove body.pdf-view');
 });
 
-test('clicking 重新翻译 after PDF translation sends force=true and busts iframe version', async () => {
-  const { sandbox, content, postCalls } = createPdfDomHarness({ cachedOnFirst: true });
-  // 打开文件时 app.js 还会发 /api/vocab/relocate 做生词路径自愈；这里只统计 PDF 翻译请求。
-  const translateCalls = () => postCalls.filter((c) => c.pathname === '/api/pdf-translate');
-  await new Promise((r) => setTimeout(r, 30));
+test('clicking 重新翻译 after native PDF translation bypasses cache and updates dual overlay boxes', async () => {
+  let transRound = 0;
+  const mockPdfjsLib = {
+    GlobalWorkerOptions: { workerSrc: '' },
+    getDocument: () => ({
+      promise: Promise.resolve({
+        numPages: 1,
+        getPage: async () => ({
+          getViewport: ({ scale = 1 } = {}) => ({ width: 600 * scale, height: 800 * scale, transform: [scale, 0, 0, -scale, 0, 800 * scale] }),
+          getTextContent: async () => ({
+            items: [
+              { str: 'Neural Layout Preservation', width: 220, height: 16, transform: [16, 0, 0, 16, 60, 720], fontName: 'f1' },
+              { str: 'Original formulas remain intact on canvas.', width: 260, height: 10, transform: [10, 0, 0, 10, 60, 690], fontName: 'f2' },
+            ],
+          }),
+          cleanup() {},
+        }),
+        async cleanup() {},
+      }),
+      async destroy() {},
+    }),
+  };
+
+  const { sandbox, content, translateCalls } = createPdfFlowHarness({
+    withPdfLayout: true,
+    pdfjsLib: mockPdfjsLib,
+  });
+  const origFetch = sandbox.fetch;
+  sandbox.fetch = async (url, init) => {
+    const u = new URL(String(url));
+    if (u.pathname === '/api/translate') {
+      transRound++;
+      const req = JSON.parse((init && init.body) || '{}');
+      const texts = req.texts || [];
+      translateCalls.push(texts.slice());
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({ translations: texts.map((t) => `第${transRound}轮译文：${t}`) }),
+        text: async () => JSON.stringify({ translations: texts.map((t) => `第${transRound}轮译文：${t}`) }),
+      };
+    }
+    return origFetch(url, init);
+  };
+  await new Promise((r) => setTimeout(r, 20));
 
   await sandbox.__reader.openFile('D:\\papers\\paper.pdf');
+  const viewer = sandbox.__reader.pdfViewer();
+  assert.ok(viewer, 'native PDF viewer must mount');
+  await viewer.readyPromise;
+  await new Promise((r) => setTimeout(r, 20));
+
   const transBtn = content.querySelector('#pdf-translate');
   assert.ok(transBtn);
 
-  // 首次点击「双语翻译」：force 应为 false，命中缓存后按钮变为「重新翻译」
-  transBtn.click();
-  await new Promise((r) => setTimeout(r, 30));
-  assert.equal(translateCalls().length, 1);
-  assert.equal(translateCalls()[0].pathname, '/api/pdf-translate');
-  assert.equal(translateCalls()[0].body.force, false);
-  assert.equal(transBtn.textContent, '重新翻译');
-
-  const dualBefore = content.querySelector('.pdf-frame[data-frame="dual"]');
-  assert.ok(dualBefore && dualBefore.src.includes('kind=dual'));
-
-  // 再次点击「重新翻译」：必须传 force: true 并刷新译文 iframe URL
+  // 首次点击「双语翻译」：调用 /api/translate，切入 dual 并排模式，按钮变为「重新翻译」
   transBtn.click();
   await new Promise((r) => setTimeout(r, 40));
-  assert.equal(translateCalls().length, 2);
-  assert.equal(translateCalls()[1].pathname, '/api/pdf-translate');
-  assert.equal(translateCalls()[1].body.force, true);
+  assert.equal(translateCalls.length, 1);
+  assert.equal(viewer.mode, 'dual');
+  assert.equal(transBtn.textContent, '重新翻译');
+  assert.ok(content.querySelector('.pdf-bi-box')?.textContent.includes('第1轮译文'));
 
-  const dualAfter = content.querySelector('.pdf-frame[data-frame="dual"]');
-  assert.ok(dualAfter && dualAfter.src.includes('_t='), 're-translated dual iframe must carry cache-busting _t param');
+  // 再次点击「重新翻译」：必须清空缓存并重新请求 /api/translate 刷新覆盖层
+  transBtn.click();
+  await new Promise((r) => setTimeout(r, 40));
+  assert.equal(translateCalls.length, 2);
+  assert.ok(content.querySelector('.pdf-bi-box')?.textContent.includes('第2轮译文'));
 });
 
 test('validatePdfLanguages blocks same-language and mismatched source/target pairs', () => {
@@ -283,7 +322,7 @@ test('FolioPdfLayout handles CJK joining, English hyphenation, footer noise, and
   assert.equal(res.blocks[1].text, '右栏第一行中文接续第二行内容。');
 });
 
-test('PDF flow reader and PDF TTS work locally via pdf.js when backend pdf2zh returns 409', async () => {
+test('PDF flow reader and PDF TTS work locally via pdf.js even when backend PDF API fails', async () => {
   const mockPdfjsLib = {
     GlobalWorkerOptions: { workerSrc: '' },
     getDocument: () => ({
@@ -681,4 +720,47 @@ test('P2-3: Web local File API PDF supports flow reading, paragraph/page bilingu
   content.querySelector('#pdf-flow-toggle').click();
   await new Promise((r) => setTimeout(r, 40));
   assert.ok(content.textContent.includes('Web Local Paper Title 2'));
+});
+
+test('Stage 4: backend translator PDF extraction & language detection run in pure Node via pdfjs-dist with zero Python spawns', async () => {
+  const samplePdf = path.join(ROOT_DIR, 'test', 'fixtures', 'sample_two_column.pdf');
+  assert.ok(fs.existsSync(samplePdf), 'sample_two_column.pdf fixture must exist');
+
+  await withIsolatedPdfTranslator(
+    {
+      onSpawn: () => {
+        throw new Error('Pure Node PDF extraction must never call cp.spawn');
+      },
+      onExecFile: () => {
+        throw new Error('Pure Node PDF extraction must never call cp.execFile');
+      },
+    },
+    async ({ translator: iso, spawnCalls, execFileCalls }) => {
+      assert.equal(iso.engineInfo().builtinPdf, true);
+      assert.equal(iso.engineInfo().available, true);
+
+      const pages = await iso.extractPdfPages(samplePdf);
+      assert.equal(Array.isArray(pages), true);
+      assert.equal(pages.length, 2);
+      const p1Texts = pages[0].blocks.map((b) => b.text);
+      const titleIdx = p1Texts.findIndex((t) => t.includes('Sample Two-Column Research Paper'));
+      const leftIdx = p1Texts.findIndex((t) => t.includes('computational layout analysis'));
+      const rightIdx = p1Texts.findIndex((t) => t.includes('Evaluation at Scale'));
+      assert.ok(titleIdx >= 0 && leftIdx > titleIdx && rightIdx > leftIdx, 'backend pure-Node extraction must preserve multi-column order');
+
+      const texts = await iso.extractPdfText(samplePdf);
+      assert.equal(Array.isArray(texts), true);
+      assert.equal(texts.length, 2);
+      assert.ok(texts[0].includes('Sample Two-Column Research Paper'));
+
+      const lang = await iso.detectPdfLanguage(samplePdf);
+      assert.equal(lang, 'en');
+
+      assert.equal(spawnCalls.length, 0);
+      assert.equal(execFileCalls.length, 0);
+
+      await assert.rejects(() => iso.extractPdfPages('D:\\nonexistent\\missing.pdf'), (err) => err && err.code === 'not-found');
+      await assert.rejects(() => iso.extractPdfPages('-bad.pdf'), (err) => err && err.code === 'bad-request');
+    }
+  );
 });

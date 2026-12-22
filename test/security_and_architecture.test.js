@@ -372,7 +372,7 @@ test('P1-2: translator modules are acyclic, strictly layered, <= 800 lines, relo
     .map((e) => e.name)
     .sort();
 
-  const BASE_LAYER = new Set(['http.js', 'config.js', 'runtime.js', 'engines_helpers.js', 'tts_worker.js', 'pdf_args.js']);
+  const BASE_LAYER = new Set(['http.js', 'config.js', 'runtime.js', 'engines_helpers.js', 'tts_worker.js']);
   const DOMAIN_LAYER = new Set(['engines.js', 'tts.js', 'tts_local.js', 'pdf.js', 'installer.js']);
   const ENTRY = 'index.js';
 
@@ -456,7 +456,7 @@ test('P1-2: translator modules are acyclic, strictly layered, <= 800 lines, relo
     delete require.cache[translatorPath];
     const modB = require('../src/translator');
     assert.equal(modB.APP_DIR, path.join(tmpB, 'folioprism'));
-    assert.equal(Object.keys(modB).length, 41, 'src/translator must preserve all 41 public exports');
+    assert.equal(Object.keys(modB).length, 31, 'src/translator must preserve all 31 public exports');
     assert.ok(
       process.listenerCount('exit') <= exitCountBefore + 1,
       'reloading src/translator must not accumulate process exit listeners'
@@ -479,8 +479,6 @@ test('P1-2: translator modules are acyclic, strictly layered, <= 800 lines, relo
     .sort();
   assert.deepStrictEqual(pyFiles, [
     'local_tts_worker.py',
-    'pdf2zh_wrapper.py',
-    'pdf_pages_extract.py',
   ]);
   for (const pyf of pyFiles) {
     const content = fs.readFileSync(path.join(pyDir, pyf), 'utf8');

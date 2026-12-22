@@ -9,7 +9,8 @@ import { DOM_UI_CHROME_SELECTOR } from '../renderers/prose.js';
 const FIND_EXCLUDE_SELECTOR =
   DOM_UI_CHROME_SELECTOR +
   ', .tts-block-btn, .code-copy, .pdf-bar, .pdf-flow-bar, .pdf-flow-page-head, ' +
-  '.pdf-flow-loading, .pdf-progress, .pdf-log, .pdf-block-trans-btn';
+  '.pdf-flow-loading, .pdf-progress, .pdf-log, .pdf-block-trans-btn, .pdf-bi-tools, ' +
+  '.pdf-page-badge, .pdf-scan-banner, .pdf-page-nav, .pdf-modes';
 
 const findState = { ranges: [], index: -1, query: '' };
 let findTimer = null, curHl = null;
@@ -84,6 +85,11 @@ function updateFindCount() {
 
 function scrollToFindRange(r) {
   if (!r) return;
+  const host = r.startContainer?.nodeType === 1 ? r.startContainer : r.startContainer?.parentElement;
+  if (host?.closest?.('.pdf-pages-scroller')) {
+    host.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
+    return;
+  }
   const top = Math.max(0, window.scrollY + r.getBoundingClientRect().top - window.innerHeight * 0.35);
   if (Math.abs(top - (window.scrollY || 0)) > (window.innerHeight || 800) * 0.5) actions.pushJumpPoint?.('文档查找');
   window.scrollTo({ top, behavior: 'smooth' });

@@ -56,6 +56,8 @@ function makeTabRecord(raw, forceNonLocal) {
     pdfFlowActive: Boolean(s.pdfFlowActive), pdfFlowPage: Number.isFinite(pg) && pg >= 1 ? Math.floor(pg) : 1,
     pdfFlowView: typeof s.pdfFlowView === 'string' && s.pdfFlowView ? s.pdfFlowView : 'dual',
     pdfFlowGran: typeof s.pdfFlowGran === 'string' && s.pdfFlowGran ? s.pdfFlowGran : 'para',
+    pdfViewerPage: Number.isFinite(Number(s.pdfViewerPage)) && Number(s.pdfViewerPage) >= 1 ? Math.floor(Number(s.pdfViewerPage)) : 0,
+    pdfViewerMode: typeof s.pdfViewerMode === 'string' && s.pdfViewerMode ? s.pdfViewerMode : 'src',
     mediaTime: Number.isFinite(mt) && mt >= 0 ? Math.round(mt * 100) / 100 : 0,
     updatedAt: Number.isFinite(ts) && ts > 0 ? ts : Date.now(),
   };
@@ -65,6 +67,7 @@ const serializeTab = (t) => ({
   path: t.path, title: t.title, kind: t.kind, scrollRatio: clamp01(t.scrollRatio), bilingualMode: t.bilingualMode || 'off',
   pdfFlowActive: Boolean(t.pdfFlowActive), pdfFlowPage: t.pdfFlowPage >= 1 ? t.pdfFlowPage : 1,
   pdfFlowView: t.pdfFlowView || 'dual', pdfFlowGran: t.pdfFlowGran || 'para',
+  pdfViewerPage: t.pdfViewerPage >= 1 ? t.pdfViewerPage : 0, pdfViewerMode: t.pdfViewerMode || 'src',
   mediaTime: Number.isFinite(t.mediaTime) ? t.mediaTime : 0, updatedAt: Number.isFinite(t.updatedAt) ? t.updatedAt : Date.now(),
 });
 
@@ -137,9 +140,10 @@ export function captureActiveTabSnapshot(opts) {
   tab.scrollRatio = computeScrollRatio();
   const mode = actions.getBiMode?.();
   if (typeof mode === 'string' && mode) tab.bilingualMode = mode;
-  const pf = state.pdfFlow;
+  const pf = state.pdfFlow, pv = state.pdfViewer;
   if (pf) { tab.pdfFlowActive = Boolean(pf.active); tab.pdfFlowPage = getPdfFlowPage(pf); if (pf.view) tab.pdfFlowView = pf.view; if (pf.gran) tab.pdfFlowGran = pf.gran; }
   else tab.pdfFlowActive = false;
+  if (pv?.ready) { tab.pdfViewerPage = getPdfFlowPage(pv); tab.pdfViewerMode = pv.mode || 'src'; }
   tab.mediaTime = readActiveMediaTime(); tab.updatedAt = Date.now();
   if (!opts?.skipPersist) persistTabs();
   return { ...tab };
@@ -312,6 +316,13 @@ export async function applyTabSnapshot(snap, isStillCurrent) {
     if (snap.pdfFlowView) state.pdfFlow.setView?.(snap.pdfFlowView);
     if (snap.pdfFlowGran) state.pdfFlow.setGran?.(snap.pdfFlowGran);
     if (snap.pdfFlowPage > 0) { state.pdfFlow.goToPage?.(snap.pdfFlowPage); handled = true; }
+  } else if (!snap.pdfFlowActive && state.pdfViewer && (snap.pdfViewerPage > 1 || (snap.pdfViewerMode && snap.pdfViewerMode !== 'src'))) {
+    await state.pdfViewer.readyPromise;
+    if (typeof isStillCurrent === 'function' && !isStillCurrent()) return true;
+    if (state.pdfViewer?.ready) {
+      if (snap.pdfViewerPage > 1) { state.pdfViewer.goToPage?.(snap.pdfViewerPage, { silent: true, instant: true }); handled = true; }
+      if (snap.pdfViewerMode === 'dual' || snap.pdfViewerMode === 'mono') state.pdfViewer.setMode?.(snap.pdfViewerMode);
+    }
   }
   if (typeof snap.scrollRatio === 'number' && Number.isFinite(snap.scrollRatio) && !handled) {
     const doc = document.documentElement, max = Math.max(0, (doc.scrollHeight || 0) - (doc.clientHeight || 0));

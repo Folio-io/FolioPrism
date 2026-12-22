@@ -92,9 +92,48 @@ function readSystemTextScale() {
   });
 }
 
+async function exportCurrentWindowPdf(opts = {}, deps = {}) {
+  const win = deps.win !== undefined ? deps.win : mainWindow;
+  const dlg = deps.dialogApi || dialog;
+  const fsp = deps.fsPromises || fs.promises;
+  if (!win || win.isDestroyed?.() || !win.webContents || typeof win.webContents.printToPDF !== 'function') {
+    return { ok: false, error: '当前窗口不可用于导出 PDF' };
+  }
+  const rawName = String(opts?.defaultName || 'FolioPrism-双语.pdf').replace(/[<>:"/\\|?*\x00-\x1f]+/g, '_').trim() || 'FolioPrism-双语.pdf';
+  const cleanName = /\.pdf$/i.test(rawName) ? rawName : rawName + '.pdf';
+  const startDir = resolveDialogStartDir(opts?.startDir || '');
+  const saveOpts = {
+    title: '导出双语 PDF',
+    defaultPath: path.join(startDir, cleanName),
+    buttonLabel: '导出',
+    filters: [{ name: 'PDF 文档', extensions: ['pdf'] }],
+  };
+  const chosen = await (dlg.showSaveDialog ? (win ? dlg.showSaveDialog(win, saveOpts) : dlg.showSaveDialog(saveOpts)) : { canceled: true });
+  if (!chosen || chosen.canceled || !chosen.filePath) return { ok: false, canceled: true };
+  const targetPath = /\.pdf$/i.test(chosen.filePath) ? chosen.filePath : chosen.filePath + '.pdf';
+  const pdfBuf = await win.webContents.printToPDF({
+    printBackground: true,
+    preferCSSPageSize: true,
+    landscape: Boolean(opts?.landscape),
+    margins: { top: 0, bottom: 0, left: 0, right: 0 },
+  });
+  if (!pdfBuf || !pdfBuf.length) return { ok: false, error: '生成的 PDF 数据为空' };
+  const tmpPath = `${targetPath}.${process.pid}.${Date.now()}.tmp`;
+  try {
+    await fsp.writeFile(tmpPath, pdfBuf);
+    await fsp.rename(tmpPath, targetPath);
+  } catch (err) {
+    try { await fsp.unlink(tmpPath); } catch (_) {}
+    throw err;
+  }
+  lastDialogDir = path.dirname(targetPath);
+  return { ok: true, path: targetPath, bytes: pdfBuf.length };
+}
+
 function registerIpc() {
   ipcMain.handle('reader:pick-file', (_e, d) => pickDialog('file', d));
   ipcMain.handle('reader:pick-dir', (_e, d) => pickDialog('dir', d));
+  ipcMain.handle('reader:export-pdf', (_e, opts) => exportCurrentWindowPdf(opts));
   ipcMain.handle('reader:system-text-scale', () => readSystemTextScale());
   ipcMain.handle('reader:set-current-root', (_e, dir) => { const d = String(dir || '').trim(); if (d && d !== '__DRIVES__') currentRoot = lastDialogDir = d; return currentRoot; });
   ipcMain.handle('reader:initial-file', () => { const f = pendingOpenFile; pendingOpenFile = ''; return f || ''; });
@@ -289,4 +328,4 @@ if (app && typeof app.setName === 'function') {
   }
 }
 
-module.exports = { extractFileArg, readSystemTextScale, createElectronSecretStore, compareSemver, sanitizeReleaseUrl, fetchLatestRelease, checkForUpdates };
+module.exports = { extractFileArg, readSystemTextScale, createElectronSecretStore, compareSemver, sanitizeReleaseUrl, fetchLatestRelease, checkForUpdates, exportCurrentWindowPdf };

@@ -8,8 +8,8 @@ import { api, apiPost } from '../core/api.js';
 import { DOM_NON_PROSE_BASE, DOM_UI_CHROME_SELECTOR } from '../renderers/prose.js';
 
 const HOVER_DELAY_MS = 2000, PREFETCH_DELAY_MS = 600, GRACE_DELAY_MS = 300, KEEPALIVE_MS = 12000;
-const CONTEXT_BLOCK_SEL = 'p, li, td, th, blockquote, figcaption, h1, h2, h3, h4, .pdf-flow-src-text, .bi-en, .trans-src-text, div';
-const CONTEXT_SKIP_CLS = ['tts-block-btn', 'bi-zh', 'trans-block', 'pdf-block-trans-btn'];
+const CONTEXT_BLOCK_SEL = 'p, li, td, th, blockquote, figcaption, h1, h2, h3, h4, .pdf-flow-src-text, .pdf-text-block, .pdf-bi-box, .bi-en, .trans-src-text, div';
+const CONTEXT_SKIP_CLS = ['tts-block-btn', 'bi-zh', 'trans-block', 'pdf-block-trans-btn', 'pdf-bi-tools', 'pdf-eq-num', 'pdf-page-badge'];
 const SENT_BOUNDARY_RE = /[.!?。！？;；\n]/, DICT_CACHE_KEY = 'folioprism.dictCache.v1';
 
 const segmenterCache = new Map(), dictCache = createLruMap(500);
@@ -143,7 +143,7 @@ export function wordAtPoint(x, y, skipTip) {
   if (!range?.startContainer || range.startContainer.nodeType !== 3) return null;
   const node = range.startContainer, parent = node.parentElement;
   if (!parent || parent.closest('#word-tip') || !parent.closest('#content') || parent.closest('code') || parent.closest(DOM_NON_PROSE_BASE)) return null;
-  if (parent.closest('.pdf-wrap') && !parent.closest('.pdf-flow-src-text, .bi-en')) return null;
+  if (parent.closest('.pdf-wrap') && (!parent.closest('.pdf-flow-src-text, .bi-en, .pdf-text-layer, .pdf-bi-box') || parent.closest('.pdf-bi-tools'))) return null;
   const text = node.nodeValue || '';
   let off = Math.max(0, Math.min(range.startOffset, text.length)), start = -1, end = -1, word = '';
   const winStart = Math.max(0, off - 64), winText = text.slice(winStart, Math.min(text.length, off + 64)), localOff = off - winStart;

@@ -8,7 +8,7 @@ export const state = {
   config: null, root: null, currentFile: null, tocLinks: [], lightboxItems: [], lightboxIndex: 0,
   scale: 1, tx: 0, ty: 0, translatable: false, docLang: '', activeBlobUrl: '', activeBlobUrls: [],
   isWebLocalFile: false, systemTextScale: 1, pdfZoom: 100, onPdfZoomChanged: null, onPdfConfigChanged: null,
-  pdfFlow: null, selectionBarOpen: false, statusInfo: null,
+  pdfFlow: null, pdfViewer: null, selectionBarOpen: false, statusInfo: null,
 };
 
 export const LS = {

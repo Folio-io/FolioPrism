@@ -99,7 +99,7 @@ async function withIsolatedTranslator(options, fn) {
   const origExecFileSync = cp.execFileSync;
   const origSpawn = cp.spawn;
 
-  // 隔离 where.exe / which，避免命中宿主机真实安装的 uv / pdf2zh / edge-tts
+  // 隔离 where.exe / which，避免命中宿主机真实安装的 uv / edge-tts
   cp.execFileSync = function patchedExecFileSync(file, args) {
     if (isWhichCmd(file)) {
       const target = String((args && args[0]) || '').toLowerCase();
@@ -298,15 +298,11 @@ async function withServerHarness(options, fn) {
       `  const c = fakeChild();`,
       `  const delay = scenario === 'slow-edge' && a.includes('edge-tts') ? 350 : 20;`,
       `  setTimeout(() => {`,
-      `    if (a.includes('pdf2zh')) {`,
-      `      if (scenario === 'pdf2zh-fail-edge-ok') {`,
-      `        c.stderr.write('simulated pdf2zh failure\\n');`,
+      `    if (a.includes('edge-tts')) {`,
+      `      if (scenario === 'edge-fail') {`,
+      `        c.stderr.write('simulated edge-tts failure\\n');`,
       `        c.exitCode = 1; c.emit('close', 1); return;`,
       `      }`,
-      `      ensureFile(uvBin('pdf2zh', 'pdf2zh'));`,
-      `      ensureFile(uvBin('pdf2zh', 'python'));`,
-      `    }`,
-      `    if (a.includes('edge-tts')) {`,
       `      ensureFile(uvBin('edge-tts', 'edge-tts'));`,
       `      ensureFile(uvBin('edge-tts', 'python'));`,
       `    }`,
@@ -392,7 +388,7 @@ async function pollHttpJob(port, token, jobId, timeoutMs = 6000) {
       port,
       token,
       'GET',
-      '/api/pdf-translate/status?id=' + encodeURIComponent(jobId)
+      '/api/engine/status?id=' + encodeURIComponent(jobId)
     );
     assert.equal(res.status, 200);
     if (res.json && res.json.job && res.json.job.status !== 'running') {
@@ -438,10 +434,11 @@ function createModalDomHarness(opts) {
     'tm-datadir': new MockElement('CODE', 'tm-datadir'),
     'tm-engine-status': new MockElement('SPAN', 'tm-engine-status'),
     'tm-tts-status': new MockElement('SPAN', 'tm-tts-status'),
+    'tm-local-tts-status': new MockElement('SPAN', 'tm-local-tts-status'),
     'tm-engine-path': new MockElement('SPAN', 'tm-engine-path'),
     'tm-log': new MockElement('PRE', 'tm-log'),
-    'tm-install': new MockElement('BUTTON', 'tm-install'),
     'tm-install-tts': new MockElement('BUTTON', 'tm-install-tts'),
+    'tm-install-local-tts': new MockElement('BUTTON', 'tm-install-local-tts'),
     'tm-save': new MockElement('BUTTON', 'tm-save'),
   };
   fixedIds['trans-modal'].hidden = true;
@@ -455,11 +452,16 @@ function createModalDomHarness(opts) {
   const postCalls = [];
   const getCalls = [];
   const engineState = {
-    available: !!o.pdfAvailable,
-    path: o.pdfPath || '',
+    available: true,
+    builtinPdf: true,
+    path: '',
     tts: {
       available: !!o.ttsAvailable,
       path: o.ttsPath || '',
+      local: {
+        available: !!o.localTtsAvailable,
+        modelDir: o.localTtsModelDir || '',
+      },
     },
   };
 
@@ -510,16 +512,21 @@ function createModalDomHarness(opts) {
           status: 200,
           json: async () => ({
             engine: {
-              available: engineState.available,
-              path: engineState.path,
-              tts: { available: engineState.tts.available, path: engineState.tts.path },
+              available: true,
+              builtinPdf: true,
+              path: '',
+              tts: {
+                available: engineState.tts.available,
+                path: engineState.tts.path,
+                local: {
+                  available: engineState.tts.local.available,
+                  modelDir: engineState.tts.local.modelDir,
+                },
+              },
             },
             config: { service: 'bing', sourceLang: 'auto', targetLang: 'zh-CN', openai: {}, tts: {} },
           }),
         };
-      }
-      if (u.pathname === '/api/pdf-translate/current') {
-        return { ok: true, status: 200, json: async () => ({ job: null, output: null }) };
       }
       return { ok: true, status: 200, json: async () => ({}), text: async () => '{}' };
     },

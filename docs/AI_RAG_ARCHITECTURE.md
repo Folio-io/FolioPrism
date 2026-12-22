@@ -18,7 +18,7 @@
 ## 2. 统一文档内容抽取接口（Document Extractor Contract）
 
 ### 2.1 接口定义（规划路径：`src/server/rag/extractor.js`）
-所有文档类型统一输出 `ExtractedDocument` 结构，复用现有解析能力（服务端纯文本读取、`pdf_pages_extract.py`、`mammoth` / `xlsx` 轻量提取或客户端缓存回传）：
+所有文档类型统一输出 `ExtractedDocument` 结构，复用现有解析能力（服务端纯文本读取、`pdfjs-dist` + `shared/pdf_layout` 的纯 Node PDF 抽取、`mammoth` / `xlsx` 轻量提取或客户端缓存回传）：
 
 ```js
 /**
@@ -87,7 +87,7 @@
 | 维度 | 方案取舍 | 主要风险与缓解措施 |
 | :--- | :--- | :--- |
 | 向量库选型 | 优先纯 JS `Float32Array` 扁平索引而非原生 SQLite/C++ 扩展 | **风险**：超大规模（>10 万切片）内存占用偏高。<br>**缓解**：按工作区分片按需加载；超阈值时引导切换 L2 外部适配器。 |
-| PDF 文本抽取 | 复用现有 `pdf_pages_extract.py` / `pdfjs` 文本层 | **风险**：扫描版 PDF 无文本层。<br>**缓解**：检测空文本页时明确提示“仅含图像”，不静默产出空索引。 |
+| PDF 文本抽取 | 复用现有 `pdfjs-dist` + `shared/pdf_layout` 文本层与版面块（`isScanned` / `garbledRatio` 检测） | **风险**：扫描版 PDF 无文本层。<br>**缓解**：检测空文本页时明确提示“仅含图像”，不静默产出空索引。 |
 | 热重载联动 | 文档外部修改触发 `auto-reload` 时标记索引脏状态，采用懒更新/防抖重建 | **风险**：高频编辑 Markdown 时反复调用 Embedding API 产生费用。<br>**缓解**：按切片 `contentHash` 差异更新，并支持“仅手动刷新索引”开关。 |
 
 ## 7. 渐进式分阶段实施路线

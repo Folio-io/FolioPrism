@@ -18,7 +18,7 @@ function resolveDataBaseDir(platform, env, homeDir) {
 const DEFAULT_CONFIG = {
   service: 'bing', targetLang: 'zh-CN', sourceLang: 'auto', translationStyle: glossaryMod.DEFAULT_STYLE, glossary: { global: '', byDir: {} },
   openai: { baseUrl: 'https://api.deepseek.com/v1', apiKey: '', model: 'deepseek-chat' },
-  pdf: { service: '', fallbackToGoogle: true, fallbackTimeoutSec: 15, pdf2zhPath: '', extraArgs: '' },
+  pdf: { service: '', fallbackToGoogle: true },
   install: { uvPath: '', indexUrl: 'https://pypi.tuna.tsinghua.edu.cn/simple' }, hfEndpoint: 'https://hf-mirror.com',
   tts: { engine: 'auto', voiceEn: 'en-US-AriaNeural', voiceZh: 'zh-CN-XiaoxiaoNeural', rate: 0, edgeTtsPath: '', localPythonPath: '', localModelDir: '' },
 };
@@ -60,7 +60,7 @@ const PATCH_RULES = {
   translationStyle: (v) => (glossaryMod.VALID_STYLES.has(v) ? v : undefined),
   openai: { baseUrl: trimStr, apiKey: trimStr, model: trimStr },
   tts: { engine: (v) => (TTS_ENGINE_VALUES.has(v) ? v : undefined), voiceEn: (v) => (typeof v === 'string' && VOICE_RE.test(v) ? v : undefined), voiceZh: (v) => (typeof v === 'string' && VOICE_RE.test(v) ? v : undefined), rate: (v) => clampInt(v, -50, 100) },
-  pdf: { service: (v) => (PDF_SERVICE_VALUES.has(v) ? v : undefined), fallbackToGoogle: (v) => (typeof v === 'boolean' ? v : undefined), fallbackTimeoutSec: (v) => clampInt(v, 5, 120) },
+  pdf: { service: (v) => (PDF_SERVICE_VALUES.has(v) ? v : undefined), fallbackToGoogle: (v) => (typeof v === 'boolean' ? v : undefined) },
   install: { indexUrl: trimStr },
 };
 
@@ -130,7 +130,7 @@ function createConfig(opts = {}) {
   try { if (LEGACY_APP_DIR && !fs.existsSync(APP_DIR) && fs.existsSync(LEGACY_APP_DIR)) fs.cpSync(LEGACY_APP_DIR, APP_DIR, { recursive: true }); } catch (_) {}
 
   const CONFIG_FILE = path.join(APP_DIR, 'config.json'), CACHE_DIR = path.join(APP_DIR, 'cache');
-  const PDF_CACHE_DIR = path.join(CACHE_DIR, 'pdf'), TTS_CACHE_DIR = path.join(CACHE_DIR, 'tts');
+  const TTS_CACHE_DIR = path.join(CACHE_DIR, 'tts');
   const LOCAL_TTS_DIR = path.join(APP_DIR, 'local-tts'), LOCAL_TTS_VENV_DIR = path.join(LOCAL_TTS_DIR, 'venv');
   const LOCAL_TTS_MODEL_DIR = path.join(LOCAL_TTS_DIR, 'models', 'matcha-icefall-zh-en'), TEXT_CACHE_FILE = path.join(APP_DIR, 'text-cache.json');
 
@@ -202,13 +202,13 @@ function createConfig(opts = {}) {
     service: config.service, targetLang: config.targetLang, sourceLang: config.sourceLang, translationStyle: glossaryMod.normalizeStyle(config.translationStyle),
     glossary: { global: config.glossary?.global || '', byDir: { ...(config.glossary?.byDir || {}) } },
     openai: { baseUrl: config.openai.baseUrl, model: config.openai.model, hasKey: !!config.openai.apiKey, keyStorage: keyMeta.storage, encryptionAvailable: canEncryptSecret() },
-    pdf: { service: config.pdf.service, fallbackToGoogle: config.pdf.fallbackToGoogle !== false, fallbackTimeoutSec: clampInt(config.pdf.fallbackTimeoutSec, 5, 120) ?? 15 },
+    pdf: { service: config.pdf.service || '', fallbackToGoogle: config.pdf.fallbackToGoogle !== false },
     tts: { engine: TTS_ENGINE_VALUES.has(config.tts.engine) ? config.tts.engine : 'auto', voiceEn: config.tts.voiceEn, voiceZh: config.tts.voiceZh, rate: config.tts.rate },
     dataDir: APP_DIR,
   });
 
   return {
-    APP_DIR, CONFIG_FILE, CACHE_DIR, PDF_CACHE_DIR, TTS_CACHE_DIR, LOCAL_TTS_DIR, LOCAL_TTS_VENV_DIR, LOCAL_TTS_MODEL_DIR, TEXT_CACHE_FILE,
+    APP_DIR, CONFIG_FILE, CACHE_DIR, TTS_CACHE_DIR, LOCAL_TTS_DIR, LOCAL_TTS_VENV_DIR, LOCAL_TTS_MODEL_DIR, TEXT_CACHE_FILE,
     DEFAULT_CONFIG, LANGS, baseLang, langInfo, pdfLangCode, detectScriptLang, ensureDir, resolveDataBaseDir,
     getConfig: () => config, getKeyMeta: () => keyMeta, canEncryptSecret, configureSecretStore, updateConfig, publicConfig,
   };

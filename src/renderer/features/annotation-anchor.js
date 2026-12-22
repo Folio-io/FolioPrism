@@ -5,7 +5,7 @@
 import { $, $$, dataAttr } from '../core/dom.js';
 import { DOM_NON_PROSE_BASE, DOM_NON_PROSE_SELECTOR } from '../renderers/prose.js';
 
-const EXTRA_EXCLUDE = '.tts-block-btn, .trans-block, .bi-zh, .pdf-block-trans-btn, .code-copy, .pdf-bar, .pdf-flow-bar, .pdf-flow-page-head, .pdf-flow-loading, .pdf-progress, .pdf-log';
+const EXTRA_EXCLUDE = '.tts-block-btn, .trans-block, .bi-zh, .pdf-block-trans-btn, .code-copy, .pdf-bar, .pdf-flow-bar, .pdf-flow-page-head, .pdf-flow-loading, .pdf-progress, .pdf-log, .pdf-bi-tools, .pdf-page-badge, .pdf-scan-banner';
 export const ANNO_PROSE_EXCLUDE_SELECTOR = DOM_NON_PROSE_SELECTOR + ', ' + EXTRA_EXCLUDE;
 export const ANNO_FLOW_EXCLUDE_SELECTOR = DOM_NON_PROSE_BASE + ', ' + EXTRA_EXCLUDE;
 const PROSE_TAG_RE = /^(P|H[1-6]|LI|TD|TH|FIGCAPTION|BLOCKQUOTE)$/;
@@ -26,6 +26,7 @@ function cleanElementText(el) {
 
 function getFlowTextRoots(blockEl) {
   if (!blockEl) return [];
+  if (blockEl.classList?.contains('pdf-text-block')) return [blockEl];
   if (blockEl.classList?.contains('pdf-flow-sent-mode')) return $$('.bi-en .pdf-flow-src-text', blockEl);
   const roots = [];
   for (const ch of blockEl.children || []) {
@@ -100,11 +101,16 @@ export function createDocAnchorIndex(root) {
   const segCache = new WeakMap(), byEl = new Map(), byHeadingId = new Map(), byHeadingText = new Map();
   let flowBlocksCache = null, proseBlocksCache = null;
 
-  const flowPages = container ? $$('.pdf-flow-page', container) : [];
-  for (const pageEl of flowPages) {
+  const flowRootEl = container ? container.querySelector('#pdf-flow') : null;
+  const flowPages = container && (!flowRootEl || !flowRootEl.hidden) ? $$('.pdf-flow-page', container) : [];
+  const viewerRootEl = container ? container.querySelector('#pdf-viewer') : null;
+  const nativePages = !flowPages.length && container && viewerRootEl && !viewerRootEl.hidden ? $$('.pdf-page-slot', viewerRootEl) : [];
+  const pdfPages = flowPages.length ? flowPages : nativePages;
+  const blockSel = flowPages.length ? '.pdf-flow-block' : '.pdf-text-block';
+  for (const pageEl of pdfPages) {
     const num = Number(dataAttr(pageEl, 'page', 'data-page')) || 0;
     if (num) pageByNum.set(num, pageEl);
-    const blks = $$('.pdf-flow-block', pageEl);
+    const blks = $$(blockSel, pageEl);
     if (!blks.length) continue;
     if (num) { hydratedPages.add(num); pageBlocks.set(num, blks); }
     for (const b of blks) { const bid = dataAttr(b, 'blockId', 'data-block-id'); if (bid) blockById.set(bid, b); }
@@ -126,8 +132,8 @@ export function createDocAnchorIndex(root) {
     return e;
   };
   return {
-    container, hasFlow: flowPages.length > 0, pageByNum, pageBlocks, blockById, hydratedPages, segCache, getBlockData,
-    get flowBlocks() { return flowBlocksCache || (flowBlocksCache = container ? $$('.pdf-flow-block', container) : []); },
+    container, hasFlow: pdfPages.length > 0, pageByNum, pageBlocks, blockById, hydratedPages, segCache, getBlockData,
+    get flowBlocks() { return flowBlocksCache || (flowBlocksCache = container ? $$(blockSel, flowPages.length ? container : (viewerRootEl || container)) : []); },
     get proseBlocks() { return ensureProse(); },
     get byEl() { ensureProse(); return byEl; },
     get byHeadingId() { ensureProse(); return byHeadingId; },
@@ -183,7 +189,7 @@ export function buildAnchorFromRange(range) {
   if (!content || !startEl || !endEl) return null;
   if ((startEl !== content && !startEl.closest('#content')) || (endEl !== content && !endEl.closest('#content'))) return null;
   if (startEl.closest('#word-tip') || endEl.closest('#word-tip')) return null;
-  const flowBlock = startEl.closest('.pdf-flow-block'), isFlow = Boolean(flowBlock);
+  const flowBlock = startEl.closest('.pdf-flow-block, .pdf-text-block'), isFlow = Boolean(flowBlock);
   const excl = isFlow ? ANNO_FLOW_EXCLUDE_SELECTOR : ANNO_PROSE_EXCLUDE_SELECTOR;
   if (startEl.closest(excl) || endEl.closest(excl) || (!isFlow && (startEl.closest('.pdf-wrap') || endEl.closest('.pdf-wrap')))) return null;
   const blockEl = isFlow ? flowBlock : findNearestProseBlock(startEl);
@@ -203,12 +209,13 @@ export function buildAnchorFromRange(range) {
     suffix: fullText.slice(endOffset, Math.min(fullText.length, endOffset + CONTEXT_LEN)),
   };
   if (isFlow) {
-    const pageEl = blockEl.closest('.pdf-flow-page');
-    const srcEl = Array.from(blockEl.children || []).find((c) => c.classList?.contains('pdf-flow-src'));
+    const isNative = blockEl.classList?.contains('pdf-text-block');
+    const pageEl = blockEl.closest(isNative ? '.pdf-page-slot' : '.pdf-flow-page');
+    const srcEl = !isNative ? Array.from(blockEl.children || []).find((c) => c.classList?.contains('pdf-flow-src')) : null;
     anchor.page = pageEl ? (parseInt(dataAttr(pageEl, 'page', 'data-page') || '0', 10) || 0) : 0;
     anchor.blockId = dataAttr(blockEl, 'blockId', 'data-block-id');
-    anchor.blockIndex = pageEl ? Math.max(0, $$('.pdf-flow-block', pageEl).indexOf(blockEl)) : 0;
-    anchor.blockTag = srcEl ? srcEl.tagName : 'P';
+    anchor.blockIndex = pageEl ? Math.max(0, $$(isNative ? '.pdf-text-block' : '.pdf-flow-block', pageEl).indexOf(blockEl)) : 0;
+    anchor.blockTag = isNative ? (dataAttr(blockEl, 'kind', 'data-kind') === 'heading' ? 'H3' : 'P') : (srcEl ? srcEl.tagName : 'P');
   } else Object.assign(anchor, findSectionMetaForBlock(content, blockEl));
   return { quote, range: buildRangeFromOffsets(segments, startOffset, endOffset), blockEl, anchor };
 }
@@ -278,7 +285,7 @@ export function resolveAnnotationRange(item, docIndex) {
     let blk = null;
     if (anchor.blockId) {
       const byId = idx.blockById.get(anchor.blockId);
-      blk = (byId && (!pageEl || byId.parentElement === pageEl || byId.closest?.('.pdf-flow-page') === pageEl))
+      blk = (byId && (!pageEl || byId.parentElement === pageEl || byId.closest?.('.pdf-flow-page, .pdf-page-slot') === pageEl))
         ? byId : (pBlks?.find((b) => dataAttr(b, 'blockId', 'data-block-id') === anchor.blockId) || byId || null);
     }
     if (!blk && pBlks && Number.isFinite(anchor.blockIndex)) blk = pBlks[anchor.blockIndex] || null;
@@ -312,6 +319,15 @@ export function captureTranslationSnapshot(range) {
   if (biEn?.nextElementSibling?.classList?.contains('bi-zh')) return cleanElementText(biEn.nextElementSibling);
   const flowBlock = el.closest('.pdf-flow-block');
   if (flowBlock) return cleanElementText($('.pdf-flow-zh', flowBlock));
+  const nativeBlock = el.closest('.pdf-text-block');
+  if (nativeBlock) {
+    const bid = dataAttr(nativeBlock, 'blockId', 'data-block-id'), slot = nativeBlock.closest('.pdf-page-slot');
+    if (bid && slot) {
+      const box = slot.querySelector(`.pdf-bi-box[data-block-id="${bid.replace(/["\\]/g, '\\$&')}"] .pdf-bi-content`);
+      if (box) return cleanElementText(box);
+    }
+    return '';
+  }
   const proseBlock = findNearestProseBlock(el);
   if (!proseBlock) return '';
   const inHost = Array.from(proseBlock.children || []).find((c) => c.classList?.contains('trans-block'));
