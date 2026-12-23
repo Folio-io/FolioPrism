@@ -7,7 +7,7 @@ import { state, actions } from '../core/state.js';
 import { runConcurrentTranslateBatches } from '../core/api.js';
 import { loadPdfPagesCached } from './pdf-extract.js';
 
-export function attachPdfFlowController({ filePath, frames, flowRoot, flowToggleBtn, alive, localSource = null, isLocal = false, getViewer = null, onExitFlow = null }) {
+export function attachPdfFlowController({ filePath, frames, flowRoot, flowToggleBtn, alive, localSource = null, isLocal = false, onExitFlow = null }) {
   const localMode = Boolean(isLocal || localSource), fallbackCache = new Map();
   const docDir = localMode || state.isWebLocalFile ? '' : dirOf(filePath || '');
   let controller = null, active = false, loaded = false, loadPromise = null, gen = 0, view = 'dual', gran = 'para';
@@ -95,11 +95,7 @@ export function attachPdfFlowController({ filePath, frames, flowRoot, flowToggle
       blk.transWrap.appendChild(holder); blk.blockEl.classList.add('pdf-flow-sent-mode');
       blk.hasTrans = any; if (any) blk.blockEl.classList.add('has-trans'); syncBlockBtn(blk, any);
     } else {
-      let tr = blk.translated || biCache.get(blk.text) || '';
-      if (!tr && blk.transText && blk.transText !== blk.text) {
-        const hit = biCache.get(blk.transText);
-        if (hit) tr = typeof window.FolioPdfLayout?.restoreFormulaPlaceholders === 'function' ? window.FolioPdfLayout.restoreFormulaPlaceholders(hit, blk.formulas, (f) => f.raw || '') : hit;
-      }
+      const tr = blk.translated || biCache.get(blk.text) || '';
       if (tr) {
         blk.translated = tr; blk.hasTrans = true;
         const zhEl = document.createElement('div'); zhEl.className = 'pdf-flow-zh trans-block';
@@ -196,7 +192,7 @@ export function attachPdfFlowController({ filePath, frames, flowRoot, flowToggle
       srcEl.appendChild(srcTextEl); srcEl.appendChild(transBtn); srcEl.appendChild(makeTtsBtn(() => text, srcEl));
       const transWrap = document.createElement('div'); transWrap.className = 'pdf-flow-trans';
       blockEl.appendChild(srcEl); blockEl.appendChild(transWrap); frag.appendChild(blockEl);
-      const blk = { id: b.id || '', page: rec.page, kind: b.kind || 'paragraph', text, transText: b.transText || text, formulas: b.formulas || [], blockEl, srcEl, transBtn, transWrap, pageRec: rec, translating: false, translated: '', hasTrans: false, sentActive: false, sentMap: new Map(), sentLines: [] };
+      const blk = { id: b.id || '', page: rec.page, kind: b.kind || 'paragraph', text, blockEl, srcEl, transBtn, transWrap, pageRec: rec, translating: false, translated: '', hasTrans: false, sentActive: false, sentMap: new Map(), sentLines: [] };
       transBtn.addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); currentPage = rec.page; syncPageNav(); translateFlowBlock(blk); });
       rec.blocks.push(blk); renderBlockTranslation(blk, { quiet: true });
     }
@@ -205,17 +201,17 @@ export function attachPdfFlowController({ filePath, frames, flowRoot, flowToggle
     updatePageStatus(rec); return true;
   }
 
-  function goToFlowPage(pageNum, opts) {
+  function goToFlowPage(pageNum) {
     if (!pageRecs.length) return;
     const parsed = parseInt(pageNum, 10);
     let idx = Number.isFinite(parsed) ? pageRecs.findIndex((r) => r.page === parsed) : -1;
     if (idx < 0) idx = Math.max(0, Math.min(pageRecs.length - 1, (parsed || 1) - 1));
     const rec = pageRecs[idx]; if (!rec) return;
-    if (!opts?.silent && rec.page !== currentPage) actions.pushJumpPoint?.(`PDF 第 ${currentPage} 页`);
+    if (rec.page !== currentPage) actions.pushJumpPoint?.(`PDF 第 ${currentPage} 页`);
     currentPage = rec.page; syncPageNav();
     let any = false; for (let d = -1; d <= 1; d++) if (hydratePage(pageRecs[idx + d])) any = true;
     if (any) notifyMutated();
-    rec.sectionEl?.scrollIntoView?.({ behavior: opts?.instant || pageRecs.some((r, i) => i < idx && !r.hydrated) ? 'instant' : 'smooth', block: 'start' });
+    rec.sectionEl?.scrollIntoView?.({ behavior: pageRecs.some((r, i) => i < idx && !r.hydrated) ? 'instant' : 'smooth', block: 'start' });
   }
 
   function cancelInFlightFlow() {
@@ -319,27 +315,9 @@ export function attachPdfFlowController({ filePath, frames, flowRoot, flowToggle
     notifyMutated();
   }
 
-  async function fetchFlowPages() {
-    const v = getViewer?.();
-    if (v?.readyPromise) await v.readyPromise;
-    const session = v?.getSession?.() || null;
-    return loadPdfPagesCached(filePath, { localSource, isLocal: localMode, session, skipLocalPdfJs: Boolean(!session && v?.pdfjsFailed) });
-  }
-  function refreshFlowFromCache() {
-    let any = false;
-    for (const rec of pageRecs) {
-      if (!rec.hydrated) continue;
-      rec.blocks.forEach((b) => renderBlockTranslation(b, { quiet: true }));
-      updatePageStatus(rec); any = true;
-    }
-    if (any) notifyMutated();
-  }
-  function ensureFlowLoaded(syncPage = 0) {
-    if (loaded) {
-      refreshFlowFromCache();
-      if (syncPage > 1 && syncPage !== currentPage) goToFlowPage(syncPage, { silent: true, instant: true });
-      return Promise.resolve();
-    }
+  const fetchFlowPages = () => loadPdfPagesCached(filePath, { localSource, isLocal: localMode });
+  function ensureFlowLoaded() {
+    if (loaded) return Promise.resolve();
     if (loadPromise) return loadPromise;
     if (flowRoot) flowRoot.innerHTML = '<div class="pdf-flow-loading">正在抽取 PDF 段落结构…</div>';
     return (loadPromise = (async () => {
@@ -349,11 +327,10 @@ export function attachPdfFlowController({ filePath, frames, flowRoot, flowToggle
         if (!data) throw new Error('未能提取到 PDF 段落内容');
         if (data.lang) state.docLang = data.lang; else if (data.sample) actions.detectDocLanguage?.(data.sample, filePath);
         loaded = true; renderFlowPages(data);
-        if (syncPage > 1) goToFlowPage(syncPage, { silent: true, instant: true });
       } catch (e) {
         if (!isAlive()) return;
-        if (flowRoot) flowRoot.innerHTML = `<div class="pdf-flow-loading">PDF 段落抽取失败：${escapeHtml(e?.message || '未知错误')}</div>`;
-        toast('PDF 段落抽取失败：' + (e?.message || '未知错误'), 'err');
+        if (!localMode && e?.status === 409) { toast('PDF 流式阅读需要先安装 PDF 引擎，正在打开设置…', 'warn'); actions.openTranslateSettings?.(true); toggleFlowMode(false); }
+        else { if (flowRoot) flowRoot.innerHTML = `<div class="pdf-flow-loading">PDF 段落抽取失败：${escapeHtml(e?.message || '未知错误')}</div>`; toast('PDF 段落抽取失败：' + (e?.message || '未知错误'), 'err'); }
       } finally { loadPromise = null; }
     })());
   }
@@ -363,16 +340,11 @@ export function attachPdfFlowController({ filePath, frames, flowRoot, flowToggle
     if (next === active) return active ? (loadPromise || Promise.resolve()) : Promise.resolve();
     if (actions.isTtsActive?.()) actions.stopTts?.();
     if (!next) cancelInFlightFlow();
-    const v = getViewer?.(), startPage = next && v?.ready ? (v.currentPage?.() || 1) : 0;
     active = next; if (frames) frames.hidden = active; if (flowRoot) flowRoot.hidden = !active;
-    v?.setHiddenByFlow?.(active);
     if (flowToggleBtn) { flowToggleBtn.classList.toggle('active', active); flowToggleBtn.textContent = active ? '原版 PDF' : '流式阅读'; }
-    if (!active) {
-      if (v?.ready && currentPage >= 1 && v.currentPage?.() !== currentPage) v.goToPage?.(currentPage, { silent: true, instant: true });
-      onExitFlow?.();
-    }
+    if (!active) onExitFlow?.();
     syncTopBilingual();
-    const p = active ? ensureFlowLoaded(startPage) : Promise.resolve();
+    const p = active ? ensureFlowLoaded() : Promise.resolve();
     notifyMutated(); return p;
   }
 

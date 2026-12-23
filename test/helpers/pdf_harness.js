@@ -49,6 +49,7 @@ function createPdfDomHarness(opts) {
     'tm-voice-en': new MockElement('SELECT', 'tm-voice-en'),
     'tm-voice-zh': new MockElement('SELECT', 'tm-voice-zh'),
     'tm-save': new MockElement('BUTTON', 'tm-save'),
+    'tm-install': new MockElement('BUTTON', 'tm-install'),
     'trans-modal': new MockElement('DIV', 'trans-modal'),
   };
   fixedIds.progress.appendChild(new MockElement('I'));
@@ -56,6 +57,9 @@ function createPdfDomHarness(opts) {
   Object.values(fixedIds).forEach((el) => body.appendChild(el));
 
   const queryInDoc = createQueryInDoc(rootDoc);
+
+  let currentOutput = o.initialOutput || null;
+  let jobSeq = 0;
 
   const sandbox = {
     console,
@@ -101,8 +105,39 @@ function createPdfDomHarness(opts) {
           ok: true,
           status: 200,
           json: async () => ({
-            engine: { available: true, builtinPdf: true, tts: { available: false } },
+            engine: { available: true, tts: { available: false } },
             config: { service: 'bing', sourceLang: 'auto', targetLang: 'zh-CN', openai: {}, tts: {} },
+          }),
+        };
+      }
+      if (u.pathname === '/api/pdf-translate/current') {
+        return { ok: true, status: 200, json: async () => ({ job: null, output: currentOutput }) };
+      }
+      if (u.pathname === '/api/pdf-translate' && method === 'POST') {
+        const id = 'job-' + (++jobSeq);
+        const out = { dual: '/api/pdf-result?key=abcd1234&kind=dual', mono: '/api/pdf-result?key=abcd1234&kind=mono' };
+        currentOutput = out;
+        if (!bodyObj.force && o.cachedOnFirst) {
+          return {
+            ok: true,
+            status: 200,
+            text: async () => JSON.stringify({ job: { id, status: 'done', progress: 100, log: ['cached'] }, output: out, cached: true }),
+          };
+        }
+        return {
+          ok: true,
+          status: 200,
+          text: async () => JSON.stringify({ job: { id, status: 'running', progress: 0, log: [] }, output: out }),
+        };
+      }
+      if (u.pathname === '/api/pdf-translate/status') {
+        const id = u.searchParams.get('id');
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            job: { id, status: 'done', progress: 100, log: ['done'] },
+            output: currentOutput,
           }),
         };
       }
@@ -170,6 +205,7 @@ function createPdfFlowHarness(opts) {
     'tm-voice-en': new MockElement('SELECT', 'tm-voice-en'),
     'tm-voice-zh': new MockElement('SELECT', 'tm-voice-zh'),
     'tm-save': new MockElement('BUTTON', 'tm-save'),
+    'tm-install': new MockElement('BUTTON', 'tm-install'),
     'trans-modal': new MockElement('DIV', 'trans-modal'),
   };
   fixedIds['tts-bar'].hidden = true;
@@ -212,7 +248,7 @@ function createPdfFlowHarness(opts) {
       if (u.pathname === '/api/config') return jsonRes({ defaultRoot: ROOT_DIR, defaultFile: '' });
       if (u.pathname === '/api/translate/status') {
         return jsonRes({
-          engine: { available: true, builtinPdf: true, tts: { available: true } },
+          engine: { available: true, tts: { available: true } },
           config: {
             service: 'bing',
             sourceLang: 'auto',
@@ -222,6 +258,7 @@ function createPdfFlowHarness(opts) {
           },
         });
       }
+      if (u.pathname === '/api/pdf-translate/current') return jsonRes({ job: null, output: null });
       if (u.pathname === '/api/raw') {
         return {
           ok: true,
@@ -384,14 +421,27 @@ async function withIsolatedPdfTranslator(opts, fn) {
 
 function findSystemPython() {
   const candidates = process.platform === 'win32'
-    ? [translator.findEdgeTtsPython(), 'python', 'python3']
-    : [translator.findEdgeTtsPython(), 'python3', 'python'];
+    ? [translator.findPdf2zhPython(), translator.findEdgeTtsPython(), 'python', 'python3']
+    : [translator.findPdf2zhPython(), translator.findEdgeTtsPython(), 'python3', 'python'];
   for (const cand of candidates) {
     if (!cand) continue;
     const probe = cp.spawnSync(cand, ['--version'], { encoding: 'utf8', windowsHide: true });
     if (!probe.error && probe.status === 0) return cand;
   }
   return '';
+}
+
+async function pollPdfTranslateDone(iso, jobId, timeoutMs = 4000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const job = iso.getJob(jobId);
+    if (job && job.status !== 'running') {
+      const output = job.meta && job.meta.key ? iso.outputUrls(job.meta.key) : null;
+      return { job, output };
+    }
+    await new Promise((r) => setTimeout(r, 15));
+  }
+  throw new Error('Timed out waiting for PDF job ' + jobId);
 }
 
 module.exports = {
@@ -404,4 +454,5 @@ module.exports = {
   makePdfFakeChild,
   withIsolatedPdfTranslator,
   findSystemPython,
+  pollPdfTranslateDone,
 };

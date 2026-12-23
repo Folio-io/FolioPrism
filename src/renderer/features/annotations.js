@@ -18,13 +18,13 @@ import {
 const SUPPORTED_KINDS = new Set(['markdown', 'html', 'docx', 'pdf', 'epub']);
 const COLOR_LABELS = { 'anno-yellow': '黄色高亮', 'anno-green': '绿色高亮', 'anno-blue': '蓝色高亮', 'anno-pink': '粉色高亮' };
 const DOC_KIND_LABELS = { markdown: 'Markdown', html: 'HTML', docx: 'Word (DOCX)', pdf: 'PDF 流式双语', epub: 'EPUB' };
-const HIT_IGNORE_SELECTOR = 'a, button, input, select, textarea, .pdf-flow-bar, .pdf-bar, .tts-block-btn, .pdf-block-trans-btn, .pdf-bi-tools, .code-copy, ' + DOM_UI_CHROME_SELECTOR;
+const HIT_IGNORE_SELECTOR = 'a, button, input, select, textarea, .pdf-flow-bar, .pdf-bar, .tts-block-btn, .pdf-block-trans-btn, .code-copy, ' + DOM_UI_CHROME_SELECTOR;
 
 const anno = {
   filePath: '', docKind: '', isLocal: false, items: [],
   rangeMap: new Map(), anchorMetaMap: new Map(), blockToItems: new Map(), activeId: '',
   pendingBuilt: null, pendingRect: null, cardMode: '', cardColor: 'anno-yellow',
-  editingId: '', outlineCollapsed: false, loadSeq: 0, outlineRaf: 0, ui: null, initialized: false, lastWaitingFlow: false,
+  editingId: '', outlineCollapsed: false, loadSeq: 0, outlineRaf: 0, ui: null, initialized: false,
 };
 const hlPool = new Map();
 let persistInFlight = null, persistDirty = false, persistTarget = null;
@@ -35,9 +35,7 @@ const safeColor = (c) => (Object.prototype.hasOwnProperty.call(COLOR_LABELS, c) 
 const localKey = (fp = anno.filePath) => ((LS?.annotations) || 'media-reader/annotations') + ':' + (baseName(fp) || fp || 'local');
 const getSel = () => (typeof window !== 'undefined' && typeof window.getSelection === 'function' ? window.getSelection() : null);
 const elOf = (n) => (n?.nodeType === 1 ? n : n?.parentElement);
-const locateBlockEl = (n) => { const el = elOf(n); return el ? (el.closest?.('.pdf-flow-block, .pdf-text-block') || findNearestProseBlock(el)) : null; };
-const isPdfNativeReady = () => Boolean(anno.docKind === 'pdf' && state.pdfViewer?.active && state.pdfViewer?.ready);
-const isPdfWaitingFlow = () => Boolean(anno.docKind === 'pdf' && !state.pdfFlow?.active && !isPdfNativeReady());
+const locateBlockEl = (n) => { const el = elOf(n); return el ? (el.closest?.('.pdf-flow-block') || findNearestProseBlock(el)) : null; };
 const toBlockquote = (t) => String(t || '').replace(/\r\n?/g, '\n').split('\n').map((l) => '> ' + l).join('\n');
 
 function formatLoc(a = {}, wrapHeading = false) {
@@ -123,7 +121,7 @@ function paintHighlights() {
 
 function reanchorAll(incremental = false) {
   anno.blockToItems.clear();
-  if (!anno.items.length || isPdfWaitingFlow()) {
+  if (!anno.items.length || (anno.docKind === 'pdf' && !state.pdfFlow?.active)) {
     const hadAny = anno.rangeMap.size > 0 || anno.anchorMetaMap.size > 0;
     anno.rangeMap.clear(); anno.anchorMetaMap.clear();
     return hadAny;
@@ -273,11 +271,8 @@ async function jumpToAnnotation(item) {
   if (!item) return;
   actions.pushJumpPoint?.('批注跳转');
   let needSync = false;
-  if (isPdfWaitingFlow() && state.pdfFlow && typeof state.pdfFlow.toggle === 'function') { await state.pdfFlow.toggle(true); needSync = true; }
-  if (anno.docKind === 'pdf' && item.anchor?.page > 0 && !anno.rangeMap.get(item.id)) {
-    if (state.pdfFlow?.active && typeof state.pdfFlow.goToPage === 'function') { await Promise.resolve(state.pdfFlow.goToPage(item.anchor.page)); needSync = true; }
-    else if (isPdfNativeReady() && typeof state.pdfViewer.goToPage === 'function') { state.pdfViewer.goToPage(item.anchor.page); needSync = true; }
-  }
+  if (anno.docKind === 'pdf' && state.pdfFlow && !state.pdfFlow.active && typeof state.pdfFlow.toggle === 'function') { await state.pdfFlow.toggle(true); needSync = true; }
+  if (anno.docKind === 'pdf' && item.anchor?.page > 0 && !anno.rangeMap.get(item.id) && typeof state.pdfFlow?.goToPage === 'function') { await Promise.resolve(state.pdfFlow.goToPage(item.anchor.page)); needSync = true; }
   if (anno.docKind === 'pdf' && state.pdfFlow?.view === 'zh') state.pdfFlow.setView?.('dual');
   else if (anno.docKind !== 'pdf' && document?.body?.classList?.contains('trans-zh')) actions.setBilingualMode?.('dual');
   if (needSync) { anno.activeId = item.id; reanchorAll(); paintHighlights(); renderOutline(); }
@@ -291,8 +286,7 @@ function renderOutline() {
   if (anno.outlineRaf && typeof cancelAnimationFrame === 'function') { cancelAnimationFrame(anno.outlineRaf); anno.outlineRaf = 0; }
   const ui = ensureOutlineUi();
   if (!ui) return;
-  const waitingFlow = isPdfWaitingFlow();
-  anno.lastWaitingFlow = waitingFlow;
+  const waitingFlow = anno.docKind === 'pdf' && !state.pdfFlow?.active;
   const ordered = sortAnnotationsInReadingOrder(anno.items, anno.rangeMap);
   if (ui.countEl) ui.countEl.textContent = ordered.length + ' 条';
   const rpBtn = getRightPanelMode() === 'annotations' ? byId('btn-right-panel') : null;
@@ -318,7 +312,7 @@ function renderOutline() {
 
 function handleSelectionCheck(e) {
   const target = elOf(e?.target);
-  if (actions.isWordTipDragging?.() || target?.closest?.('#word-tip') || !SUPPORTED_KINDS.has(anno.docKind) || isPdfWaitingFlow()) return hideSelectionBar();
+  if (actions.isWordTipDragging?.() || target?.closest?.('#word-tip') || !SUPPORTED_KINDS.has(anno.docKind) || (anno.docKind === 'pdf' && !state.pdfFlow?.active)) return hideSelectionBar();
   const sel = getSel();
   if (!sel || sel.isCollapsed || !sel.rangeCount) return hideSelectionBar();
   let rawRange = null;
@@ -331,7 +325,7 @@ function handleSelectionCheck(e) {
 }
 
 function handleContentClick(e) {
-  if (!SUPPORTED_KINDS.has(anno.docKind) || isPdfWaitingFlow() || !anno.items.length || getSel()?.isCollapsed === false) return;
+  if (!SUPPORTED_KINDS.has(anno.docKind) || (anno.docKind === 'pdf' && !state.pdfFlow?.active) || !anno.items.length || getSel()?.isCollapsed === false) return;
   const t = e?.target;
   if (t?.closest?.(HIT_IGNORE_SELECTOR)) return;
   const candidates = (anno.blockToItems.size && typeof t?.closest === 'function') ? (anno.blockToItems.get(locateBlockEl(t)) || []) : anno.items;
@@ -418,10 +412,8 @@ function resetDocState(filePath, docKind, isLocal) {
 export function onDocContentMutated() {
   if (!SUPPORTED_KINDS.has(anno.docKind)) return;
   if (state.selectionBarOpen) hideSelectionBar();
-  const waitingChanged = anno.lastWaitingFlow !== isPdfWaitingFlow();
-  const reanchored = anno.items.length ? reanchorAll(true) : false;
-  if (!reanchored && !waitingChanged) return;
-  if (reanchored) paintHighlights();
+  if (!anno.items.length || !reanchorAll(true)) return;
+  paintHighlights();
   if (typeof requestAnimationFrame !== 'function') renderOutline();
   else if (!anno.outlineRaf) anno.outlineRaf = requestAnimationFrame(() => { anno.outlineRaf = 0; renderOutline(); });
 }
