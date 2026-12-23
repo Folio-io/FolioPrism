@@ -102,13 +102,6 @@ export async function buildArticleSegments() {
 
   if (extOf(file) === 'pdf') {
     if (state.pdfFlow?.active) return state.pdfFlow.collectSegments(state.pdfFlow.consumePendingPage?.() ?? null);
-    if (state.pdfViewer?.active) {
-      if (state.pdfViewer.readyPromise) await state.pdfViewer.readyPromise;
-      if (state.pdfViewer?.ready) {
-        const nativeSegs = await state.pdfViewer.collectSegments();
-        if (nativeSegs?.length) return nativeSegs;
-      }
-    }
     let pagesData = null;
     if (state.pdfFlow?.isLocal && typeof state.pdfFlow.extractPages === 'function') pagesData = await state.pdfFlow.extractPages();
     else if (pdfPagesCache.has(file) || typeof window.FolioPdfLayout?.extractPageBlocks === 'function') { try { pagesData = await loadPdfPagesCached(file, { localOnly: true }); } catch (_) {} }
@@ -224,7 +217,7 @@ export async function startArticle() {
   } catch (e) {
     if (token !== tts.seq) return;
     stopTts();
-    toast('朗读失败：' + e.message, 'err');
+    toast(e.status === 409 ? 'PDF 朗读需要先安装 PDF 引擎（普通文档可独立安装语音引擎）：顶部菜单「视图 → 翻译设置…」→ 安装 / 修复 PDF 引擎' : '朗读失败：' + e.message, 'err');
   } finally { if (loadToken === ttsLoadToken) tts.loading = false; }
 }
 

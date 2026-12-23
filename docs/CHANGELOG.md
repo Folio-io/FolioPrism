@@ -2,54 +2,6 @@
 
 FolioPrism（棱阅）的版本改动记录。每个版本对应一个 GitHub Release。
 
-## 1.17.0（2026-12-22）
-
-「原生 PDF 双语工作台」大版本：以纯前端的**原生三层 PDF 视口**（PDF.js Canvas 原页层 + 交互透明文本层 + 原位双语覆盖层）取代 `pdf2zh` / iframe 方案，支持并排双语、原位译文与原文三态切换、公式保护与芯片裁剪、背景自适应、视口优先流式翻译与全书预译、逐段重译 / 行内编辑 / 透视原文 / 朗读，以及零依赖**矢量 PDF 导出**（Electron `printToPDF` / Web 打印）；译文与手工编辑通过 `/api/pdf-blocks` 持久化到 SQLite（按文件采样哈希识别，重命名不丢、按目标语言隔离、源文指纹变更自动失效）。同时彻底移除 `pdf2zh` 与 PDF 相关 Python 脚本，PDF 文本抽取改为服务端 / 浏览器共用 `pdfjs-dist` + `shared/pdf_layout`，版面引擎扩展为覆盖字体、公式、图表、表格、代码块、跨页合并的完整 UMD 实现。
-
-### 原生三层 PDF 视口（前端渲染层）
-
-- 新增 `src/renderer/renderers/pdf-viewer.js`（723 行）：按页槽虚拟滚动 + `IntersectionObserver` 视口窗口（渲染半径 ±2 页、淘汰半径 ±4 页释放 Canvas）+ DPR 上限 2.5 的高清 Canvas 渲染与取消在途渲染任务；50%–300% 缩放保锚点、页码跳转与当前页同步；PDF 目录大纲（`getOutline()` 多级解析，缺失时回退标题块生成）；扫描页 / 字体映射异常提示横幅；`原文 / 双语（左右并排）/ 仅译文` 三态切换。
-- 新增 `src/renderer/renderers/pdf-overlay.js`（319 行）：交互透明文本层 `.pdf-text-block`（按行定位，支持划词、查词、批注与 `Ctrl+F`）；从已渲染页面 Canvas 边界采样中位数背景色并计算高对比前景色（深色底自动切换浅色字）；公式保护与 `{mN}` 占位符还原，行内公式仅允许白名单标签安全构建（零 `innerHTML` 注入面），复杂公式直接从高 DPI 原页 Canvas 裁剪为图像芯片；按译文长度自动缩放字号（防溢出渐隐，hover 展开）；FNV-1a 源文指纹用于持久化译文校验；`enterPdfExportLayout()` 注入精确 `@page` 尺寸。
-- 原位译文块（`.pdf-bi-box`）支持逐块操作：朗读译文、重新翻译本段、行内编辑（Enter 保存 / Esc 取消，持久化为手工译文）、透视原文（peek）；悬停译文块与原文块联动高亮（`.pdf-hover-sync`）。
-- 流式翻译调度：视口页与预取页优先，首 8 段小批快发、后续 16 段一批 3 路并发；支持「全书」后台按页预译（当前可视页始终最优先）、暂停保留已完成译文、强制重译清空缓存与持久化记录；切页 / 关闭时递增代次并中止在途请求。
-
-### PDF 版面引擎（`src/shared/pdf_layout.js`，198→694 行）
-
-- **文字与字体**：从 `page.commonObjs` 采集字体真实名称及粗体 / 斜体 / 等宽 / Type3 元数据；上标下标识别、字距粘连片段合并、倾斜与旋转文字分流；双栏 / 多栏 X-Y Cut 与阅读顺序还原、首字下沉、行尾连字符拼接。
-- **公式**：行内数学片段分组并转为白名单 HTML（`<i>/<b>/<sub>/<sup>`）、分数检测、独立公式块与公式编号宿主合并、公式占位符 `{mN}` 生成与 `restoreFormulaPlaceholders()` 还原。
-- **图形与结构**：`extractPageGraphics()` 解析绘制算子流，提取图片覆盖区域、矢量图元聚类、表格网线（横线 / 竖线）与栏目分隔线；据此隔离图表文字与表格单元格、识别代码块、过滤旋转 arXiv 边注与页眉页脚。
-- **跨页与翻译单元**：`analyzeDocumentLayout()` 跨页合并续段（保留占位符与公式映射）、`buildTranslationUnits()` 构建跨页翻译单元、`distributeMergedTranslation()` 将合并译文按源段比例回填；检测扫描图片页（`isScanned`）与 ToUnicode 乱码比例（`garbledRatio`）。
-- 全部能力保持 UMD 单一来源：浏览器 `window.FolioPdfLayout`、Node `require('./shared/pdf_layout')` 与单元测试共用同一份实现；密集型双栏学术页基准测试稳定低于 15ms/页。
-
-### 译文持久化与矢量 PDF 导出（后端 / 主进程）
-
-- `src/server/db.js`：新增 `pdf_translations` 表（`doc_sig`、`target_lang`、`block_id`、`page`、`src_hash`、`translated_text`、`is_manual`、`updated_at`，主键 `(doc_sig, target_lang, block_id)`，索引 `idx_pdf_tr_doc(doc_sig, target_lang, page)`）与查询 / 写入 / 按文档或仅自动译文清理预备语句。
-- `src/server/routes/translate.js`：新增 `GET/POST/DELETE /api/pdf-blocks`（2 MB 请求体与 2000 条上限校验、鉴权继承）：`doc_sig` 优先用文件采样哈希 `sha256:<sampleHash>`，文件重命名后仍可命中，本地文件回退 `local:<name>:<sig>`；按目标语言隔离；`src_hash` 不匹配的旧译文在加载时自动失效；支持仅清除自动译文（保留手工编辑）。
-- 原生视口打开文档即自动水合已存译文（命中后 0 次 `/api/translate` 请求）；自动译文 350 ms 防抖落盘、手工编辑 60 ms、`beforeunload` 使用 `keepalive` 冲刷。
-- `src/main/index.js`：新增 `exportCurrentWindowPdf()` 与 `reader:export-pdf` IPC（`preload` 暴露 `window.readerNative.exportPdf`）：原生保存对话框 → `webContents.printToPDF({ printBackground, preferCSSPageSize, 零边距 })` → 临时文件 + `rename` 原子落盘；双语模式按双页宽横向导出、仅译文模式按单页导出；Web 模式回退浏览器打印。
-- `scripts/prepare-vendor.js`：新增复制 `pdfjs-dist` 的 `standard_fonts` 与 `wasm`（排除 `quickjs-eval.*`）到 `src/renderer/vendor/`。
-
-### PDF 抽取会话与零 Python 引擎（前端缓存 / 翻译层）
-
-- `src/renderer/renderers/pdf-extract.js`：新增 `openPdfSession()` 按页懒解析会话（单页并发去重 + 页面缓存 + `getPagesRange` / `extractAllPages` 3 路并发 + 文档级版面分析 + PDF 大纲解析 + `dispose`），供原生视口、流式阅读与朗读共享同一 `pdfDoc`；新增 `extractSinglePageLayout()` 并行获取文本流、绘制算子流与字体元数据；PDF 字节 LRU 缓存（最多 4 篇 / 单篇 32 MB / 总计 64 MB，按 `mtime:size` 指纹失效）；加载 pdf.js 标准字体与 wasm 资源。
-- `src/translator/pdf.js`：删除 `pdf2zh` 调用链路与 `PDF_CACHE_DIR`，改为纯 Node 原生 PDF 结构化抽取（`pdfjs-dist/legacy/build/pdf.mjs` + 图形算子 + 共用 `shared/pdf_layout`），保留 `extractPdfPages` / `extractPdfText` / `detectPdfLanguage` / `validatePdfLanguages`；打包版不含 `node_modules` 时自动回退到内置 `src/renderer/vendor/pdf.min.mjs` + `pdf.worker.min.mjs` 与已复制的 CMap / 标准字体 / wasm 资源，保证打包后的 `/api/pdf-pages` 与 `/api/pdf-text` 同样可用。
-- 删除 `src/translator/pdf_args.js`、`src/translator/python/pdf2zh_wrapper.py`、`src/translator/python/pdf_pages_extract.py`；`config.js` 移除 `pdf.fallbackTimeoutSec` / `pdf2zhPath` / `extraArgs`，`runtime.js` 移除 `findPdf2zh` / `findPdf2zhPython` / PDF 缓存清理，`installer.js` 只保留 `edge-tts` 与可选的 `local-tts`（默认目标 `edge-tts`）；引擎路由迁移为 `/api/engine/install` 与 `/api/engine/status`。
-- 翻译设置面板：PDF 引擎状态固定显示「内置就绪」，移除 PDF 引擎安装按钮与 Bing → Google 回退选项；`pdf-flow.js` 与原生视口共享 session 与译文缓存，切换视图保持页码、同步译文并还原公式占位符。
-
-### 阅读链路适配（前端交互层）
-
-- `renderers/pdf.js` 重写工具栏：文件名、页码输入 / 上一条 / 下一条、缩放、双语翻译、全书、原文 / 双语 / 译文、导出 PDF、朗读、流式阅读、新窗口；原生引擎不可用时自动回退 iframe。
-- `features/annotation-anchor.js` / `annotations.js`：`.pdf-text-block` 纳入文档锚点索引与批注锚定，支持在原生 PDF 中划词高亮、抓取译文快照，原生 ↔ 流式切换后按 `blockId` / `blockIndex` 重新锚定与跳转。
-- `features/lookup.js` / `find.js` / `jump-history.js` / `tabs.js` / `tts.js` / `app.js`：查词上下文与跳过规则覆盖 `.pdf-text-layer` / `.pdf-bi-box`；`Ctrl+F` 在 PDF 滚动容器内滚动定位；跳转历史与标签页快照新增 `pdfViewerPage` / `pdfViewerMode` 并在切换后恢复；整篇朗读使用原生段落分段；视图销毁时释放 `state.pdfViewer`。
-- `style.css`：原生三层视口、页面槽、透明文本层、双语覆盖块与工具条、公式芯片、编辑态、扫描提示、响应式双栏折叠，以及 Electron / 浏览器共用的 `body.pdf-exporting` 与 `@media print` 导出样式。
-
-### 测试与工程
-
-- 新增 `test/pdf_layout_engine.test.js`：图形算子提取（图片 / 矢量图 / 三线表 / 线条 / 颜色）、公式与分数 / 编号保护、图表 / 表格 / 代码 / 旋转边注隔离、页眉页脚去除与跨页合并、扫描页与乱码检测、`openPdfSession` 懒解析 / 去重 / 大纲 / 全量缓存、双栏学术页性能基准。
-- 新增 `test/pdf_native_viewer.test.js`：虚拟滚动与 Canvas 淘汰 / 缩放同步、背景采样 / 公式芯片 / 公式与代码保护 / 瞬时切换模式、视口优先翻译 / 单块重译 / 行内编辑 / hover 联动、目录大纲 / 扫描提示 / 流式切换 / TTS / Web 本地 PDF、文本层批注与查词、跨视图批注快照与真实双栏样本。
-- 新增 `test/pdf_persist_and_export.test.js`：`/api/pdf-blocks` 持久化与鉴权、重命名采样哈希命中、语言隔离、重开自动水合（0 次翻译调用）与 `srcHash` 失效、`printToPDF` 原子保存与取消、双栏 / 单栏 `@page` 导出布局。
-- 删除 `test/pdf_translate_fallback.test.js`；同步精简安装器 / 设置面板 / 分发测试断言（移除 `pdf2zh` 目标与 PDF 引擎安装用例）。`npm test` 27 套 221 项全部通过（0 失败 / 0 跳过）；`npm run verify` 9 PASS / 0 FAIL；`scripts/verify-release.js --require-release` 9/9 PASS；版本号同步至 `1.17.0`（`package.json`、`package-lock.json`、`installer/FolioPrism.iss`、`llms.txt`、`README.md`、`docs/ARCHITECTURE.md`、`docs/CHANGELOG.md`）。
-
 ## 1.16.0（2026-12-19）
 
 「瘦身重构 + 交互提速 + 界面焕新」大版本：内置 Node.js 原生 SQLite（`node:sqlite`）统一数据内核与 FTS5 检索，原生 Node Edge TTS WebSocket 引擎，前端微内核与渲染器统一，`src/` 自有 `.js` / `.css` / `.html` / `.py` 源码从 81 文件 30,449 行降至 76 文件 15,647 行（**-48.6%**，-14,802 行）；同时重做顶栏 / 标签栏 / 侧栏 / 状态栏与图标配色体系。服务端继续保持零第三方依赖、严格单向分层，单文件不超过 800 行（Node.js 版本要求提升至 22.5+ 以使用内置 `node:sqlite`）。

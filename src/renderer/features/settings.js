@@ -19,18 +19,19 @@ const CHANNEL_NOTES = {
   bing: '社区免配免费通道：无需 Key，依赖 Bing 网页翻译接口，偶发鉴权或限流时可改用 OpenAI 兼容稳定接口。',
 };
 const ENGINES = [
+  { key: 'pdf2zh', target: 'pdf2zh', btn: '#tm-install', badge: '#tm-engine-status', doneMsg: 'PDF 翻译引擎安装完成', errMsg: 'PDF 引擎安装失败，详情见日志', read: (e) => ({ ok: Boolean(e?.available), title: '', missCls: 'err', missTxt: '未安装' }) },
   { key: 'edgeTts', target: 'edge-tts', btn: '#tm-install-tts', badge: '#tm-tts-status', doneMsg: '语音朗读引擎安装完成', errMsg: '语音引擎安装失败，详情见日志', read: (e) => ({ ok: Boolean(e?.tts?.available), title: e?.tts?.path || '', missCls: 'err', missTxt: '未安装' }) },
   { key: 'localTts', target: 'local-tts', btn: '#tm-install-local-tts', badge: '#tm-local-tts-status', doneMsg: '离线神经语音引擎安装完成', errMsg: '离线语音引擎安装失败，详情见日志', read: (e) => ({ ok: Boolean(e?.tts?.local?.available), title: e?.tts?.local?.modelDir || '', missCls: '', missTxt: '未安装（可选）' }) },
 ];
 
 let translateStatusPromise = null, activeSettingsTab = 'quick', testConnInFlight = false;
-let installInFlight = false, installPollTimer = null, installTargetInFlight = 'edge-tts';
+let installInFlight = false, installPollTimer = null, installTargetInFlight = 'all';
 const glossaryDraft = { global: '', byDir: {}, scope: 'global', activeDir: '' };
 
 const valOf = (id) => String((byId(id) || $('#' + id))?.value || '');
 const setSelectVal = (sel, val, fb) => { const el = $(sel); if (el) { el.value = val || fb; if (!el.value) el.value = fb; } };
-const normTarget = (t) => (t === 'edge-tts' || t === 'local-tts' || t === 'all' ? t : 'edge-tts');
-const wantsEng = (target, eng) => target === eng.target || (target === 'all' && eng.target === 'edge-tts');
+const normTarget = (t) => (t === 'pdf2zh' || t === 'edge-tts' || t === 'local-tts' || t === 'all' ? t : 'all');
+const wantsEng = (target, eng) => target === eng.target || (target === 'all' && eng.target !== 'local-tts');
 const setInstallBtns = (dis) => { if (typeof document !== 'undefined') ENGINES.forEach((e) => { const b = $(e.btn); if (b) b.disabled = Boolean(dis); }); };
 const setInstallBadges = (target, text, cls) => {
   if (typeof document === 'undefined') return;
@@ -39,17 +40,15 @@ const setInstallBadges = (target, text, cls) => {
 
 function renderEngineStatus(engine = {}) {
   if (typeof document === 'undefined') return;
-  const pdfEl = $('#tm-engine-status');
-  if (pdfEl) { pdfEl.className = 'tm-status ok'; pdfEl.textContent = '内置就绪'; }
   for (const e of ENGINES) {
     const el = $(e.badge);
     if (!el) continue;
     const info = e.read(engine);
     el.className = 'tm-status ' + (info.ok ? 'ok' : info.missCls);
     el.textContent = info.ok ? '已安装' : info.missTxt;
-    el.title = info.title;
+    if (e.target !== 'pdf2zh') el.title = info.title;
   }
-  if ($('#tm-engine-path')) $('#tm-engine-path').textContent = engine?.tts?.path || engine?.tts?.local?.modelDir || '';
+  if ($('#tm-engine-path')) $('#tm-engine-path').textContent = engine?.path || '';
   if (installInFlight) setInstallBadges(installTargetInFlight, '安装中…', 'tm-status');
 }
 
@@ -58,7 +57,7 @@ const refreshEngineStatus = async () => { try { const s = await api('/api/transl
 async function pollInstall(jobId, target) {
   const fb = normTarget(target), log = typeof document !== 'undefined' ? $('#tm-log') : null;
   try {
-    const job = (await api('/api/engine/status', { id: jobId }))?.job;
+    const job = (await api('/api/pdf-translate/status', { id: jobId }))?.job;
     if (!job) throw new Error('无效的安装任务状态');
     const meta = job.meta || {}, eff = normTarget(meta.target || fb), results = meta.results || {};
     installTargetInFlight = eff;
@@ -73,9 +72,12 @@ async function pollInstall(jobId, target) {
         el.className = 'tm-status ' + (ok ? 'ok' : 'err'); el.textContent = ok ? '已安装' : '安装失败';
       }
     }
-    const spec = ENGINES.find((e) => e.target === eff) || ENGINES[0];
-    if (job.status === 'done') toast(spec.doneMsg);
-    else toast(spec.errMsg, 'err');
+    const spec = ENGINES.find((e) => e.target === eff);
+    if (job.status === 'done') toast(spec ? spec.doneMsg : 'PDF 翻译引擎与语音引擎安装完成');
+    else if (meta.partial) {
+      const pdfOk = Boolean(results.pdf2zh?.ok), ttsOk = Boolean(results.edgeTts?.ok);
+      toast(!pdfOk && ttsOk ? 'PDF 引擎安装失败，但语音引擎已安装就绪（详情见日志）' : pdfOk && !ttsOk ? '语音引擎安装失败，但 PDF 引擎已安装就绪（详情见日志）' : '部分引擎安装失败，详情见日志', 'warn');
+    } else toast(spec ? spec.errMsg : '安装失败，详情见日志', 'err');
   } catch (e) {
     installPollTimer = null; installInFlight = false; setInstallBtns(false);
     if (!(await refreshEngineStatus()) && !installInFlight) setInstallBadges(fb, '安装失败', 'tm-status err');
@@ -83,7 +85,7 @@ async function pollInstall(jobId, target) {
   }
 }
 
-export async function startEngineInstall(target = 'edge-tts') {
+export async function startEngineInstall(target = 'all') {
   const norm = normTarget(target);
   if (installInFlight) { setInstallBtns(true); return; }
   clearTimeout(installPollTimer); installPollTimer = null;
@@ -92,7 +94,7 @@ export async function startEngineInstall(target = 'edge-tts') {
   if (log) { log.hidden = false; log.textContent = '正在启动安装…'; }
   setInstallBadges(norm, '安装中…', 'tm-status');
   try {
-    const r = await apiPost('/api/engine/install', { target: norm });
+    const r = await apiPost('/api/pdf-engine/install', { target: norm });
     if (!r?.job?.id) throw new Error('无效的安装任务响应');
     pollInstall(r.job.id, norm);
   } catch (e) {
@@ -215,6 +217,7 @@ function updateStyleNote() {
 function toggleOpenAIBlock() {
   const svc = $('#tm-service')?.value || 'bing';
   if ($('#tm-openai')) $('#tm-openai').hidden = svc !== 'openai';
+  if ($('#tm-pdf-fallback-box')) $('#tm-pdf-fallback-box').hidden = svc !== 'bing';
   if ($('#tm-channel-note')) $('#tm-channel-note').textContent = CHANNEL_NOTES[svc] || CHANNEL_NOTES.bing;
   syncPresetActive(svc === 'openai' ? matchPresetByBaseUrl(valOf('tm-base')) : '');
   clearTestResult(); updateStyleNote();
@@ -284,6 +287,7 @@ export async function openTranslateSettings(arg) {
   try { st = await api('/api/translate/status'); } catch (e) { toast('读取翻译设置失败：' + e.message, 'err'); return; }
   const cfg = (runtimeCfg.trans = st.config), t = cfg.tts || {}, gh = getGlossaryHelper();
   $('#tm-service').value = cfg.service === 'openai' || cfg.service === 'google' ? cfg.service : 'bing';
+  if ($('#tm-pdf-fallback-google')) $('#tm-pdf-fallback-google').checked = cfg.pdf?.fallbackToGoogle !== false;
   $('#tm-base').value = cfg.openai?.baseUrl || ''; $('#tm-model').value = cfg.openai?.model || '';
   renderApiKeyState(cfg.openai, false); fillLangSelects();
   setSelectVal('#tm-src-lang', cfg.sourceLang, 'auto'); setSelectVal('#tm-tgt-lang', cfg.targetLang, 'zh-CN');
@@ -297,11 +301,10 @@ export async function openTranslateSettings(arg) {
   const logEl = $('#tm-log');
   if (!installInFlight && logEl) { logEl.hidden = true; logEl.textContent = ''; }
   setInstallBtns(installInFlight);
-  const needsEdge = (autoInstall === 'edge-tts' || autoInstall === true) && !st.engine?.tts?.available;
-  const needsLocal = autoInstall === 'local-tts' && !st.engine?.tts?.local?.available;
-  setSettingsTab(needsEdge || needsLocal ? 'engines' : (reqTab || 'quick'));
+  const needsEdge = autoInstall === 'edge-tts' && !st.engine?.tts?.available, needsPdf = Boolean(autoInstall) && autoInstall !== 'edge-tts' && !st.engine?.available;
+  setSettingsTab(needsEdge || needsPdf ? 'engines' : (reqTab || 'quick'));
   $('#trans-modal').hidden = false;
-  if (!installInFlight) { if (needsEdge) startEngineInstall('edge-tts'); else if (needsLocal) startEngineInstall('local-tts'); }
+  if (!installInFlight) { if (needsEdge) startEngineInstall('edge-tts'); else if (needsPdf) startEngineInstall(st.engine?.tts?.available ? 'pdf2zh' : 'all'); }
 }
 
 export const closeTranslateSettings = () => { $('#trans-modal').hidden = true; };
@@ -317,6 +320,7 @@ export async function saveTranslateSettings() {
   if (byId('tm-style')) patch.translationStyle = gh.normalizeStyle(byId('tm-style').value);
   if (byId('tm-glossary-text')) patch.glossary = { global: glossaryDraft.global, byDir: { ...glossaryDraft.byDir } };
   if ($('#tm-tts-engine')) patch.tts.engine = $('#tm-tts-engine').value || 'auto';
+  if ($('#tm-pdf-fallback-google')) patch.pdf = { fallbackToGoogle: Boolean($('#tm-pdf-fallback-google').checked) };
   try {
     const saved = await apiPost('/api/translate/config', patch);
     runtimeCfg.trans = saved?.openai ? saved : { ...prev, ...patch, openai: { ...(prev?.openai || {}), baseUrl: openaiPatch.baseUrl, model: openaiPatch.model, hasKey: Boolean(prev?.openai?.hasKey) || Boolean(typedKey) } };
@@ -343,11 +347,8 @@ export function initTranslate() {
   document.body.classList.add('trans-off'); fillLangSelects(); loadTranslateStatus();
   onEl($('#btn-bilingual'), 'click', () => {
     if (!state.translatable) {
-      if (extOf(state.currentFile || '') === 'pdf') {
-        if (state.pdfFlow?.active) state.pdfFlow.cycleView();
-        else if (state.pdfViewer?.active && state.pdfViewer?.ready) state.pdfViewer.cycleMode();
-        else toast('请点击 PDF 工具栏的「双语翻译」或「流式阅读」开启对照');
-      } else toast('当前文件不支持正文双语');
+      if (extOf(state.currentFile || '') === 'pdf') state.pdfFlow?.active ? state.pdfFlow.cycleView() : toast(state.isWebLocalFile ? '本地预览 PDF 请点击「流式阅读」进行逐页/逐段双语翻译' : 'PDF 可点击「流式阅读」进行逐页/逐段翻译，或点「双语翻译」生成原版双语 PDF');
+      else toast('当前文件不支持正文双语');
       return;
     }
     const mode = actions.getBiMode?.() || 'off';

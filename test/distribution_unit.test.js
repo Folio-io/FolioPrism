@@ -199,20 +199,20 @@ test('P3-4: runtime cross-platform helpers resolve which/where, uv tool dirs, an
   assert.ok(macBins.includes('/Users/demo/.local/share/uv/tools/edge-tts/bin/edge-tts'));
   assert.ok(macBins.includes('/Users/demo/Library/Application Support/uv/tools/edge-tts/bin/edge-tts'));
 
-  const linuxBins = runtimeMod.uvToolBinCandidates('edge-tts', ['python', 'python3'], {
+  const linuxBins = runtimeMod.uvToolBinCandidates('pdf2zh', ['python', 'python3'], {
     platform: 'linux',
     env: { XDG_DATA_HOME: '/srv/xdg' },
     home: '/home/demo',
   });
-  assert.equal(linuxBins[0], '/srv/xdg/uv/tools/edge-tts/bin/python');
-  assert.ok(linuxBins.includes('/home/demo/.local/share/uv/tools/edge-tts/bin/python3'));
+  assert.equal(linuxBins[0], '/srv/xdg/uv/tools/pdf2zh/bin/python');
+  assert.ok(linuxBins.includes('/home/demo/.local/share/uv/tools/pdf2zh/bin/python3'));
 
-  const winBins = runtimeMod.uvToolBinCandidates('edge-tts', ['edge-tts.exe'], {
+  const winBins = runtimeMod.uvToolBinCandidates('pdf2zh', ['pdf2zh.exe'], {
     platform: 'win32',
     env: { APPDATA: 'C:\\Users\\demo\\AppData\\Roaming' },
     home: 'C:\\Users\\demo',
   });
-  assert.equal(winBins[0], 'C:\\Users\\demo\\AppData\\Roaming\\uv\\tools\\edge-tts\\Scripts\\edge-tts.exe');
+  assert.equal(winBins[0], 'C:\\Users\\demo\\AppData\\Roaming\\uv\\tools\\pdf2zh\\Scripts\\pdf2zh.exe');
 
   // 3) killProcessTree uses taskkill on win32 and process-group SIGTERM with fallback on POSIX
   const spawnCalls = [];

@@ -8,7 +8,7 @@ const os = require('node:os');
 const cp = require('node:child_process');
 
 const TOOL_TTL_MS = 30000, TOOL_EMPTY_TTL_MS = 10000;
-const CACHE_LIMITS = { ttsDays: 30, ttsBytes: 500 * 1024 * 1024 };
+const CACHE_LIMITS = { ttsDays: 30, ttsBytes: 500 * 1024 * 1024, pdfDays: 90, pdfBytes: 2 * 1024 * 1024 * 1024 };
 const EXIT_HOOK_SYM = Symbol.for('folioprism.translator.exitHook');
 const EXIT_REG_SYM = Symbol.for('folioprism.translator.exitRegistered');
 
@@ -69,7 +69,7 @@ function hasValidLocalModelDir(dir) {
   return false;
 }
 
-function createRuntime({ configStore, hasNativeEdgeTts }) {
+function createRuntime({ configStore, getActivePdfJob, hasNativeEdgeTts }) {
   const isWin = process.platform === 'win32', pyBins = isWin ? ['python.exe'] : ['python', 'python3'];
   const toolCache = new Map();
   const invalidateToolCache = () => toolCache.clear();
@@ -95,7 +95,10 @@ function createRuntime({ configStore, hasNativeEdgeTts }) {
       : [path.join(h, '.local', 'bin', 'uv'), path.join(h, '.cargo', 'bin', 'uv'), '/opt/homebrew/bin/uv', '/usr/local/bin/uv'];
     return firstExisting([configStore.getConfig().install.uvPath, ...cands, () => whichBinary('uv')]);
   });
+  const findPdf2zh = () => uvTool('pdf2zh', 'pdf2zh', configStore.getConfig().pdf.pdf2zhPath, true);
   const findEdgeTts = () => uvTool('edgeTts', 'edge-tts', configStore.getConfig().tts.edgeTtsPath, false);
+  const toolPythonPath = () => { const c = uvToolBinCandidates('pdf2zh', pyBins); return firstExisting(c) || c[0] || ''; };
+  const findPdf2zhPython = () => findTool('pdf2zhPython', () => { const e = findPdf2zh(); return e ? (siblingPy(e) || firstExisting(uvToolBinCandidates('pdf2zh', pyBins))) : ''; });
   const findEdgeTtsPython = () => findTool('edgeTtsPython', () => { const e = findEdgeTts(); return e ? (siblingPy(e) || firstExisting(uvToolBinCandidates('edge-tts', pyBins))) : ''; });
   const findLocalTtsPython = () => findTool('localTtsPython', () => {
     const v = configStore.LOCAL_TTS_VENV_DIR;
@@ -107,19 +110,19 @@ function createRuntime({ configStore, hasNativeEdgeTts }) {
   });
 
   function engineInfo() {
-    const ttsExe = findEdgeTts();
+    const exe = findPdf2zh(), ttsExe = findEdgeTts(), py = findPdf2zhPython();
     const localPy = findLocalTtsPython(), localModelDir = findLocalTtsModelDir();
     const nativeEdge = typeof hasNativeEdgeTts === 'function' ? Boolean(hasNativeEdgeTts()) : (typeof WebSocket === 'function' && process.env.FOLIOPRISM_DISABLE_NATIVE_TTS !== '1');
     return {
-      available: true, builtinPdf: true, path: '', uv: findUv(),
+      available: !!exe, path: exe, uv: findUv(), toolPython: py || '',
       tts: {
         available: !!(ttsExe || nativeEdge), native: nativeEdge, path: ttsExe,
         local: { available: !!(localPy && localModelDir), python: localPy || '', modelDir: localModelDir || '', modelName: 'matcha-icefall-zh-en' },
       },
-      hint: '',
+      hint: exe ? '' : '首次使用请点「安装 / 修复 PDF 引擎」，会通过 uv 安装 PDFMathTranslate（pdf2zh）。',
     };
   }
-  const status = () => ({ engine: engineInfo(), config: configStore.publicConfig(), cacheDir: configStore.CACHE_DIR });
+  const status = () => ({ engine: engineInfo(), config: configStore.publicConfig(), cacheDir: configStore.PDF_CACHE_DIR });
 
   const jobs = new Map(), activeChildren = new Set();
   let jobSeq = 0;
@@ -173,9 +176,9 @@ function createRuntime({ configStore, hasNativeEdgeTts }) {
   async function pruneCacheDir(dir, opts) {
     const entries = await fs.promises.readdir(dir, { withFileTypes: true }).catch(() => null);
     if (!entries) return;
-    const now = Date.now(), ageMs = opts.days * 86400000, items = [];
+    const now = Date.now(), ageMs = opts.days * 86400000, items = [], activePdf = getActivePdfJob?.();
     for (const d of entries) {
-      if (opts.dirsOnly ? !d.isDirectory() : !d.isFile()) continue;
+      if ((opts.dirsOnly ? !d.isDirectory() : !d.isFile()) || (activePdf?.status === 'running' && activePdf.meta.key === d.name)) continue;
       const full = path.join(dir, d.name), st = await fs.promises.stat(full).catch(() => null);
       if (!st) continue;
       if (now - st.mtimeMs > ageMs) { await removePath(full); continue; }
@@ -190,13 +193,14 @@ function createRuntime({ configStore, hasNativeEdgeTts }) {
   function scheduleCachePrune() {
     setTimeout(() => {
       void pruneCacheDir(configStore.TTS_CACHE_DIR, { days: CACHE_LIMITS.ttsDays, bytes: CACHE_LIMITS.ttsBytes, dirsOnly: false });
+      void pruneCacheDir(configStore.PDF_CACHE_DIR, { days: CACHE_LIMITS.pdfDays, bytes: CACHE_LIMITS.pdfBytes, dirsOnly: true });
     }, 4000).unref?.();
   }
 
   return {
     invalidateToolCache, resetToolCache: invalidateToolCache, which: whichBinary,
-    findUv, findEdgeTts, findEdgeTtsPython, findLocalTtsPython, findLocalTtsModelDir,
-    engineInfo, status, trackChild, killChild, killTrackedChildren,
+    findUv, findPdf2zh, findPdf2zhPython, findEdgeTts, findEdgeTtsPython, findLocalTtsPython, findLocalTtsModelDir,
+    toolPythonPath, engineInfo, status, trackChild, killChild, killTrackedChildren,
     createJob, pushLog, publicJob, getJob, pruneCacheDir, scheduleCachePrune,
   };
 }

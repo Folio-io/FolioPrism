@@ -1,10 +1,10 @@
 'use strict';
 
-/** 语音引擎安装器（uv tool install edge-tts 及可选离线语音 sherpa-onnx 独立流程） */
+/** 引擎安装器（uv tool install pdf2zh / edge-tts 及可选离线语音 sherpa-onnx 独立解耦流程） */
 
 const cp = require('node:child_process');
 const path = require('node:path');
-const VALID_INSTALL_TARGETS = new Set(['all', 'edge-tts', 'local-tts']);
+const VALID_INSTALL_TARGETS = new Set(['all', 'pdf2zh', 'edge-tts', 'local-tts']);
 
 const LOCAL_TTS_MODEL_DOWNLOAD_PY = `
 import os, shutil, sys, tarfile, urllib.request
@@ -51,23 +51,24 @@ print("离线语音模型就绪: " + dest, flush=True)
 `.trim();
 
 function createInstaller({ configStore, runtime, tts, localTts }) {
-  const { findUv, findLocalTtsPython, invalidateToolCache, engineInfo, createJob, pushLog, publicJob, trackChild, killChild } = runtime;
+  const { findUv, findPdf2zhPython, findLocalTtsPython, toolPythonPath, invalidateToolCache, engineInfo, createJob, pushLog, publicJob, trackChild, killChild } = runtime;
   let activeInstallJob = null;
   const abortActiveInstallJob = () => { if (activeInstallJob?.status === 'running') activeInstallJob.aborted = true; };
 
   function startInstall(opts) {
     if (opts !== undefined && opts !== null && (typeof opts !== 'object' || Array.isArray(opts))) throw Object.assign(new Error('无效的安装参数'), { code: 'invalid-target' });
     const o = opts || {};
-    const target = o.target === undefined ? 'edge-tts' : (typeof o.target === 'string' && VALID_INSTALL_TARGETS.has(o.target) ? o.target : null);
+    const target = o.target === undefined ? 'all' : (typeof o.target === 'string' && VALID_INSTALL_TARGETS.has(o.target) ? o.target : null);
     if (!target) throw Object.assign(new Error(`不支持的安装目标：${String(o.target)}`), { code: 'invalid-target' });
     if (activeInstallJob?.status === 'running') throw Object.assign(new Error('已有安装任务正在运行，请等待完成'), { code: 'install-busy', job: publicJob(activeInstallJob) });
     const uv = findUv();
     if (!uv) throw Object.assign(new Error('没有找到 uv。请先安装 uv（https://docs.astral.sh/uv/），再点安装。'), { code: 'uv-missing' });
 
-    const want = { edgeTts: target === 'all' || target === 'edge-tts', localTts: target === 'local-tts' };
+    const want = { pdf2zh: target === 'all' || target === 'pdf2zh', edgeTts: target === 'all' || target === 'edge-tts', localTts: target === 'local-tts' };
     const job = createJob('install', {
       uv, target, partial: false,
       results: {
+        pdf2zh: { requested: want.pdf2zh, ok: false, path: '', error: '' },
         edgeTts: { requested: want.edgeTts, ok: false, path: '', error: '' },
         localTts: { requested: want.localTts, ok: false, path: '', modelDir: '', error: '' },
       },
@@ -98,6 +99,19 @@ function createInstaller({ configStore, runtime, tts, localTts }) {
     });
 
     const specs = [
+      {
+        key: 'pdf2zh', label: 'pdf2zh',
+        async run() {
+          const e1 = await runStep(uv, '安装 pdf2zh', ['tool', 'install', '--python', '3.12', '--force', 'pdf2zh']);
+          if (timedOut || job.aborted) return { done: false, err: e1 };
+          if (e1) { if (want.edgeTts) job.log.push('pdf2zh 安装失败，将继续安装语音引擎 edge-tts'); return { done: true, err: e1 }; }
+          invalidateToolCache();
+          const e2 = await runStep(uv, '修正依赖版本', ['pip', 'install', '--python', findPdf2zhPython() || toolPythonPath(), 'tencentcloud-sdk-python-tmt<3.1', 'bitstring<4.2']);
+          if (e2 && want.edgeTts && !timedOut && !job.aborted) job.log.push('pdf2zh 依赖修正失败，将继续安装语音引擎 edge-tts');
+          return { done: !timedOut && !job.aborted, err: e2 };
+        },
+        verify: (eng) => (eng.available ? { ok: true, path: eng.path } : { ok: false, miss: '安装结束，但仍未找到 pdf2zh' }),
+      },
       {
         key: 'edgeTts', label: 'edge-tts',
         async run() { return { err: await runStep(uv, '安装语音引擎 edge-tts', ['tool', 'install', '--python', '3.12', '--force', 'edge-tts']), done: !timedOut && !job.aborted }; },
@@ -133,13 +147,15 @@ function createInstaller({ configStore, runtime, tts, localTts }) {
           else if (st.err) res.error = st.err;
           else { const v = s.verify(eng); if (v.ok) { res.ok = true; res.path = v.path; if (s.hasModelDir) res.modelDir = v.modelDir; } else res.error = v.miss; }
         }
-        if (eng.tts?.available && want.edgeTts) try { Promise.resolve(tts?.warmTtsWorker?.()).catch(() => {}); } catch (_) {}
+        job.meta.partial = target === 'all' && job.meta.results.pdf2zh.ok !== job.meta.results.edgeTts.ok;
+        if (eng.tts?.available && (want.edgeTts || target === 'all')) try { Promise.resolve(tts?.warmTtsWorker?.()).catch(() => {}); } catch (_) {}
         if (requested.every((s) => job.meta.results[s.key].ok)) {
           job.status = 'done'; job.progress = 100;
           job.log.push(`安装完成：${requested.map((s) => (s.hasModelDir ? job.meta.results[s.key].modelDir : job.meta.results[s.key].path)).filter(Boolean).join('；') || target}`);
         } else {
           const fails = requested.filter((s) => !job.meta.results[s.key].ok).map((s) => `${s.label}：${job.meta.results[s.key].error}`);
-          const summary = fails.join('；') || '安装失败';
+          let summary = fails.join('；') || '安装失败';
+          if (job.meta.partial) summary = `部分安装失败（${job.meta.results.edgeTts.ok ? 'edge-tts' : 'pdf2zh'} 已就绪）：${summary}`;
           job.status = 'error'; job.error = `${summary}\n${job.log.slice(-8).join('\n')}`;
         }
         job.endedAt = Date.now();

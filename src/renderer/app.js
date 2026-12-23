@@ -101,9 +101,9 @@ function teardownView(opts = {}) {
   if (opts.prevFile && !opts.prevIsWebLocal && opts.prevFile !== opts.nextFile) {
     opts.skipDomCache ? invalidateCachedDomView(opts.prevFile) : captureCurrentDomView(opts.prevFile, { ready: window.__reader.ready, biMode: bi.mode });
   }
-  resetBilingual(); state.pdfFlow?.dispose?.(); state.pdfViewer?.dispose?.();
+  resetBilingual(); state.pdfFlow?.dispose?.();
   document.body.classList.remove('pdf-view');
-  state.onPdfZoomChanged = state.onPdfConfigChanged = state.pdfFlow = state.pdfViewer = null;
+  state.onPdfZoomChanged = state.onPdfConfigChanged = state.pdfFlow = null;
   state.translatable = false; state.docLang = '';
 }
 
@@ -376,7 +376,7 @@ window.__reader = {
   onboarding: { state: getOnboardingState, open: openOnboardingGuide, openAudio: openOnboardingAudio, notifyStep: notifyOnboardingStep },
   settings: { setTab: setSettingsTab, applyPreset: applyProviderPreset, testConnection: testTranslateConnection, appendGlossaryTerm },
   bilingual: { mode: () => bi.mode, setMode: setBilingualMode, translate: translateCurrent },
-  pdfFlow: () => state.pdfFlow, pdfViewer: () => state.pdfViewer, openTranslateSettings, stepFont, stepPdfZoom, applySystemTextScale,
+  pdfFlow: () => state.pdfFlow, openTranslateSettings, stepFont, stepPdfZoom, applySystemTextScale,
   tts: { state: tts, get lastMetric() { return tts.lastMetric; }, splitChunks: splitTtsChunks, start: startArticle, stop: stopTts, speak: speakOne },
 };
 

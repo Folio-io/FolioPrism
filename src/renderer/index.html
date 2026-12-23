@@ -350,13 +350,17 @@
       </div>
 
       <div id="tm-pane-engines" class="tm-pane" role="tabpanel" hidden>
-        <p class="tm-hint">阅读正文或原版 PDF 时，把鼠标停在单词上 2 秒（或选中文字停 2 秒），会自动弹出音标和中文释义。</p>
+        <div id="tm-pdf-fallback-box" class="tm-check-row">
+          <label class="tm-check"><input id="tm-pdf-fallback-google" type="checkbox" checked><span>Bing 失败时自动回退 Google（超时 15 秒自动中止；国内无法直连 Google 建议关闭）</span></label>
+        </div>
+        <p class="tm-hint">阅读正文时，把鼠标停在单词上 2 秒（或选中文字停 2 秒），会自动弹出音标和中文释义。</p>
         <div class="tm-engine">
-          <div class="tm-row"><strong>PDF 原生双语引擎</strong><span id="tm-engine-status" class="tm-status ok">内置就绪</span></div>
+          <div class="tm-row"><strong>PDF 双语引擎</strong><span id="tm-engine-status" class="tm-status">检测中…</span></div>
           <div class="tm-row"><strong>语音朗读引擎（Edge 在线）</strong><span id="tm-tts-status" class="tm-status">检测中…</span></div>
           <div class="tm-row"><strong>离线神经语音引擎（sherpa-onnx）</strong><span id="tm-local-tts-status" class="tm-status">检测中…</span></div>
-          <p class="tm-hint">PDF 双语排版引擎已由 FolioPrism 原生内置（零外部依赖、开箱即用）：支持多栏版面重构、公式保护与芯片裁剪、背景自适应、流式对照及矢量 PDF 导出。语音朗读引擎（edge-tts）与可选离线神经语音（sherpa-onnx，约 150 MB）可按需独立安装/修复。</p>
+          <p class="tm-hint">PDF 翻译基于开源项目 <b>PDFMathTranslate（pdf2zh）</b>：保留公式、图表、表格和分栏，生成「原文 + 译文」对照 PDF。PDF 翻译引擎与语音朗读引擎（edge-tts）可分别独立安装/修复，互不阻塞，约 1–3 分钟；离线语音引擎为按需可选项（约 150 MB），不占用安装包体积。</p>
           <div class="tm-row tm-engine-actions">
+            <button id="tm-install" type="button" class="btn">安装 / 修复 PDF 引擎</button>
             <button id="tm-install-tts" type="button" class="btn">安装 / 修复语音引擎</button>
             <button id="tm-install-local-tts" type="button" class="btn">安装离线语音（可选）</button>
           </div>
