@@ -41,8 +41,9 @@ jobs:
         shell: pwsh
         run: |
           $env:PYTHONPYCACHEPREFIX = Join-Path $env:RUNNER_TEMP "pycache"
-          $files = Get-ChildItem src/translator/python/*.py | ForEach-Object { $_.FullName }
-          if (-not $files) { throw "No Python scripts found under src/translator/python/" }
+          # @(...) 保证只有一个脚本时仍是数组：否则 @files 会把单个字符串按字符展开
+          $files = @(Get-ChildItem src/translator/python/*.py | ForEach-Object { $_.FullName })
+          if ($files.Count -eq 0) { throw "No Python scripts found under src/translator/python/" }
           python -m py_compile @files
 
       - name: Unit tests
