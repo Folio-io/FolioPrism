@@ -238,14 +238,14 @@ function createIndexHtmlDomHarness(opts) {
           }),
         };
       }
-      if (u.pathname === '/api/pdf-engine/install' && method === 'POST') {
+      if (u.pathname === '/api/engine/install' && method === 'POST') {
         return {
           ok: true,
           status: 200,
           text: async () => JSON.stringify({ job: { id: 'inst-auto-1', status: 'done', log: [], meta: { target: bodyObj && bodyObj.target } } }),
         };
       }
-      if (u.pathname === '/api/pdf-translate/status') {
+      if (u.pathname === '/api/engine/status') {
         return { ok: true, status: 200, json: async () => ({ job: { id: 'inst-auto-1', status: 'done', log: [] } }) };
       }
       if (u.pathname === '/api/read') {
@@ -380,10 +380,10 @@ test('Electron menu & onboarding assets: Help menu triggers open-onboarding, ass
 /* 2. Backend POST /api/translate/test & src/translator/engines.js            */
 /* ========================================================================== */
 
-test('Translator facade contract: src/translator/index.js still exports exact 41 properties', () => {
+test('Translator facade contract: src/translator/index.js still exports exact 31 properties', () => {
   const translator = require('../src/translator');
   const keys = Object.keys(translator);
-  assert.equal(keys.length, 41, `expected 41 exports from src/translator/index.js, got ${keys.length}: ${keys.join(', ')}`);
+  assert.equal(keys.length, 31, `expected 31 exports from src/translator/index.js, got ${keys.length}: ${keys.join(', ')}`);
   for (const name of ['translateTexts', 'dictLookup', 'publicConfig', 'updateConfig', 'status', 'startInstall']) {
     assert.equal(typeof translator[name], 'function', 'missing translator export: ' + name);
   }
@@ -542,7 +542,7 @@ test('Settings 3-tab modal: switching tabs updates .active, aria-selected, pane 
   assert.equal(paneQuick.hidden, false);
   assert.equal(paneEngines.hidden, true);
 
-  // openTranslateSettings(true) when PDF engine missing -> auto-switches to 'engines'
+  // openTranslateSettings(true) when voice engine missing -> auto-switches to 'engines'
   await h.sandbox.__reader.openTranslateSettings(true);
   assert.equal(tabEngines.classList.contains('active'), true);
   assert.equal(tabEngines.getAttribute('aria-selected'), 'true');

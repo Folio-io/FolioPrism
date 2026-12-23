@@ -2,12 +2,44 @@
 
 /** 翻译、查词、语音合成（RAM LRU + 流式）、PDF 抽取/翻译与引擎安装路由 */
 const fs = require('node:fs');
-const { sendJson, readJsonBody, readJsonOr400, requirePathParam } = require('../http_utils');
+const { sendJson, readJsonOr400, requirePathParam, isValidPathStr, clampStr, clampInt } = require('../http_utils');
 const { sendFile } = require('../files');
+const { pathHashOf, computeFileSampleHash } = require('../fingerprint');
+const { openAppDb, attachServerClose } = require('../db');
 
-const VALID_INSTALL_TARGETS = new Set(['all', 'pdf2zh', 'edge-tts', 'local-tts']);
+const VALID_INSTALL_TARGETS = new Set(['all', 'edge-tts', 'local-tts']);
 const VALID_SERVICES = new Set(['bing', 'google', 'openai']);
 const TTS_CACHE_HDR = 'public, max-age=604800';
+const PDF_BLOCKS_MAX_BODY = 2 * 1024 * 1024;
+const PDF_BLOCKS_MAX_ITEMS = 2000;
+
+function sanitizeDocSig(raw) {
+  const s = String(raw || '').trim();
+  return s && /^[A-Za-z0-9._:@-]{1,160}$/.test(s) && !s.includes('..') ? s : '';
+}
+
+async function resolvePdfDocSig(filePath, explicitSig) {
+  if (isValidPathStr(filePath)) {
+    const { sampleHash, size } = await computeFileSampleHash(filePath);
+    if (size > 0 && sampleHash) return 'sha256:' + sampleHash;
+    return 'path:' + pathHashOf(filePath);
+  }
+  return sanitizeDocSig(explicitSig);
+}
+
+function sanitizePdfBlockItem(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const blockId = clampStr(raw.blockId, 80).trim();
+  const text = clampStr(raw.text, 65536).trim();
+  if (!blockId || !text) return null;
+  return {
+    blockId,
+    page: Math.max(1, clampInt(raw.page, 1)),
+    srcHash: clampStr(raw.srcHash, 64).trim(),
+    text,
+    manual: raw.manual ? 1 : 0,
+  };
+}
 
 function withAbort(req, res, fn) {
   const ac = new AbortController();
@@ -39,8 +71,59 @@ function serveTtsRamHit(req, res, result, tStart) {
   hdrs['Content-Length'] = total; res.writeHead(200, hdrs); res.end(req.method === 'HEAD' ? undefined : buf);
 }
 
-function createTranslateRoutes({ translator }) {
+function createTranslateRoutes({ translator, appDir }) {
+  const getDb = () => (appDir ? openAppDb(appDir) : null);
   return async function handleTranslateRoutes(req, res, parsed, pathname) {
+    if (pathname === '/api/pdf-blocks') {
+      const appDb = getDb();
+      if (!appDb) return sendJson(res, 503, { error: '持久化数据库未初始化' }), true;
+      attachServerClose(req, appDir);
+      const defaultLang = String(translator.publicConfig?.().targetLang || 'zh-CN').trim() || 'zh-CN';
+
+      if (req.method === 'GET' || req.method === 'HEAD') {
+        const docSig = await resolvePdfDocSig(parsed.searchParams.get('path'), parsed.searchParams.get('docSig'));
+        if (!docSig) return sendJson(res, 400, { error: '缺少有效参数 path 或 docSig' }), true;
+        const targetLang = clampStr(parsed.searchParams.get('target') || defaultLang, 32).trim() || defaultLang;
+        const rows = appDb.stmts.getPdfTrDoc.all(docSig, targetLang);
+        const blocks = Object.create(null);
+        for (const r of rows) {
+          blocks[r.block_id] = {
+            text: r.translated_text, page: r.page, srcHash: r.src_hash || '',
+            manual: Boolean(r.is_manual), updatedAt: r.updated_at || 0,
+          };
+        }
+        return sendJson(res, 200, { ok: true, docSig, targetLang, count: rows.length, blocks }), true;
+      }
+
+      if (req.method === 'DELETE') {
+        const docSig = await resolvePdfDocSig(parsed.searchParams.get('path'), parsed.searchParams.get('docSig'));
+        if (!docSig) return sendJson(res, 400, { error: '缺少有效参数 path 或 docSig' }), true;
+        const targetLang = clampStr(parsed.searchParams.get('target') || defaultLang, 32).trim() || defaultLang;
+        const includeManual = parsed.searchParams.get('includeManual') !== '0';
+        appDb.tx(() => (includeManual ? appDb.stmts.delPdfTrDoc : appDb.stmts.delPdfTrAuto).run(docSig, targetLang));
+        return sendJson(res, 200, { ok: true, docSig, targetLang, cleared: true }), true;
+      }
+
+      if (req.method === 'POST') {
+        const body = await readJsonOr400(req, res, PDF_BLOCKS_MAX_BODY, { requireObject: true });
+        if (!body) return true;
+        const docSig = await resolvePdfDocSig(body.path, body.docSig);
+        if (!docSig) return sendJson(res, 400, { error: '缺少有效参数 path 或 docSig' }), true;
+        const targetLang = clampStr(body.target || defaultLang, 32).trim() || defaultLang;
+        const items = Array.isArray(body.items) ? body.items.slice(0, PDF_BLOCKS_MAX_ITEMS).map(sanitizePdfBlockItem).filter(Boolean) : [];
+        const doClear = Boolean(body.clear), includeManual = body.includeManual !== false;
+        const now = Date.now();
+        appDb.tx(() => {
+          if (doClear) (includeManual ? appDb.stmts.delPdfTrDoc : appDb.stmts.delPdfTrAuto).run(docSig, targetLang);
+          for (const it of items) {
+            appDb.stmts.putPdfTr.run(docSig, targetLang, it.blockId, it.page, it.srcHash, it.text, it.manual, now);
+          }
+        });
+        return sendJson(res, 200, { ok: true, docSig, targetLang, saved: items.length, cleared: doClear }), true;
+      }
+
+      return sendJson(res, 405, { error: 'method not allowed' }), true;
+    }
     if (pathname === '/api/translate/config') {
       if (req.method === 'POST') { const body = await readJsonOr400(req, res); if (!body) return true; translator.updateConfig(body); }
       return sendJson(res, 200, translator.publicConfig()), true;
@@ -118,7 +201,7 @@ function createTranslateRoutes({ translator }) {
         const st = await fs.promises.stat(p).catch(() => null);
         const payload = { path: p, pages, lang, mtime: st ? Math.round(st.mtimeMs) : 0, size: st ? st.size : 0 };
         sendJson(res, 200, structured ? { pageCount: pages.length, ...payload } : payload);
-      } catch (e) { sendJson(res, e?.code === 'engine-missing' ? 409 : 500, { error: e?.message || String(e), code: e?.code || '' }); }
+      } catch (e) { sendJson(res, e?.code === 'not-found' ? 404 : e?.code === 'bad-request' ? 400 : 500, { error: e?.message || String(e), code: e?.code || '' }); }
       return true;
     }
 
@@ -138,27 +221,13 @@ function createTranslateRoutes({ translator }) {
       return true;
     }
 
-    if (pathname === '/api/pdf-translate/cache') { const p = requirePathParam(parsed, res); if (p) sendJson(res, 200, { output: translator.cachedPdf(p) }); return true; }
-    if (pathname === '/api/pdf-translate/current') { const p = requirePathParam(parsed, res); if (p) sendJson(res, 200, translator.currentPdfJob(p)); return true; }
-    if (pathname === '/api/pdf-translate/cancel' && req.method === 'POST') { const body = await readJsonBody(req).catch(() => ({})); return sendJson(res, 200, { job: translator.cancelPdfJob(body?.id) }), true; }
-    if (pathname === '/api/pdf-translate' && req.method === 'POST') {
-      const body = await readJsonOr400(req, res); if (!body) return true;
-      try { sendJson(res, 200, await translator.startPdfTranslate(body.path, { force: Boolean(body.force) })); }
-      catch (e) { sendJson(res, e?.code === 'engine-missing' ? 409 : e?.code === 'busy' ? 429 : 400, { error: e?.message || String(e), code: e?.code || '', job: e?.job || null }); }
-      return true;
-    }
-    if (pathname === '/api/pdf-translate/status') {
+    if (pathname === '/api/engine/status') {
       const job = translator.getJob(parsed.searchParams.get('id'));
-      return job ? (sendJson(res, 200, { job, output: job.meta?.key ? translator.outputUrls(job.meta.key) : null }), true) : (sendJson(res, 404, { error: '任务不存在' }), true);
+      return job ? (sendJson(res, 200, { job }), true) : (sendJson(res, 404, { error: '任务不存在' }), true);
     }
-    if (pathname === '/api/pdf-result') {
-      const file = translator.getPdfFile(parsed.searchParams.get('key'), parsed.searchParams.get('kind') === 'mono' ? 'mono' : 'dual');
-      if (!file) return sendJson(res, 404, { error: '译文文件不存在' }), true;
-      res.setHeader('Cache-Control', 'no-cache'); await sendFile(req, res, file); return true;
-    }
-    if (pathname === '/api/pdf-engine/install' && req.method === 'POST') {
+    if (pathname === '/api/engine/install' && req.method === 'POST') {
       const body = await readJsonOr400(req, res, undefined, { requireObject: true, extraError: { code: 'invalid-json' } }); if (!body) return true;
-      const target = body.target !== undefined ? body.target : 'all';
+      const target = body.target !== undefined ? body.target : 'edge-tts';
       if (typeof target !== 'string' || !VALID_INSTALL_TARGETS.has(target)) return sendJson(res, 400, { error: '无效的安装目标：' + String(target), code: 'invalid-target' }), true;
       try { sendJson(res, 200, { ok: true, ...translator.startInstall({ target }) }); }
       catch (e) { sendJson(res, e?.code === 'install-busy' ? 409 : 400, { error: e?.message || String(e), code: e?.code || '' }); }

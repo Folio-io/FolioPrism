@@ -10,38 +10,41 @@ const {
   waitForCondition,
 } = require('./helpers/install_harness');
 
-test('HTML contract: #trans-modal exposes independent #tm-install and #tm-install-tts controls', () => {
+test('HTML contract: #trans-modal shows built-in PDF engine ready and independent voice engine controls', () => {
   const html = fs.readFileSync(path.join(ROOT_DIR, 'src', 'renderer', 'index.html'), 'utf8');
   for (const id of [
     'id="trans-modal"',
     'id="tm-engine-status"',
     'id="tm-tts-status"',
-    'id="tm-install"',
+    'id="tm-local-tts-status"',
     'id="tm-install-tts"',
+    'id="tm-install-local-tts"',
     'id="tm-engine-path"',
     'id="tm-log"',
   ]) {
     assert.ok(html.includes(id), 'index.html missing ' + id);
   }
-  assert.ok(html.includes('安装 / 修复 PDF 引擎'), '#tm-install button label must identify PDF engine');
+  assert.equal(html.includes('id="tm-install"'), false, 'legacy pdf2zh #tm-install button must be removed');
+  assert.ok(html.includes('内置就绪'), '#tm-engine-status must indicate built-in PDF engine is ready');
   assert.ok(html.includes('安装 / 修复语音引擎'), '#tm-install-tts button label must identify voice engine');
-  assert.ok(html.includes('独立安装/修复'), 'modal hint must describe independent installation');
+  assert.ok(html.includes('安装离线语音（可选）'), '#tm-install-local-tts button label must identify local TTS engine');
+  assert.ok(html.includes('独立安装/修复'), 'modal hint must describe independent voice engine installation');
 });
 
-test('Modal UI: clicking #tm-install-tts sends { target: "edge-tts" }, disables both buttons, and leaves #tm-engine-status untouched', async () => {
+test('Modal UI: clicking #tm-install-tts sends { target: "edge-tts" }, disables voice buttons, and keeps PDF 内置就绪', async () => {
   let pollCount = 0;
   const h = createModalDomHarness({
-    pdfAvailable: false,
     ttsAvailable: false,
+    localTtsAvailable: false,
     onFetch: async ({ pathname, method, engineState }) => {
-      if (pathname === '/api/pdf-engine/install' && method === 'POST') {
+      if (pathname === '/api/engine/install' && method === 'POST') {
         return {
           ok: true,
           status: 200,
           text: async () => JSON.stringify({ job: { id: 'inst-tts-1', status: 'running', meta: { target: 'edge-tts' } } }),
         };
       }
-      if (pathname === '/api/pdf-translate/status') {
+      if (pathname === '/api/engine/status') {
         pollCount++;
         if (pollCount === 1) {
           return {
@@ -52,7 +55,7 @@ test('Modal UI: clicking #tm-install-tts sends { target: "edge-tts" }, disables 
                 id: 'inst-tts-1',
                 status: 'running',
                 log: ['installing edge-tts...'],
-                meta: { target: 'edge-tts', partial: false, results: { pdf2zh: { requested: false, ok: false }, edgeTts: { requested: true, ok: false } } },
+                meta: { target: 'edge-tts', results: { edgeTts: { requested: true, ok: false }, localTts: { requested: false, ok: false } } },
               },
             }),
           };
@@ -67,7 +70,7 @@ test('Modal UI: clicking #tm-install-tts sends { target: "edge-tts" }, disables 
               id: 'inst-tts-1',
               status: 'done',
               log: ['installing edge-tts...', 'edge-tts ready'],
-              meta: { target: 'edge-tts', partial: false, results: { pdf2zh: { requested: false, ok: false }, edgeTts: { requested: true, ok: true } } },
+              meta: { target: 'edge-tts', results: { edgeTts: { requested: true, ok: true }, localTts: { requested: false, ok: false } } },
             },
           }),
         };
@@ -77,41 +80,42 @@ test('Modal UI: clicking #tm-install-tts sends { target: "edge-tts" }, disables 
   });
 
   await h.sandbox.__reader.openTranslateSettings(false);
-  assert.equal(h.ids['tm-engine-status'].textContent, '未安装');
+  assert.equal(h.ids['tm-engine-status'].textContent, '内置就绪');
   assert.equal(h.ids['tm-tts-status'].textContent, '未安装');
+  assert.equal(h.ids['tm-local-tts-status'].textContent, '未安装（可选）');
 
   h.ids['tm-install-tts'].click();
-  // Immediately after click: both buttons disabled, only #tm-tts-status shows 安装中…
-  assert.equal(h.ids['tm-install'].disabled, true);
   assert.equal(h.ids['tm-install-tts'].disabled, true);
+  assert.equal(h.ids['tm-install-local-tts'].disabled, true);
   assert.equal(h.ids['tm-tts-status'].textContent, '安装中…');
-  assert.equal(h.ids['tm-engine-status'].textContent, '未安装');
+  assert.equal(h.ids['tm-engine-status'].textContent, '内置就绪');
+  assert.equal(h.ids['tm-local-tts-status'].textContent, '未安装（可选）');
 
   await waitForCondition(() => !h.ids['tm-install-tts'].disabled && pollCount >= 2);
   assert.equal(h.postCalls.length, 1);
-  assert.equal(h.postCalls[0].pathname, '/api/pdf-engine/install');
+  assert.equal(h.postCalls[0].pathname, '/api/engine/install');
   assert.deepEqual(h.postCalls[0].body, { target: 'edge-tts' });
-  assert.equal(h.ids['tm-install'].disabled, false);
   assert.equal(h.ids['tm-install-tts'].disabled, false);
+  assert.equal(h.ids['tm-install-local-tts'].disabled, false);
   assert.equal(h.ids['tm-tts-status'].textContent, '已安装');
-  assert.equal(h.ids['tm-engine-status'].textContent, '未安装');
+  assert.equal(h.ids['tm-engine-status'].textContent, '内置就绪');
   assert.ok(h.getToasts().some((t) => t.text.includes('语音朗读引擎安装完成')));
 });
 
-test('Modal UI: clicking #tm-install sends { target: "pdf2zh" } (no PointerEvent leakage) and updates only #tm-engine-status while running', async () => {
+test('Modal UI: clicking #tm-install-local-tts sends { target: "local-tts" } and updates only #tm-local-tts-status', async () => {
   let pollCount = 0;
   const h = createModalDomHarness({
-    pdfAvailable: false,
     ttsAvailable: false,
+    localTtsAvailable: false,
     onFetch: async ({ pathname, method, engineState }) => {
-      if (pathname === '/api/pdf-engine/install' && method === 'POST') {
+      if (pathname === '/api/engine/install' && method === 'POST') {
         return {
           ok: true,
           status: 200,
-          text: async () => JSON.stringify({ job: { id: 'inst-pdf-1', status: 'running', meta: { target: 'pdf2zh' } } }),
+          text: async () => JSON.stringify({ job: { id: 'inst-local-1', status: 'running', meta: { target: 'local-tts' } } }),
         };
       }
-      if (pathname === '/api/pdf-translate/status') {
+      if (pathname === '/api/engine/status') {
         pollCount++;
         if (pollCount === 1) {
           return {
@@ -119,25 +123,25 @@ test('Modal UI: clicking #tm-install sends { target: "pdf2zh" } (no PointerEvent
             status: 200,
             json: async () => ({
               job: {
-                id: 'inst-pdf-1',
+                id: 'inst-local-1',
                 status: 'running',
-                log: ['installing pdf2zh...'],
-                meta: { target: 'pdf2zh', partial: false, results: { pdf2zh: { requested: true, ok: false }, edgeTts: { requested: false, ok: false } } },
+                log: ['installing sherpa-onnx...'],
+                meta: { target: 'local-tts', results: { edgeTts: { requested: false, ok: false }, localTts: { requested: true, ok: false } } },
               },
             }),
           };
         }
-        engineState.available = true;
-        engineState.path = 'C:\\tools\\pdf2zh.exe';
+        engineState.tts.local.available = true;
+        engineState.tts.local.modelDir = 'C:\\data\\local-tts\\models\\matcha-icefall-zh-en';
         return {
           ok: true,
           status: 200,
           json: async () => ({
             job: {
-              id: 'inst-pdf-1',
+              id: 'inst-local-1',
               status: 'done',
-              log: ['installing pdf2zh...', 'pdf2zh ready'],
-              meta: { target: 'pdf2zh', partial: false, results: { pdf2zh: { requested: true, ok: true }, edgeTts: { requested: false, ok: false } } },
+              log: ['installing sherpa-onnx...', 'model ready'],
+              meta: { target: 'local-tts', results: { edgeTts: { requested: false, ok: false }, localTts: { requested: true, ok: true } } },
             },
           }),
         };
@@ -147,42 +151,42 @@ test('Modal UI: clicking #tm-install sends { target: "pdf2zh" } (no PointerEvent
   });
 
   await h.sandbox.__reader.openTranslateSettings(false);
-  h.ids['tm-install'].click();
+  h.ids['tm-install-local-tts'].click();
 
-  assert.equal(h.ids['tm-install'].disabled, true);
   assert.equal(h.ids['tm-install-tts'].disabled, true);
-  assert.equal(h.ids['tm-engine-status'].textContent, '安装中…');
+  assert.equal(h.ids['tm-install-local-tts'].disabled, true);
+  assert.equal(h.ids['tm-local-tts-status'].textContent, '安装中…');
   assert.equal(h.ids['tm-tts-status'].textContent, '未安装');
 
-  await waitForCondition(() => !h.ids['tm-install'].disabled && pollCount >= 2);
+  await waitForCondition(() => !h.ids['tm-install-local-tts'].disabled && pollCount >= 2);
   assert.equal(h.postCalls.length, 1);
-  assert.deepEqual(h.postCalls[0].body, { target: 'pdf2zh' });
-  assert.equal(h.ids['tm-engine-status'].textContent, '已安装');
+  assert.deepEqual(h.postCalls[0].body, { target: 'local-tts' });
+  assert.equal(h.ids['tm-local-tts-status'].textContent, '已安装');
   assert.equal(h.ids['tm-tts-status'].textContent, '未安装');
-  assert.ok(h.getToasts().some((t) => t.text.includes('PDF 翻译引擎安装完成')));
+  assert.ok(h.getToasts().some((t) => t.text.includes('离线神经语音引擎安装完成')));
 });
 
-test('Modal UI: openTranslateSettings(true) selects target "all" or "pdf2zh" and partial failure refreshes #tm-tts-status to 已安装', async () => {
-  // Case 1: both missing -> autoInstall=true sends target='all', partial failure still refreshes edge-tts
-  let statusChecksAfterInstall = 0;
-  let installStarted = false;
-  const h1 = createModalDomHarness({
-    pdfAvailable: false,
+test('Modal UI: openTranslateSettings("edge-tts") installs only when missing and is a no-op when already installed', async () => {
+  const hNoop = createModalDomHarness({ ttsAvailable: true, localTtsAvailable: false });
+  await hNoop.sandbox.__reader.openTranslateSettings('edge-tts');
+  await new Promise((r) => setTimeout(r, 30));
+  assert.equal(hNoop.postCalls.length, 0);
+  assert.equal(hNoop.ids['tm-engine-status'].textContent, '内置就绪');
+  assert.equal(hNoop.ids['tm-tts-status'].textContent, '已安装');
+  assert.equal(hNoop.ids['tm-install-tts'].disabled, false);
+
+  const hInstall = createModalDomHarness({
     ttsAvailable: false,
+    localTtsAvailable: false,
     onFetch: async ({ pathname, method, engineState }) => {
-      if (pathname === '/api/pdf-engine/install' && method === 'POST') {
-        installStarted = true;
+      if (pathname === '/api/engine/install' && method === 'POST') {
         return {
           ok: true,
           status: 200,
-          text: async () => JSON.stringify({ job: { id: 'inst-all-partial', status: 'running', meta: { target: 'all' } } }),
+          text: async () => JSON.stringify({ job: { id: 'inst-edge-only', status: 'running', meta: { target: 'edge-tts' } } }),
         };
       }
-      if (pathname === '/api/translate/status' && installStarted) {
-        statusChecksAfterInstall++;
-      }
-      if (pathname === '/api/pdf-translate/status') {
-        engineState.available = false;
+      if (pathname === '/api/engine/status') {
         engineState.tts.available = true;
         engineState.tts.path = 'C:\\tools\\edge-tts.exe';
         return {
@@ -190,60 +194,10 @@ test('Modal UI: openTranslateSettings(true) selects target "all" or "pdf2zh" and
           status: 200,
           json: async () => ({
             job: {
-              id: 'inst-all-partial',
-              status: 'error',
-              error: 'pdf2zh failed',
-              log: ['pdf2zh failed', 'edge-tts succeeded'],
-              meta: {
-                target: 'all',
-                partial: true,
-                results: {
-                  pdf2zh: { requested: true, ok: false, error: 'boom' },
-                  edgeTts: { requested: true, ok: true, path: 'C:\\tools\\edge-tts.exe' },
-                },
-              },
-            },
-          }),
-        };
-      }
-      return null;
-    },
-  });
-
-  await h1.sandbox.__reader.openTranslateSettings(true);
-  await waitForCondition(() => statusChecksAfterInstall >= 1 && !h1.ids['tm-install'].disabled);
-  assert.deepEqual(h1.postCalls[0].body, { target: 'all' });
-  assert.equal(h1.ids['tm-engine-status'].textContent, '未安装');
-  assert.equal(h1.ids['tm-tts-status'].textContent, '已安装');
-  assert.ok(h1.getToasts().some((t) => t.className.includes('warn') && t.text.includes('语音引擎已安装就绪')));
-
-  // Case 2: tts already available, pdf missing -> openTranslateSettings(true) sends target='pdf2zh'
-  const h2 = createModalDomHarness({
-    pdfAvailable: false,
-    ttsAvailable: true,
-    onFetch: async ({ pathname, method, engineState }) => {
-      if (pathname === '/api/pdf-engine/install' && method === 'POST') {
-        return {
-          ok: true,
-          status: 200,
-          text: async () => JSON.stringify({ job: { id: 'inst-pdf-only', status: 'running', meta: { target: 'pdf2zh' } } }),
-        };
-      }
-      if (pathname === '/api/pdf-translate/status') {
-        engineState.available = true;
-        return {
-          ok: true,
-          status: 200,
-          json: async () => ({
-            job: {
-              id: 'inst-pdf-only',
+              id: 'inst-edge-only',
               status: 'done',
-              log: ['pdf2zh ok'],
-              meta: {
-                target: 'pdf2zh',
-                partial: false,
-                results: { pdf2zh: { requested: true, ok: true }, edgeTts: { requested: false, ok: false } },
-              },
+              log: ['edge-tts ok'],
+              meta: { target: 'edge-tts', results: { edgeTts: { requested: true, ok: true }, localTts: { requested: false, ok: false } } },
             },
           }),
         };
@@ -252,18 +206,19 @@ test('Modal UI: openTranslateSettings(true) selects target "all" or "pdf2zh" and
     },
   });
 
-  await h2.sandbox.__reader.openTranslateSettings(true);
-  await waitForCondition(() => !h2.ids['tm-install'].disabled && h2.ids['tm-engine-status'].textContent === '已安装');
-  assert.deepEqual(h2.postCalls[0].body, { target: 'pdf2zh' });
+  await hInstall.sandbox.__reader.openTranslateSettings('edge-tts');
+  await waitForCondition(() => !hInstall.ids['tm-install-tts'].disabled && hInstall.ids['tm-tts-status'].textContent === '已安装');
+  assert.equal(hInstall.postCalls.length, 1);
+  assert.deepEqual(hInstall.postCalls[0].body, { target: 'edge-tts' });
+  assert.equal(hInstall.ids['tm-engine-status'].textContent, '内置就绪');
 });
 
 test('Modal UI: handles 409 install-busy, 400 uv-missing, reopen mid-install, and poll error recovery', async () => {
-  // 1) 409 install-busy keeps live status via refreshEngineStatus and emits warn toast
   const hBusy = createModalDomHarness({
-    pdfAvailable: false,
     ttsAvailable: true,
+    localTtsAvailable: false,
     onFetch: async ({ pathname, method }) => {
-      if (pathname === '/api/pdf-engine/install' && method === 'POST') {
+      if (pathname === '/api/engine/install' && method === 'POST') {
         return {
           ok: false,
           status: 409,
@@ -275,18 +230,17 @@ test('Modal UI: handles 409 install-busy, 400 uv-missing, reopen mid-install, an
   });
 
   await hBusy.sandbox.__reader.openTranslateSettings(false);
-  hBusy.ids['tm-install'].click();
-  await waitForCondition(() => !hBusy.ids['tm-install'].disabled && hBusy.getToasts().length > 0);
-  assert.equal(hBusy.ids['tm-engine-status'].textContent, '未安装');
+  hBusy.ids['tm-install-local-tts'].click();
+  await waitForCondition(() => !hBusy.ids['tm-install-local-tts'].disabled && hBusy.getToasts().length > 0);
   assert.equal(hBusy.ids['tm-tts-status'].textContent, '已安装');
+  assert.equal(hBusy.ids['tm-local-tts-status'].textContent, '未安装（可选）');
   assert.ok(hBusy.getToasts().some((t) => t.className.includes('warn') && t.text.includes('正在运行')));
 
-  // 2) 400 uv-missing marks only targeted badge as 安装失败 and logs error
   const hUv = createModalDomHarness({
-    pdfAvailable: false,
     ttsAvailable: false,
+    localTtsAvailable: false,
     onFetch: async ({ pathname, method }) => {
-      if (pathname === '/api/pdf-engine/install' && method === 'POST') {
+      if (pathname === '/api/engine/install' && method === 'POST') {
         return {
           ok: false,
           status: 400,
@@ -301,32 +255,31 @@ test('Modal UI: handles 409 install-busy, 400 uv-missing, reopen mid-install, an
   hUv.ids['tm-install-tts'].click();
   await waitForCondition(() => !hUv.ids['tm-install-tts'].disabled && hUv.getToasts().length > 0);
   assert.equal(hUv.ids['tm-tts-status'].textContent, '安装失败');
-  assert.equal(hUv.ids['tm-engine-status'].textContent, '未安装');
+  assert.equal(hUv.ids['tm-engine-status'].textContent, '内置就绪');
   assert.ok(hUv.ids['tm-log'].textContent.includes('uv'));
   assert.ok(hUv.getToasts().some((t) => t.className.includes('err')));
 
-  // 3) Reopening modal mid-install preserves #tm-log & disabled buttons; poll fetch error resets lock and refreshes status
   let pollTicks = 0;
   let releaseSecondPoll;
   const secondPollGate = new Promise((r) => { releaseSecondPoll = r; });
   const hMid = createModalDomHarness({
-    pdfAvailable: false,
-    ttsAvailable: true,
+    ttsAvailable: false,
+    localTtsAvailable: false,
     onFetch: async ({ pathname, method }) => {
-      if (pathname === '/api/pdf-engine/install' && method === 'POST') {
+      if (pathname === '/api/engine/install' && method === 'POST') {
         return {
           ok: true,
           status: 200,
-          text: async () => JSON.stringify({ job: { id: 'inst-mid', status: 'running', meta: { target: 'pdf2zh' } } }),
+          text: async () => JSON.stringify({ job: { id: 'inst-mid', status: 'running', meta: { target: 'edge-tts' } } }),
         };
       }
-      if (pathname === '/api/pdf-translate/status') {
+      if (pathname === '/api/engine/status') {
         pollTicks++;
         if (pollTicks === 1) {
           return {
             ok: true,
             status: 200,
-            json: async () => ({ job: { id: 'inst-mid', status: 'running', log: ['step 1'], meta: { target: 'pdf2zh' } } }),
+            json: async () => ({ job: { id: 'inst-mid', status: 'running', log: ['step 1'], meta: { target: 'edge-tts' } } }),
           };
         }
         await secondPollGate;
@@ -337,48 +290,26 @@ test('Modal UI: handles 409 install-busy, 400 uv-missing, reopen mid-install, an
   });
 
   await hMid.sandbox.__reader.openTranslateSettings(false);
-  hMid.ids['tm-install'].click();
+  hMid.ids['tm-install-tts'].click();
   await waitForCondition(() => pollTicks >= 1);
   assert.equal(hMid.ids['tm-log'].textContent, 'step 1');
 
-  // Reopen settings while install is still in flight
-  await hMid.sandbox.__reader.openTranslateSettings(true);
+  await hMid.sandbox.__reader.openTranslateSettings('edge-tts');
   assert.equal(hMid.postCalls.length, 1, 'reopening mid-install must not start duplicate install');
-  assert.equal(hMid.ids['tm-install'].disabled, true);
   assert.equal(hMid.ids['tm-install-tts'].disabled, true);
+  assert.equal(hMid.ids['tm-install-local-tts'].disabled, true);
   assert.equal(hMid.ids['tm-log'].hidden, false);
   assert.equal(hMid.ids['tm-log'].textContent, 'step 1');
-  assert.equal(hMid.ids['tm-engine-status'].textContent, '安装中…');
+  assert.equal(hMid.ids['tm-tts-status'].textContent, '安装中…');
 
   releaseSecondPoll();
-  await waitForCondition(() => !hMid.ids['tm-install'].disabled && hMid.getToasts().some((t) => t.text.includes('安装状态获取失败')));
-  assert.equal(hMid.ids['tm-engine-status'].textContent, '未安装');
-  assert.equal(hMid.ids['tm-tts-status'].textContent, '已安装');
+  await waitForCondition(() => !hMid.ids['tm-install-tts'].disabled && hMid.getToasts().some((t) => t.text.includes('安装状态获取失败')));
+  assert.equal(hMid.ids['tm-tts-status'].textContent, '未安装');
+  assert.equal(hMid.ids['tm-engine-status'].textContent, '内置就绪');
 });
 
-test('PDF startArticle() 409 hint and TTS fallback hint reference independent engine buttons', async () => {
-  const h = createModalDomHarness({
-    pdfAvailable: false,
-    ttsAvailable: false,
-    onFetch: async ({ pathname }) => {
-      if (pathname === '/api/pdf-text') {
-        return {
-          ok: false,
-          status: 409,
-          json: async () => ({ error: 'PDF 引擎未安装', code: 'engine-missing' }),
-        };
-      }
-      return null;
-    },
-  });
-
-  h.sandbox.__reader.state.currentFile = 'D:\\papers\\demo.pdf';
-  await h.sandbox.__reader.tts.start();
-  assert.ok(
-    h.getToasts().some((t) => t.text.includes('安装 / 修复 PDF 引擎') && t.text.includes('独立安装语音引擎')),
-    'startArticle 409 toast must reference 安装 / 修复 PDF 引擎 and independent voice engine'
-  );
-
+test('TTS fallback hint references independent voice engine button', async () => {
+  const h = createModalDomHarness({ ttsAvailable: false });
   await h.sandbox.__reader.tts.speak('Hello world', null);
   assert.ok(
     h.getToasts().some((t) => t.text.includes('安装 / 修复语音引擎')),
@@ -386,63 +317,8 @@ test('PDF startArticle() 409 hint and TTS fallback hint reference independent en
   );
 });
 
-test('Modal UI: openTranslateSettings("edge-tts") installs only edge-tts when missing and is a no-op when tts is already available', async () => {
-  // Case 1: tts already available, pdf missing -> zero POST /api/pdf-engine/install requests
-  const hNoop = createModalDomHarness({
-    pdfAvailable: false,
-    ttsAvailable: true,
-  });
-
-  await hNoop.sandbox.__reader.openTranslateSettings('edge-tts');
-  await new Promise((r) => setTimeout(r, 30));
-  assert.equal(hNoop.postCalls.length, 0, 'openTranslateSettings("edge-tts") must not fall through to pdf2zh when tts is already available');
-  assert.equal(hNoop.ids['tm-engine-status'].textContent, '未安装');
-  assert.equal(hNoop.ids['tm-tts-status'].textContent, '已安装');
-  assert.equal(hNoop.ids['tm-install'].disabled, false);
-  assert.equal(hNoop.ids['tm-install-tts'].disabled, false);
-
-  // Case 2: tts missing, pdf missing -> sends { target: "edge-tts" }
-  const hInstall = createModalDomHarness({
-    pdfAvailable: false,
-    ttsAvailable: false,
-    onFetch: async ({ pathname, method, engineState }) => {
-      if (pathname === '/api/pdf-engine/install' && method === 'POST') {
-        return {
-          ok: true,
-          status: 200,
-          text: async () => JSON.stringify({ job: { id: 'inst-edge-only', status: 'running', meta: { target: 'edge-tts' } } }),
-        };
-      }
-      if (pathname === '/api/pdf-translate/status') {
-        engineState.tts.available = true;
-        engineState.tts.path = 'C:\\tools\\edge-tts.exe';
-        return {
-          ok: true,
-          status: 200,
-          json: async () => ({
-            job: {
-              id: 'inst-edge-only',
-              status: 'done',
-              log: ['edge-tts ok'],
-              meta: { target: 'edge-tts', partial: false, results: { pdf2zh: { requested: false, ok: false }, edgeTts: { requested: true, ok: true } } },
-            },
-          }),
-        };
-      }
-      return null;
-    },
-  });
-
-  await hInstall.sandbox.__reader.openTranslateSettings('edge-tts');
-  await waitForCondition(() => !hInstall.ids['tm-install-tts'].disabled && hInstall.ids['tm-tts-status'].textContent === '已安装');
-  assert.equal(hInstall.postCalls.length, 1);
-  assert.deepEqual(hInstall.postCalls[0].body, { target: 'edge-tts' });
-  assert.equal(hInstall.ids['tm-engine-status'].textContent, '未安装');
-});
-
 test('Modal UI: starting #tm-install-tts while previous poll refreshEngineStatus() is in flight preserves #tm-tts-status as 安装中…', async () => {
-  // Case 1: stale GET /api/translate/status resolves with tts.available = false while #tm-install-tts is in flight
-  let pdfPollDone = false;
+  let localPollDone = false;
   let staleStatusStarted = false;
   let releaseStaleStatus;
   const staleStatusGate = new Promise((r) => { releaseStaleStatus = r; });
@@ -450,32 +326,32 @@ test('Modal UI: starting #tm-install-tts while previous poll refreshEngineStatus
   const ttsPollGate = new Promise((r) => { releaseTtsPoll = r; });
 
   const h = createModalDomHarness({
-    pdfAvailable: false,
     ttsAvailable: false,
+    localTtsAvailable: false,
     onFetch: async ({ pathname, searchParams, method, engineState }) => {
-      if (pathname === '/api/pdf-engine/install' && method === 'POST') {
-        const jobId = h.postCalls.length === 1 ? 'job-pdf-1' : 'job-tts-2';
+      if (pathname === '/api/engine/install' && method === 'POST') {
+        const isFirst = h.postCalls.length === 1;
         return {
           ok: true,
           status: 200,
-          text: async () => JSON.stringify({ job: { id: jobId, status: 'running', meta: { target: h.postCalls.length === 1 ? 'pdf2zh' : 'edge-tts' } } }),
+          text: async () => JSON.stringify({ job: { id: isFirst ? 'job-local-1' : 'job-tts-2', status: 'running', meta: { target: isFirst ? 'local-tts' : 'edge-tts' } } }),
         };
       }
-      if (pathname === '/api/pdf-translate/status') {
+      if (pathname === '/api/engine/status') {
         const id = searchParams.get('id');
-        if (id === 'job-pdf-1') {
-          pdfPollDone = true;
-          engineState.available = true;
-          engineState.path = 'C:\\tools\\pdf2zh.exe';
+        if (id === 'job-local-1') {
+          localPollDone = true;
+          engineState.tts.local.available = true;
+          engineState.tts.local.modelDir = 'C:\\models\\local-tts';
           return {
             ok: true,
             status: 200,
             json: async () => ({
               job: {
-                id: 'job-pdf-1',
+                id: 'job-local-1',
                 status: 'done',
-                log: ['pdf2zh done'],
-                meta: { target: 'pdf2zh', partial: false, results: { pdf2zh: { requested: true, ok: true }, edgeTts: { requested: false, ok: false } } },
+                log: ['local-tts done'],
+                meta: { target: 'local-tts', results: { edgeTts: { requested: false, ok: false }, localTts: { requested: true, ok: true } } },
               },
             }),
           };
@@ -491,15 +367,14 @@ test('Modal UI: starting #tm-install-tts while previous poll refreshEngineStatus
               id: 'job-tts-2',
               status: 'done',
               log: ['edge-tts done'],
-              meta: { target: 'edge-tts', partial: false, results: { pdf2zh: { requested: false, ok: false }, edgeTts: { requested: true, ok: true } } },
+              meta: { target: 'edge-tts', results: { edgeTts: { requested: true, ok: true }, localTts: { requested: false, ok: false } } },
             },
           }),
         };
       }
-      if (pathname === '/api/translate/status' && pdfPollDone && !staleStatusStarted) {
+      if (pathname === '/api/translate/status' && localPollDone && !staleStatusStarted) {
         staleStatusStarted = true;
         await staleStatusGate;
-        // Return default snapshot where engineState.available=true and tts.available=false
         return null;
       }
       return null;
@@ -507,65 +382,60 @@ test('Modal UI: starting #tm-install-tts while previous poll refreshEngineStatus
   });
 
   await h.sandbox.__reader.openTranslateSettings(false);
-  h.ids['tm-install'].click();
+  h.ids['tm-install-local-tts'].click();
   await waitForCondition(() => staleStatusStarted && !h.ids['tm-install-tts'].disabled);
 
-  // User starts #tm-install-tts while pollInstall's refreshEngineStatus() is still in flight
   h.ids['tm-install-tts'].click();
   assert.equal(h.ids['tm-tts-status'].textContent, '安装中…');
-  assert.equal(h.ids['tm-install'].disabled, true);
   assert.equal(h.ids['tm-install-tts'].disabled, true);
+  assert.equal(h.ids['tm-install-local-tts'].disabled, true);
 
-  // Stale refreshEngineStatus() now resolves
   releaseStaleStatus();
-  await waitForCondition(() => h.ids['tm-engine-status'].textContent === '已安装');
+  await waitForCondition(() => h.ids['tm-local-tts-status'].textContent === '已安装');
   assert.equal(h.ids['tm-tts-status'].textContent, '安装中…', 'stale refreshEngineStatus must not clobber active 安装中… badge');
-  assert.equal(h.ids['tm-install'].disabled, true);
-  assert.equal(h.ids['tm-install-tts'].disabled, true);
 
-  // Finish the edge-tts poll cleanly
   releaseTtsPoll();
   await waitForCondition(() => !h.ids['tm-install-tts'].disabled && h.ids['tm-tts-status'].textContent === '已安装');
-  assert.equal(h.ids['tm-engine-status'].textContent, '已安装');
+  assert.equal(h.ids['tm-local-tts-status'].textContent, '已安装');
 
-  // Case 2: stale refreshEngineStatus() fails (returns 500 -> null) after target='all' failure while #tm-install-tts is in flight
-  let pdfFailPollDone = false;
+  // Case 2: stale refreshEngineStatus() returns 500 after failure while #tm-install-tts is in flight
+  let failPollDone = false;
   let staleFailStarted = false;
   let releaseStaleFail;
   const staleFailGate = new Promise((r) => { releaseStaleFail = r; });
-  let releaseTtsFailPoll;
-  const ttsFailPollGate = new Promise((r) => { releaseTtsFailPoll = r; });
+  let releaseNextPoll;
+  const nextPollGate = new Promise((r) => { releaseNextPoll = r; });
 
   const hFail = createModalDomHarness({
-    pdfAvailable: false,
     ttsAvailable: false,
+    localTtsAvailable: false,
     onFetch: async ({ pathname, searchParams, method, engineState }) => {
-      if (pathname === '/api/pdf-engine/install' && method === 'POST') {
+      if (pathname === '/api/engine/install' && method === 'POST') {
         const isFirst = hFail.postCalls.length === 1;
         return {
           ok: true,
           status: 200,
-          text: async () => JSON.stringify({ job: { id: isFirst ? 'job-all-fail' : 'job-tts-next', status: 'running', meta: { target: isFirst ? 'all' : 'edge-tts' } } }),
+          text: async () => JSON.stringify({ job: { id: isFirst ? 'job-local-fail' : 'job-tts-next', status: 'running', meta: { target: isFirst ? 'local-tts' : 'edge-tts' } } }),
         };
       }
-      if (pathname === '/api/pdf-translate/status') {
+      if (pathname === '/api/engine/status') {
         const id = searchParams.get('id');
-        if (id === 'job-all-fail') {
-          pdfFailPollDone = true;
+        if (id === 'job-local-fail') {
+          failPollDone = true;
           return {
             ok: true,
             status: 200,
             json: async () => ({
               job: {
-                id: 'job-all-fail',
+                id: 'job-local-fail',
                 status: 'error',
-                log: ['all failed'],
-                meta: { target: 'all', partial: false, results: { pdf2zh: { requested: true, ok: false }, edgeTts: { requested: true, ok: false } } },
+                log: ['local failed'],
+                meta: { target: 'local-tts', results: { edgeTts: { requested: false, ok: false }, localTts: { requested: true, ok: false } } },
               },
             }),
           };
         }
-        await ttsFailPollGate;
+        await nextPollGate;
         engineState.tts.available = true;
         return {
           ok: true,
@@ -575,12 +445,12 @@ test('Modal UI: starting #tm-install-tts while previous poll refreshEngineStatus
               id: 'job-tts-next',
               status: 'done',
               log: ['edge-tts ok'],
-              meta: { target: 'edge-tts', partial: false, results: { pdf2zh: { requested: false, ok: false }, edgeTts: { requested: true, ok: true } } },
+              meta: { target: 'edge-tts', results: { edgeTts: { requested: true, ok: true }, localTts: { requested: false, ok: false } } },
             },
           }),
         };
       }
-      if (pathname === '/api/translate/status' && pdfFailPollDone && !staleFailStarted) {
+      if (pathname === '/api/translate/status' && failPollDone && !staleFailStarted) {
         staleFailStarted = true;
         await staleFailGate;
         return { ok: false, status: 500, json: async () => ({ error: 'status error' }) };
@@ -589,17 +459,17 @@ test('Modal UI: starting #tm-install-tts while previous poll refreshEngineStatus
     },
   });
 
-  await hFail.sandbox.__reader.openTranslateSettings(true);
+  await hFail.sandbox.__reader.openTranslateSettings('local-tts');
   await waitForCondition(() => staleFailStarted && !hFail.ids['tm-install-tts'].disabled);
 
   hFail.ids['tm-install-tts'].click();
   assert.equal(hFail.ids['tm-tts-status'].textContent, '安装中…');
 
   releaseStaleFail();
-  await waitForCondition(() => hFail.getToasts().some((t) => t.text.includes('安装失败，详情见日志')));
+  await waitForCondition(() => hFail.getToasts().some((t) => t.text.includes('离线语音引擎安装失败')));
   assert.equal(hFail.ids['tm-tts-status'].textContent, '安装中…', 'failed stale refreshEngineStatus must not clobber active 安装中… badge');
 
-  releaseTtsFailPoll();
+  releaseNextPoll();
   await waitForCondition(() => !hFail.ids['tm-install-tts'].disabled && hFail.ids['tm-tts-status'].textContent === '已安装');
 });
 
@@ -627,7 +497,6 @@ test('P0-3 UI: translation settings modal surfaces encrypted, pure-Web plaintext
 
   for (const tc of cases) {
     const h = createModalDomHarness({
-      pdfAvailable: true,
       ttsAvailable: true,
       onFetch: async ({ pathname }) => {
         if (pathname === '/api/translate/status') {
@@ -643,7 +512,7 @@ test('P0-3 UI: translation settings modal surfaces encrypted, pure-Web plaintext
                 tts: { voiceEn: 'en-US-AriaNeural', voiceZh: 'zh-CN-XiaoxiaoNeural', rate: 0 },
                 dataDir: 'C:\\Users\\test\\AppData\\Local\\folioprism',
               },
-              engine: { available: true, path: 'pdf2zh.exe', tts: { available: true, path: 'edge-tts.exe' } },
+              engine: { available: true, builtinPdf: true, path: '', tts: { available: true, path: 'edge-tts.exe' } },
             }),
           };
         }

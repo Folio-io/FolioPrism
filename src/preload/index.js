@@ -23,6 +23,9 @@ contextBridge.exposeInMainWorld('readerNative', {
   initialFile: () => ipcRenderer.invoke('reader:initial-file'),
   popupAppMenu: () => ipcRenderer.invoke('reader:popup-app-menu'),
   setTitleBarTheme: (theme) => ipcRenderer.invoke('reader:set-titlebar-theme', String(theme || 'light')),
+  exportPdf: (opts) => ipcRenderer.invoke('reader:export-pdf', opts && typeof opts === 'object'
+    ? { defaultName: String(opts.defaultName || ''), startDir: String(opts.startDir || ''), landscape: Boolean(opts.landscape) }
+    : {}),
   onViewAction: onChannel('reader:view-action'),
   onOpenFile: onChannel('reader:open-file'),
   onOpenFolder: onChannel('reader:open-folder'),

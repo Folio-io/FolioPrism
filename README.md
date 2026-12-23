@@ -6,7 +6,7 @@
 **本地优先的多媒体文档阅读与双语伴读工作台。**
 
 ![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11-0078D4?style=flat-square)
-![Version](https://img.shields.io/badge/Version-1.16.0-blue?style=flat-square)
+![Version](https://img.shields.io/badge/Version-1.17.0-blue?style=flat-square)
 ![Electron](https://img.shields.io/badge/Electron-44%2B-47848F?style=flat-square)
 ![Node.js](https://img.shields.io/badge/Node.js-22.5%2B%20(22%20LTS)-339933?style=flat-square)
 ![Architecture](https://img.shields.io/badge/Server-Zero--Dependency%20HTTP-orange?style=flat-square)
@@ -33,8 +33,8 @@
 
 - **Multi-Format Rendering**
   - **Markdown (`.md`, `.markdown`)**: GitHub-flavored rendering (`marked`), syntax-highlighted code blocks with one-click copy (`highlight.js`), auto-generated table of contents, and clickable relative links between local files.
-  - **PDF (`.pdf`)**: Built-in PDF viewer with layout-preserving bilingual translation powered by [PDFMathTranslate](https://github.com/Byaidu/PDFMathTranslate) (`pdf2zh`), preserving the page layout, including formulas, charts, and tables where possible. Independent iframes for **Original / Dual / Mono** modes preserve your scroll position when switching views.
-  - **PDF Flow Reader**: toggle the PDF toolbar to a structured, page-by-page reading view that works **without `pdf2zh`**. Text is extracted locally with **PDF.js** (`src/shared/pdf_layout.js` reconstructs multi-column reading order, drop caps and hyphenation). Translate page-by-page or paragraph-by-paragraph (paragraph or sentence granularity), switch **Original / Dual / Translation-only**, and read each paragraph, each sentence or a whole page aloud with a voice matched to the target language. Long PDFs hydrate pages lazily as you scroll, and switching granularity or leaving the view cancels in-flight translations.
+  - **PDF (`.pdf`)**: Built-in **native three-layer PDF workspace** (PDF.js high-DPI canvas page layer + interactive transparent text layer + in-place bilingual overlay layer) — no external `pdf2zh` / Python engine required. Virtualized page slots render only the viewport (±2 pages) and evict distant canvases; 50–300% zoom, page navigation and a PDF outline / heading table of contents are built in. Switch instantly between **Original / Dual (side-by-side) / Translation-only**; translation is viewport-first and streams in batches, with a background *whole-book* queue. Each translated block supports read-aloud, re-translate, inline editing (saved as a manual translation) and peek-at-original, and automatically matches the sampled page background color. Formulas are protected with `{mN}` placeholders (inline math is safely rebuilt; complex formulas are cropped into image chips from the original page canvas), while `src/shared/pdf_layout.js` recovers multi-column reading order, tables, figure text, code blocks and cross-page paragraphs; scanned or garbled pages show a notice banner. Translations and manual edits persist in SQLite via `/api/pdf-blocks` (identified by a file sample hash, so they survive rename, isolated per target language, invalidated when the source block hash changes). **Export PDF** produces a vector bilingual / translated PDF through Electron `printToPDF` (or browser print in Web mode).
+  - **PDF Flow Reader**: toggle the PDF toolbar to a structured, page-by-page reflowing reading view that shares the same PDF.js layout engine and native session cache. Translate page-by-page or paragraph-by-paragraph (paragraph or sentence granularity), switch **Original / Dual / Translation-only**, and read each paragraph, each sentence or a whole page aloud with a voice matched to the target language. Long PDFs hydrate pages lazily as you scroll, and switching granularity or leaving the view cancels in-flight translations. Annotations, hover lookup and `Ctrl+F` work in both native and flow views.
   - **Office & Data**: `.docx` rendering (`mammoth`); multi-sheet `.xlsx` / `.xls` / `.csv` tables (`SheetJS`), including WPS embedded cell images (`=DISPIMG(...)`) and standard Excel floating images anchored to their cells; and sanitized `.html` / `.htm`. (`.pptx` is recognized for download/external launch rather than inline preview.)
   - **Code, Configs & Special Files**: 45+ programming and config formats, plus dotfiles (`.gitignore`, `.env`, `.env.*`, `.editorconfig`, `.npmrc`, etc.) and extensionless project files (`Makefile`, `Dockerfile`, `LICENSE`, `README`, `CHANGELOG`), with automatic encoding detection (`UTF-8`, `UTF-8 BOM`, `UTF-16 LE/BE`, `GBK`, `Latin1`, up to 32 MB) and a unified format registry (`src/shared/formats.js`) shared between the native file dialog, HTTP server, and renderer.
   - **EPUB**: native e-book reading with a zero-dependency ZIP reader (`src/server/zip.js`, hardened against Zip Slip and Zip Bomb). OPF/NCX parsing gives you the book's table of contents and chapter order; chapters render through the same `.prose` pipeline as Markdown, so bilingual translation, hover lookup, annotations and TTS all work inside an EPUB. Parsed books are cached by `mtime:size`, and internal images, styles and links are rewritten per chapter with scripts stripped.
@@ -79,7 +79,6 @@
 - **OS**: Windows 10 / 11
 - **Runtime**: Node.js 22.5+ (22 LTS recommended; uses the built-in `node:sqlite` module) & npm (only required for running from source or building)
 - **Optional Tools** (one-click installation inside **Translation Settings** via [`uv`](https://docs.astral.sh/uv/)):
-  - `pdf2zh`: Layout-preserving PDF translation & PyMuPDF text extraction
   - `edge-tts`: Optional CLI fallback for neural voice synthesis (the built-in native Edge WebSocket engine works without it)
 
 ### Quick Start
@@ -92,7 +91,7 @@ npm run setup
 npm start
 ```
 
-> `npm run setup` (`scripts/prepare-vendor.js`) copies browser-side libraries (`marked`, `highlight.js`, `mammoth`, `xlsx`, `DOMPurify`) from `node_modules` into `src/renderer/vendor/` so the app never relies on external CDNs. Run it after initial installation or dependency updates.
+> `npm run setup` (`scripts/prepare-vendor.js`) copies browser-side libraries (`marked`, `highlight.js`, `mammoth`, `xlsx`, `DOMPurify`, plus PDF.js CMaps, standard fonts and wasm) from `node_modules` into `src/renderer/vendor/` so the app never relies on external CDNs. Run it after initial installation or dependency updates.
 
 #### Browser-Only Mode
 
@@ -157,7 +156,7 @@ Optional environment variables:
 
 ```text
 src/
-  main/index.js     Electron main process: window lifecycle, menu, native dialogs, file associations
+  main/index.js     Electron main process: window lifecycle, menu, native dialogs, file associations, PDF export IPC
   preload/index.js  Minimal contextBridge IPC surface (window.readerNative)
   server/index.js   Zero-dependency HTTP server: O(1) route dispatch, file browsing, smart encoding, range streaming, auth
   server/db.js      Unified built-in SQLite data core (node:sqlite, WAL + mmap, legacy JSON import)
@@ -167,12 +166,13 @@ src/
   server/rag_bm25.js  Zero-dependency dual-channel (zh/en) BM25 engine on SQLite FTS5 (shared folioprism.sqlite)
   translator/index.js  Text/PDF translation, built-in offline dictionary, native Edge TTS WebSocket pool, cache pruning, uv installer
   shared/formats.js Shared UMD format registry (extensions, dotfiles, extensionless names, dialog filters, format colors/icons)
-  shared/pdf_layout.js  UMD single-source PDF page-layout reconstruction (PDF.js and Python-extracted items → ordered blocks)
+  shared/pdf_layout.js  UMD single-source PDF layout engine (fonts, formula protection & placeholders, graphics/table extraction, multi-column XY-Cut, cross-page merge, translation units)
   renderer/
     index.html      App shell: merged topbar, standalone tabbar, status bar, onboarding card & panels
     logo.svg        Prism logo and favicon
     app.js          Renderers (Markdown/HTML/DOCX/XLSX/PDF/EPUB/Media), bilingual engine, TTS, Lightbox
     core/           Base layer (state, API helpers, DOM, sanitize, libs, state-sync bridge)
+    renderers/      Format renderers: native PDF three-layer viewer (pdf-viewer.js / pdf-overlay.js), PDF flow reader, PDF.js session (pdf-extract.js), Markdown/Office/EPUB/Media
     features/       Interaction layer (tabs, jump history, lookup, annotations, vocab, workspace, auto-reload, settings, subtitles, Ctrl+K palette…)
     style.css       Light/dark themes, merged chrome, format colors & responsive reader styling
     vendor/         Local browser libraries generated by `npm run setup`
@@ -195,10 +195,9 @@ See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for the layering and dependen
 
 All runtime data is stored in the user's local AppData directory (keeping the app directory read-only safe):
 - `%LOCALAPPDATA%\folioprism\config.json` — Translation backend, languages, OpenAI settings, TTS voices/rate
-- `%LOCALAPPDATA%\folioprism\folioprism.sqlite` — Built-in SQLite (WAL) data core: UI state (22 keys), annotations, vocabulary and the FTS5 search index. Legacy `state.json` / `vocab/vocab.json` / `annotations/*.json` are imported once on first open, and `state.json` is kept as a compatibility mirror
+- `%LOCALAPPDATA%\folioprism\folioprism.sqlite` — Built-in SQLite (WAL) data core: UI state (22 keys), annotations, vocabulary, PDF block translations & manual edits (`pdf_translations`) and the FTS5 search index. Legacy `state.json` / `vocab/vocab.json` / `annotations/*.json` are imported once on first open, and `state.json` is kept as a compatibility mirror
 - `%LOCALAPPDATA%\folioprism\backups\` — Rotating daily backups of state, vocab, annotations and non-secret config (last 5 kept)
 - `%LOCALAPPDATA%\folioprism\text-cache.json` — Text & dictionary lookup cache (capped at 4,000 entries)
-- `%LOCALAPPDATA%\folioprism\cache\pdf\` — Translated PDF outputs (auto-pruned after 90 days / 2 GB)
 - `%LOCALAPPDATA%\folioprism\cache\tts\` — Synthesized MP3 cache (auto-pruned after 30 days / 500 MB)
 
 Logs are written asynchronously with 5 MB rotation to `runtime.log` (source mode) or `%TEMP%\folioprism.log` (packaged mode), with access tokens and lookup/TTS query texts redacted.
@@ -240,8 +239,8 @@ Released under the [MIT License](LICENSE). You are free to use, modify, distribu
 
 - **多格式文档渲染**
   - **Markdown（`.md` / `.markdown`）**：支持 GFM 排版（`marked`）、代码语法高亮与一键复制（`highlight.js`）、自动生成左侧大纲目录，以及文档间相对路径跳转。
-  - **PDF（`.pdf`）**：内置阅读器并集成开源项目 [PDFMathTranslate](https://github.com/Byaidu/PDFMathTranslate)（`pdf2zh`），生成尽量保留原版排版的双语 / 纯译文 PDF，公式、图表、表格尽量留在原位；**原文 / 双语 / 译文**各自独立使用 `<iframe>`，切换视图不会跳回首页，刷新后也能接回后台翻译进度。
-  - **PDF 流式阅读**：PDF 工具栏可切到按页排版的流式阅读视图，**无需安装 `pdf2zh`** 即可使用。正文由本地 **PDF.js** 抽取，`src/shared/pdf_layout.js` 负责还原多栏阅读顺序、首字下沉与断词；支持逐页翻译 / 逐段翻译（逐段或逐句粒度）、**原文 / 双语 / 仅译文** 三态切换，并可逐段、逐句或整页朗读，音色按目标语言自动匹配。长文档按滚动懒加载页面，切换粒度或退出视图会取消在途翻译。
+  - **PDF（`.pdf`）**：内置**原生三层 PDF 工作台**（PDF.js 高 DPI Canvas 原页层 + 交互透明文本层 + 原位双语覆盖层），无需 `pdf2zh` / Python 外部引擎，开箱即用。按页虚拟滚动只渲染视口附近页面（±2 页）并释放远端 Canvas，支持 50%–300% 缩放、页码跳转与 PDF 大纲 / 标题目录。**原文 / 双语并排 / 仅译文** 三态即时切换；翻译按视口优先流式推进，「全书」后台按页预译。每个译文块支持朗读、单块重译、行内编辑（手工译文持久化）与透视原文，并自动采样页面背景色适配深浅底；公式经 `{mN}` 占位符保护（行内公式安全重建，复杂公式从原页 Canvas 裁剪为图像芯片），`src/shared/pdf_layout.js` 还原多栏阅读顺序、表格、图表文字、代码块与跨页段落，扫描页 / 字体映射异常显示提示横幅。译文与手工编辑通过 `/api/pdf-blocks` 持久化到 SQLite（按文件采样哈希识别，重命名不丢、按目标语言隔离、源文指纹变化自动失效）。点击「导出 PDF」经 Electron `printToPDF`（Web 模式调用浏览器打印）生成矢量双语 / 译文 PDF。
+  - **PDF 流式阅读**：PDF 工具栏可切到按页排版的流式阅读视图，与原生视口共用同一 PDF.js 版面引擎与会话缓存。支持逐页翻译 / 逐段翻译（逐段或逐句粒度）、**原文 / 双语 / 仅译文** 三态切换，并可逐段、逐句或整页朗读，音色按目标语言自动匹配。长文档按滚动懒加载页面，切换粒度或退出视图会取消在途翻译；原生与流式视图间保持页码并同步译文，批注、悬停查词与 `Ctrl+F` 在两种视图均可用。
   - **Office 与网页**：支持 `.docx` 解析（`mammoth`）、多工作表 `.xlsx` / `.xls` / `.csv` 表格预览（`SheetJS`，含 WPS 嵌入式单元格图片 `=DISPIMG(...)` 与标准 Excel 浮动锚点图片）以及消毒后的 `.html` / `.htm`。（`.pptx` 识别后提供下载与路径复制卡片，不做内联渲染。）
   - **代码、配置与特殊文件**：通过前后端共享的统一格式注册表（`src/shared/formats.js`）支持 45+ 种编程语言与配置文件、常见点文件（`.gitignore`、`.env`、`.env.*`、`.editorconfig`、`.npmrc` 等）以及无扩展名工程文件（`Makefile`、`Dockerfile`、`LICENSE`、`README`、`CHANGELOG`），单文件上限 32 MB，自动识别 `UTF-8`、`UTF-8 BOM`、`UTF-16 LE/BE`、`GBK`、`Latin1` 编码，彻底对齐原生文件选择框筛选器与渲染器。
   - **EPUB**：原生电子书阅读，零依赖 ZIP 读取器（`src/server/zip.js`，拦截 Zip Slip 与 Zip Bomb）；解析 OPF / NCX 得到目录与章节顺序，章节走与 Markdown 相同的 `.prose` 渲染管线，因此双语翻译、悬停查词、批注与朗读在 EPUB 里同样可用。解析结果按 `mtime:size` 缓存，章内图片、样式与链接逐章重写并剥离脚本。
@@ -286,7 +285,6 @@ Released under the [MIT License](LICENSE). You are free to use, modify, distribu
 - **操作系统**：Windows 10 / 11
 - **运行环境**：Node.js 22.5 或更高版本（推荐 22 LTS；使用内置 `node:sqlite` 模块）与 npm（仅源码运行或打包时需要）
 - **可选增强工具**（可在阅读器「翻译设置」中通过 [`uv`](https://docs.astral.sh/uv/) 一键安装）：
-  - `pdf2zh`：PDF 保留排版翻译与 PyMuPDF 文本抽取
   - `edge-tts`：可选 CLI 回退（内置原生 Edge WebSocket 引擎已开箱可用，无需安装即可朗读）
 
 ### 快速开始
@@ -299,7 +297,7 @@ npm run setup
 npm start
 ```
 
-> `npm run setup`（即 `scripts/prepare-vendor.js`）会把浏览器端依赖（`marked`、`highlight.js`、`mammoth`、`xlsx`、`DOMPurify`）从 `node_modules` 复制到 `src/renderer/vendor/`，确保完全不依赖外部 CDN。首次拉取或升级依赖后均需执行一次。
+> `npm run setup`（即 `scripts/prepare-vendor.js`）会把浏览器端依赖（`marked`、`highlight.js`、`mammoth`、`xlsx`、`DOMPurify`，以及 PDF.js 的 CMap、标准字体与 wasm）从 `node_modules` 复制到 `src/renderer/vendor/`，确保完全不依赖外部 CDN。首次拉取或升级依赖后均需执行一次。
 
 #### 仅用浏览器打开（Web 模式）
 
@@ -364,7 +362,7 @@ node scripts/verify.js "D:\path\to\sample.md"
 
 ```text
 src/
-  main/index.js     Electron 主进程：窗口管理、菜单、原生文件/文件夹对话框、文件关联
+  main/index.js     Electron 主进程：窗口管理、菜单、原生文件/文件夹对话框、文件关联、PDF 矢量导出 IPC
   preload/index.js  contextBridge 暴露的最小 IPC 接口（window.readerNative）
   server/index.js   零依赖本地 HTTP 服务：O(1) 路由分发、目录浏览、编码识别、Range 流媒体、鉴权与安全边界
   server/db.js      统一内置 SQLite 数据内核（node:sqlite，WAL + mmap，首次打开幂等导入旧 JSON）
@@ -374,12 +372,13 @@ src/
   server/rag_bm25.js  零依赖汉英分离双通道 BM25 引擎（SQLite FTS5，共享 folioprism.sqlite）
   translator/index.js  文本/PDF 翻译、内置离线词典、原生 Edge TTS WebSocket 连接池、缓存清理、uv 一键安装
   shared/formats.js 前后端共享的统一格式注册表（UMD，含格式配色与图标元数据）
-  shared/pdf_layout.js  PDF 版面重建单一来源（UMD：PDF.js 与 Python 抽取文本项 → 按阅读顺序的段落块）
+  shared/pdf_layout.js  PDF 版面引擎单一来源（UMD：字体分类与公式保护 / 占位符、图形算子与表格提取、多栏 XY-Cut、跨页合并与翻译单元）
   renderer/
     index.html      前端骨架：融合顶栏、独立标签栏、状态栏、引导浮片与翻译/朗读/查找面板
     logo.svg        棱镜 Logo 与 favicon
     app.js          多格式渲染（Markdown/HTML/DOCX/XLSX/PDF/EPUB/媒体）、双语引擎、TTS 控制、灯箱与阅读辅助逻辑
     core/           底座层（状态、API、DOM、消毒、库加载、状态同步桥）
+    renderers/      格式渲染层：原生 PDF 三层视口（pdf-viewer.js / pdf-overlay.js）、PDF 流式阅读、PDF.js 解析会话（pdf-extract.js）与 Markdown/Office/EPUB/媒体
     features/       交互层（标签页、跳转历史、查词、批注、生词本、工作区、热重载、设置、字幕联动、Ctrl+K 命令面板…）
     style.css       明暗主题、融合外壳、格式配色与排版样式
     vendor/         由 `npm run setup` 生成的本地浏览器依赖
@@ -402,10 +401,9 @@ build/              应用图标（icon.ico / icon.png）
 
 配置与缓存均写入用户本地目录，不污染程序安装目录：
 - `%LOCALAPPDATA%\folioprism\config.json`：翻译服务、语言、OpenAI 接口、TTS 音色与语速设置
-- `%LOCALAPPDATA%\folioprism\folioprism.sqlite`：内置 SQLite（WAL）数据内核，统一保存界面状态（22 键）、批注、生词本与 FTS5 检索索引；首次打开自动幂等导入旧版 `state.json` / `vocab/vocab.json` / `annotations/*.json`，并保留 `state.json` 作为兼容镜像
+- `%LOCALAPPDATA%\folioprism\folioprism.sqlite`：内置 SQLite（WAL）数据内核，统一保存界面状态（22 键）、批注、生词本、PDF 段落译文与手工编辑（`pdf_translations`）以及 FTS5 检索索引；首次打开自动幂等导入旧版 `state.json` / `vocab/vocab.json` / `annotations/*.json`，并保留 `state.json` 作为兼容镜像
 - `%LOCALAPPDATA%\folioprism\backups\`：按日轮转的本地状态、生词本、批注与非敏感配置备份（保留最近 5 份）
 - `%LOCALAPPDATA%\folioprism\text-cache.json`：文本翻译与查词缓存（上限 4,000 条）
-- `%LOCALAPPDATA%\folioprism\cache\pdf\`：PDF 翻译输出缓存（90 天 / 2 GB 自动淘汰）
 - `%LOCALAPPDATA%\folioprism\cache\tts\`：TTS 合成音频缓存（30 天 / 500 MB 自动淘汰）
 
 运行日志异步批量写入并在达到 5 MB 时自动轮转：源码版位于项目根目录 `runtime.log`，打包版位于系统临时目录 `%TEMP%\folioprism.log`；访问令牌、查词及朗读原文均会脱敏处理。

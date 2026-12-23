@@ -73,7 +73,7 @@ const handleStatic = createStaticRoutes({
   getPort: () => ACTUAL_PORT, getRoot: () => ROOT, getDefaultFile: () => DEFAULT_FILE,
 });
 const handleFileRoutes = createFileRoutes({ auth, getRoot: () => ROOT, fallbackImageRoots: FALLBACK_IMAGE_ROOTS });
-const handleTranslateRoutes = createTranslateRoutes({ translator });
+const handleTranslateRoutes = createTranslateRoutes({ translator, appDir });
 const handleCompanionRoutes = createCompanionRoutes();
 const handleAnnotationRoutes = createAnnotationRoutes({ appDir });
 const handleVocabRoutes = createVocabRoutes({ appDir });
@@ -94,7 +94,7 @@ const EXACT_ROUTES = new Map([
 
 const PREFIX_ROUTES = [
   ['/assets/', handleStatic], ['/shared/', handleStatic], ['/vendor/', handleStatic],
-  ['/api/translate/', handleTranslateRoutes], ['/api/pdf-', handleTranslateRoutes],
+  ['/api/translate/', handleTranslateRoutes], ['/api/pdf-', handleTranslateRoutes], ['/api/engine/', handleTranslateRoutes],
   ['/api/companion/', handleCompanionRoutes], ['/api/vocab/', handleVocabRoutes],
   ['/api/state/', handleStateRoutes], ['/api/epub/', handleEpubRoutes], ['/api/search/', handleSearchRoutes],
 ];

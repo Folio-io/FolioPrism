@@ -38,11 +38,12 @@ export function captureCurrentLocation(label) {
   const doc = typeof document !== 'undefined' ? document.documentElement : null;
   const scrollY = Math.max(0, Math.round(Number((typeof window !== 'undefined' ? window.scrollY : 0) || doc?.scrollTop || 0) || 0));
   const max = doc ? Math.max(0, (doc.scrollHeight || 0) - (doc.clientHeight || 0)) : 0;
-  const pf = state.pdfFlow, pdfFlowActive = Boolean(pf?.active);
+  const pf = state.pdfFlow, pdfFlowActive = Boolean(pf?.active), pv = state.pdfViewer;
   return {
     filePath: state.currentFile, scrollY,
     scrollRatio: max > 0 ? Math.round(Math.min(1, Math.max(0, scrollY / max)) * 1000) / 1000 : 0,
     pdfFlowActive, pdfFlowPage: pdfFlowActive ? getPdfFlowPage(pf) : 1,
+    pdfViewerPage: !pdfFlowActive && pv?.active ? getPdfFlowPage(pv) : 0,
     label: String(label || baseName(state.currentFile) || '').trim(), ts: Date.now(),
   };
 }
@@ -54,6 +55,7 @@ export function pushJumpPoint(label) {
   const top = backStack[backStack.length - 1];
   if (top && normalizeTabPath(top.filePath) === normalizeTabPath(loc.filePath) &&
       Boolean(top.pdfFlowActive) === Boolean(loc.pdfFlowActive) && top.pdfFlowPage === loc.pdfFlowPage &&
+      (top.pdfViewerPage || 0) === (loc.pdfViewerPage || 0) &&
       Math.abs(loc.scrollY - top.scrollY) < DEDUP_SCROLL_PX && Math.abs(loc.ts - top.ts) <= DEDUP_WINDOW_MS) return false;
   backStack.push(loc);
   if (backStack.length > MAX_HISTORY) backStack.shift();
@@ -72,6 +74,11 @@ export async function applyJumpLocation(entry) {
     return true;
   }
   if (pf?.active && !entry.pdfFlowActive) await Promise.resolve(pf.toggle?.(false));
+  if (!entry.pdfFlowActive && Number(entry.pdfViewerPage) >= 1 && state.pdfViewer?.active) {
+    state.pdfViewer.goToPage?.(Math.floor(Number(entry.pdfViewerPage)), { silent: true });
+    actions.updateProgress?.();
+    return true;
+  }
   if (typeof window?.scrollTo === 'function') {
     const doc = document?.documentElement, max = doc ? Math.max(0, (doc.scrollHeight || 0) - (doc.clientHeight || 0)) : 0;
     const top = typeof entry.scrollRatio === 'number' && Number.isFinite(entry.scrollRatio) && max > 0

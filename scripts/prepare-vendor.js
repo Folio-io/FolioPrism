@@ -59,16 +59,26 @@ const DIR_TARGETS = [
     dest: 'pdfjs-cmaps',
     sources: ['node_modules/pdfjs-dist/cmaps'],
   },
+  {
+    dest: 'pdfjs-standard-fonts',
+    sources: ['node_modules/pdfjs-dist/standard_fonts'],
+  },
+  {
+    dest: 'pdfjs-wasm',
+    sources: ['node_modules/pdfjs-dist/wasm'],
+    skip: (name) => /^quickjs-eval\./i.test(name),
+  },
 ];
 
-function copyDirRecursive(srcDir, destDir) {
+function copyDirRecursive(srcDir, destDir, skip) {
   let count = 0;
   fs.mkdirSync(destDir, { recursive: true });
   for (const entry of fs.readdirSync(srcDir, { withFileTypes: true })) {
+    if (typeof skip === 'function' && skip(entry.name)) continue;
     const srcPath = path.join(srcDir, entry.name);
     const destPath = path.join(destDir, entry.name);
     if (entry.isDirectory()) {
-      count += copyDirRecursive(srcPath, destPath);
+      count += copyDirRecursive(srcPath, destPath, skip);
     } else if (entry.isFile()) {
       fs.copyFileSync(srcPath, destPath);
       count++;
@@ -119,7 +129,7 @@ function main() {
     }
 
     const dest = path.join(VENDOR_DIR, d.dest);
-    const count = copyDirRecursive(picked.src, dest);
+    const count = copyDirRecursive(picked.src, dest, d.skip);
     console.log('OK  ' + picked.rel + '  ->  ' + path.relative(__dir, dest) + '  (' + count + ' files)');
   }
 
